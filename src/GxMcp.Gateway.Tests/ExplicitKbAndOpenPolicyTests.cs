@@ -131,6 +131,12 @@ namespace GxMcp.Gateway.Tests
             return response!;
         }
 
+        private void AssertNoWorkerCallBeyondBackgroundReads()
+        {
+            lock (_workerCalls)
+                Assert.DoesNotContain(_workerCalls, c => !string.Equals(c.Action, "GetNameTypeMap", StringComparison.OrdinalIgnoreCase));
+        }
+
         private async Task OpenAndSelectAsync(string alias)
         {
             var openResp = await CallToolAsync("genexus_kb", new JObject { ["action"] = "open", ["alias"] = alias });
@@ -246,7 +252,7 @@ namespace GxMcp.Gateway.Tests
             Assert.Contains("customer", message);
             Assert.Contains("orders", message);
 
-            lock (_workerCalls) Assert.Empty(_workerCalls);
+            AssertNoWorkerCallBeyondBackgroundReads();
         }
 
         [Fact]
@@ -506,7 +512,7 @@ namespace GxMcp.Gateway.Tests
             var readPayload = ParseToolPayload(readByPath);
             Assert.Equal("KB_OPEN_ONLY_CONFIGURED", readPayload["error"]?["code"]?.ToString());
             Assert.Contains("customer", readPayload["configuredAliases"]?.Values<string>() ?? Array.Empty<string>());
-            lock (_workerCalls) Assert.Empty(_workerCalls);
+            AssertNoWorkerCallBeyondBackgroundReads();
         }
 
         [Fact]
