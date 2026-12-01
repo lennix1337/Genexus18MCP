@@ -78,6 +78,7 @@ also read [`AGENTS.md`](../AGENTS.md).
 - [npm dependency audit](dependency-audit.md) — weekly reports, accepted advisories and the optional enforcement gate.
 
 - [Technical architecture](technical_architecture.md) — the Gateway/Worker runtime.
+- [Optional GxMcpHub](../src/GxMcpHub/README.md) — isolated per-KB profile, write policy, shared Gateway lifecycle, and Windows process supervision ([#1093](https://github.com/lennix1337/Genexus18MCP/issues/1093)).
 - [MCP debugging guide](mcp_debugging_guide.md).
 - [GeneXus 18 SDK discovery](sdk_gx18_discovery.md) — SDK bootstrapping and performance findings.
 - [Performance baseline and targets](metrics-baseline.md) and the [benchmark reports](benchmarks/).

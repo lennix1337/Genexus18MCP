@@ -70,6 +70,19 @@ Assert-Policy (@(Test-GateDependencies $noAlways).Count -gt 0) 'missing !cancell
 $withoutGate = $ci -replace 'assert-ci-gate\.ps1', 'removed.ps1'
 Assert-Policy (@(Test-GateDependencies $withoutGate).Count -gt 0) 'removed SDK evidence assertion was not detected.'
 
+# The standalone Hub is excluded from the main solution; the .NET lane must
+# compile it explicitly and exercise the write policy on every relevant change.
+function Test-HubCiChecks([string]$Workflow) {
+    $job = Get-JobBlock $Workflow 'dotnet'
+    return $null -ne $job -and
+        $job.Contains('dotnet build src/GxMcpHub/GxMcpHub.csproj') -and
+        $job.Contains('GxMcpHub.exe --self-test-only') -and
+        $job.Contains('src/GxMcpHub/scripts/call.policy.tests.ps1')
+}
+Assert-Policy (Test-HubCiChecks $ci) 'dotnet lane must build and test optional GxMcpHub.'
+$withoutHubBuild = $ci.Replace('dotnet build src/GxMcpHub/GxMcpHub.csproj', 'dotnet build src/GxMcpHub/Missing.csproj')
+Assert-Policy (-not (Test-HubCiChecks $withoutHubBuild)) 'missing Hub build escaped the CI policy guard.'
+
 # A pwsh step exits with the LAST native command's code, so a failing cargo command followed by a passing one
 # leaves the step (and the lane) green. Every cargo command of a Rust lane therefore gets its own step, unless
 # each one is followed by a $LASTEXITCODE check. The gxwire lane gates fmt and clippy like the gx-engine lane.
