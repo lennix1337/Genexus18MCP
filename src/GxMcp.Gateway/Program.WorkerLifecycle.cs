@@ -90,6 +90,11 @@ namespace GxMcp.Gateway
                     Log($"[Respawn] Skipped eager respawn for KB '{kb.Alias}' — planned exit in progress.");
                     return;
                 }
+                if (pool.TryGetStartupFailure(alias, out var startupFailure))
+                {
+                    Log($"[Respawn] Startup failed for KB '{kb.Alias}': {startupFailure.Diagnostic}. Reopen or reload after correcting the cause.");
+                    return;
+                }
                 var respawnPool = _workerPool;
                 var respawnCancellation = _respawnTestCancellation.Token;
                 Task.Run(async () =>
@@ -720,9 +725,39 @@ namespace GxMcp.Gateway
             return rpc;
         }
 
-        // Safety ceiling for waiting on worker SDK-ready before billing the op timeout.
-        // Generous (cold-start is ~50s); only caps a wedged/never-ready worker.
-        private const int WorkerSdkReadyCeilingMs = 180000;
+        internal static async Task<JObject?> WaitForWorkerReadyAsync(
+            WorkerProcess worker, string toolName, JToken? progressToken = null,
+            Func<JObject, Task>? heartbeat = null, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!worker.IsSdkReady && !worker.IsStopping)
+                await McpRouter.AwaitWithHeartbeat(worker.SdkReadyTask, worker.StartupWaitCeilingMs,
+                    progressToken, heartbeat, $"{toolName} (worker starting)", cancellationToken: cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            // A ready Worker that is now stopping belongs to the existing bounded
+            // not-delivered redispatch path in SendCommandAsync, not to startup failure.
+            if (worker.IsSdkReady) return null;
+
+            bool failed = worker.SdkReadyTask.IsFaulted || worker.SdkReadyTask.IsCanceled || worker.IsStopping;
+            string diagnostic = worker.LastFailureDiagnostic
+                ?? (SdkDiagnosticClassifier.IsInformationalDiagnostic(worker.StartupDiagnostic) ? null : worker.StartupDiagnostic)
+                ?? worker.SdkReadyTask.Exception?.GetBaseException().Message
+                ?? $"Worker for KB '{worker.Kb.Alias}' has not completed startup within {worker.StartupWaitCeilingMs}ms.";
+            return new JObject
+            {
+                ["status"] = "error",
+                ["code"] = failed ? SdkDiagnosticClassifier.ClassifyCode(diagnostic) : "WorkerNotReady",
+                ["message"] = diagnostic,
+                ["ready"] = false,
+                ["workerStatus"] = failed ? "startup_failed" : "starting",
+                ["lifecycleState"] = worker.State.ToString(),
+                ["dispatchState"] = WorkerDispatchState.NotDelivered,
+                ["retryable"] = !failed,
+                ["exitCode"] = worker.LastExitCode,
+                ["hint"] = $"Run genexus_doctor kb={worker.Kb.Alias} for the startup cause. "
+                    + (failed ? "Correct that cause before reopening or reloading the Worker." : "The Worker is still starting; this operation was not sent.")
+            };
+        }
 
         // issue #25 #2: re-send only operations that the canonical classifier
         // proves are read-only. Mutating modes (for example analyze/linter with
@@ -944,21 +979,38 @@ namespace GxMcp.Gateway
                 var worker = acquired.Worker;
                 try
                 {
-                // Don't bill worker cold-start against the per-tool timeout. If the worker is
-                // still initializing (SDK init ~50s on a large KB), wait for its sdk_ready signal
-                // FIRST — emitting progress heartbeats so the client stays alive — and only then
-                // start the operation's timeout clock below. Capped so a wedged worker can't block
-                // forever; on cap we proceed and let the normal op timeout apply.
-                if (!worker.IsSdkReady)
+                // A startup timeout is a refusal before dispatch, not permission to queue
+                // an operation behind an initializer that may never finish.
+                var startupSw = System.Diagnostics.Stopwatch.StartNew();
+                JObject? startupError;
+                try
                 {
-                    var startupSw = System.Diagnostics.Stopwatch.StartNew();
-                    bool ready = await McpRouter.AwaitWithHeartbeat(
-                        worker.SdkReadyTask, WorkerSdkReadyCeilingMs, progressToken, heartbeat,
-                        $"{toolName} (worker starting)", cancellationToken: cancellationToken);
-                    startupSw.Stop();
-                    startupWaitMs += Math.Max(0L, startupSw.ElapsedMilliseconds);
-                    if (!ready)
-                        Log($"[Gateway] worker not SDK-ready after {WorkerSdkReadyCeilingMs}ms for tool {toolName}; proceeding — op timeout applies.");
+                    startupError = await WaitForWorkerReadyAsync(worker, toolName, progressToken, heartbeat, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    if (trackOperation && operationId != null)
+                        _operationTracker.MarkCancelled(operationId, "Cancelled before dispatch while the Worker was starting.");
+                    throw;
+                }
+                startupWaitMs += Math.Max(0L, startupSw.ElapsedMilliseconds);
+                if (startupError != null)
+                {
+                    if (trackOperation)
+                        _operationTracker.MarkFailedByRequest(requestId, startupError["message"]!.ToString());
+                    Log($"[Gateway] {toolName} refused before dispatch: {startupError["message"]}");
+                    return onSuccess(new JObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["id"] = attemptRequestId,
+                        ["error"] = new JObject
+                        {
+                            ["code"] = -32603,
+                            ["message"] = startupError["message"]?.DeepClone(),
+                            ["data"] = startupError,
+                            ["correlationId"] = correlationId
+                        }
+                    });
                 }
 
                 var pending = new PendingWorkerRequest

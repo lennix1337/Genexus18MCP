@@ -458,27 +458,14 @@ namespace GxMcp.Worker.Services
         /// after a successful provider open so query/list reach the GXPublic
         /// metadata path instead of being rejected as a cold native index.
         /// </summary>
-        public void MarkLegacyMetadataIndexReady()
+        public void MarkLegacyMetadataIndexReady(GxMcp.Worker.Drivers.ComGxPublicDriver driver = null)
         {
             if (!GxMcp.Worker.Compatibility.DynamicSdkBridge.IsComDriver) return;
+            if (!(driver ?? GxMcp.Worker.Drivers.ComGxPublicDriver.Instance).IsConnected) return;
 
-            int objectCount = 0;
-            try
-            {
-                var objects = GxMcp.Worker.Drivers.ComGxPublicDriver.Instance
-                    .QueryObjects(null, null, out string metadataError);
-                if (metadataError == null && objects != null)
-                    objectCount = objects.Count;
-            }
-            catch (Exception ex)
-            {
-                // The direct GXPublic operation will surface the provider error;
-                // the readiness flag only prevents the native-index gate from
-                // hiding that more useful error envelope.
-                Logger.Debug("[LegacyIndex] metadata query failed while marking the index ready: " + ex.Message);
-            }
-
-            _indexCacheService.MarkIndexComplete(objectCount);
+            // This count describes the empty native cache, not the COM catalogue.
+            // Listing the entire provider here can block startup; query/list read it on demand.
+            _indexCacheService.MarkIndexComplete(0);
         }
 
         // Item 51 (Tier-S, EXPERIMENTAL) — capture IndexCacheService state to disk
