@@ -51,6 +51,7 @@ also read [`AGENTS.md`](../AGENTS.md).
 - [WorkWithPlus template objects](wwp-template-objects.md) — templates stored outside `PatternSettingsPart`.
 - [Raw pattern XML property edits](pattern-xml-property-edits.md) — what raw `PatternInstance` edits may change.
 - [K2B WebPanel Designer bridge](k2b-ide-bridge.md) — the opt-in `genexus_k2b_designer` IDE bridge.
+- [K2BTools for Agents compatibility](k2btools-for-agents-compatibility.md) — existing pattern operations, vendor BL gaps and reproducible licensed acceptance flow.
 
 ## Contracts
 
