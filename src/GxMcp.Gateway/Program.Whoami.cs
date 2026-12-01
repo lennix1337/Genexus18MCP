@@ -1277,6 +1277,14 @@ namespace GxMcp.Gateway
                 if (!string.IsNullOrEmpty(alias))
                 {
                     var activeWorker = pool.TryGet(alias!);
+                    if (activeWorker?.SdkReadyTask.IsFaulted == true)
+                    {
+                        string diagnostic = activeWorker.LastFailureDiagnostic
+                            ?? activeWorker.SdkReadyTask.Exception!.GetBaseException().Message;
+                        return BuildStartupFailureHealth(alias!, new WorkerStartupFailure(
+                            WorkerStopReason.None, SdkDiagnosticClassifier.ClassifyCode(diagnostic),
+                            diagnostic, DateTime.UtcNow, activeWorker.LastExitCode));
+                    }
                     if (activeWorker != null && !activeWorker.IsSdkReady)
                     {
                         return BuildStartingHealth(alias!, activeWorker.SpawnedAtUtc, activeWorker.State.ToString(),
@@ -1767,10 +1775,12 @@ namespace GxMcp.Gateway
             result["issueReport"] = issueReport;
             result["issueReportBlock"] = BuildDoctorCopyPasteBlock(result, target);
 
+            bool workerNotReady = workerStatus != "running"
+                && (workerStatus != "no_worker" || !string.IsNullOrWhiteSpace(result["target"]?["alias"]?.ToString()));
             return new JObject
             {
-                ["status"] = "ok",
-                ["code"] = "DoctorOk",
+                ["status"] = workerNotReady ? "warning" : "ok",
+                ["code"] = workerNotReady ? "DoctorWorkerNotReady" : "DoctorOk",
                 ["result"] = result
             };
         }

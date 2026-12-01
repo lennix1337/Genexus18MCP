@@ -52,6 +52,23 @@ stateful KB-bound operation without its own active lease fails with
 `KB_LOCKED` (internal marker `WORKER_HANDSHAKE_REJECT_BUSY`). Neutral gateway
 operations and explicitly lease-free reads must not be used to infer a KB.
 
+`genexus_kb action=open` reports `ready` separately from `workerPid` and
+`workerState`. For `com-gxpublic`, open waits for the explicit readiness signal
+after acquiring the Worker, with a 30-second ceiling. A timeout returns
+`WorkerNotReady` with `dispatchState=not-delivered`; startup can still finish
+later. Native and reflection Workers retain the 180-second startup wait for
+operations, which also refuses dispatch on expiry. Shared-host attachment keeps
+its configured `AttachReadyTimeoutSeconds` budget before this readiness wait.
+An unexpected exit before readiness preserves the startup failure and suppresses
+the exit-triggered eager respawn; reopen or reload after correcting the cause.
+
+GXPublic readiness means its KB provider opened successfully. Bootstrap sets the
+initial native cache count to zero without scanning COM metadata; query/list read
+the provider on demand, and the native SDK watcher is disabled. `genexus_doctor`
+returns `status=warning`, `code=DoctorWorkerNotReady` when its target Worker is
+not running, with the cause in `result.workerHealth` and `result.issueReport`.
+A neutral diagnostic with no target KB and no Worker retains `DoctorOk`.
+
 ## Tools
 
 Source of truth:

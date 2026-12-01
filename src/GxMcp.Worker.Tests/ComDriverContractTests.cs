@@ -96,6 +96,24 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void LegacyReadiness_DoesNotEnumerateProviderMetadata()
+        {
+            var server = new MockComAutomationServer();
+            server.StoredObjects["Customer"] = "<Object><Name>Customer</Name></Object>";
+            using (var driver = new ComGxPublicDriver(_ => typeof(MockComAutomationServer), _ => server))
+            using (GxMcp.Worker.Compatibility.DynamicSdkBridge.Scoped("com-gxpublic", "9"))
+            {
+                Assert.True(driver.OpenKB(@"C:\KBs\ClassicKB", out _));
+                GxMcp.Worker.Services.CommandDispatcher.Instance.MarkLegacyMetadataIndexReady(driver);
+                Assert.Equal(0, server.MetadataQueries);
+
+                // The same provider is still available for an explicit metadata request.
+                Assert.Single(driver.QueryObjects(null, null, out _));
+                Assert.Equal(1, server.MetadataQueries);
+            }
+        }
+
+        [Fact]
         public void CommandDispatcher_RefusesNativeBulkIndexUnderComDriver()
         {
             using (GxMcp.Worker.Compatibility.DynamicSdkBridge.Scoped("com-gxpublic", "9"))
@@ -231,6 +249,7 @@ namespace GxMcp.Worker.Tests
                 = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
             public bool IsOpen { get; private set; }
+            public int MetadataQueries { get; private set; }
             public string KbPath { get; private set; }
             public string LastExportPath { get; private set; }
             public string[] LastExportObjects { get; private set; }
@@ -256,6 +275,7 @@ namespace GxMcp.Worker.Tests
 
             public System.Collections.Generic.IEnumerable<string> GetObjectNames()
             {
+                MetadataQueries++;
                 return StoredObjects.Keys;
             }
 

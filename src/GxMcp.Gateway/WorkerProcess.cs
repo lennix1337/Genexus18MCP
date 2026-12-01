@@ -112,7 +112,13 @@ namespace GxMcp.Gateway
         // isn't billed against the operation budget.
         private TaskCompletionSource<bool> _sdkReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task SdkReadyTask => _sdkReady.Task;
-        public bool IsSdkReady => _sdkReady.Task.IsCompleted;
+        public bool IsSdkReady => _sdkReady.Task.IsCompletedSuccessfully;
+        internal const int SdkStartupCeilingMs = 180000;
+        internal const int ComStartupCeilingMs = 30000;
+        internal int? StartupWaitCeilingMsForTest { get; set; }
+        internal int StartupWaitCeilingMs => StartupWaitCeilingMsForTest
+            ?? (string.Equals(EffectiveDriver ?? Kb.Driver, "com-gxpublic", StringComparison.OrdinalIgnoreCase)
+                ? ComStartupCeilingMs : SdkStartupCeilingMs);
         private string _lastOperationInfo = "None";
         private volatile string? _stopDetail;
         private bool _isStarting => _stateMachine.IsStarting;
@@ -1708,13 +1714,27 @@ namespace GxMcp.Gateway
         private void ObserveStartupDiagnostic(string? line)
         {
             if (string.IsNullOrWhiteSpace(line)) return;
-            if (line.IndexOf("GXMCP_SDK_", StringComparison.OrdinalIgnoreCase) >= 0)
+            bool fatal = line.IndexOf("Main FATAL:", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (fatal || line.IndexOf("GXMCP_SDK_", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 string candidate = line.Trim();
                 if (string.IsNullOrWhiteSpace(_startupDiagnostic)) _startupDiagnostic = candidate;
                 else if (_startupDiagnostic.IndexOf(candidate, StringComparison.OrdinalIgnoreCase) < 0)
                     _startupDiagnostic += Environment.NewLine + candidate;
+                if (fatal || SdkDiagnosticClassifier.IsFatalDiagnostic(candidate))
+                {
+                    ObserveFailureDiagnostic(candidate);
+                    FailPendingStartup(candidate);
+                }
             }
+        }
+
+        internal void ObserveWorkerOutputForTest(string line) => ObserveStartupDiagnostic(line);
+
+        private void FailPendingStartup(string diagnostic)
+        {
+            if (_sdkReady.TrySetException(new InvalidOperationException(diagnostic)))
+                _ = _sdkReady.Task.Exception; // A Worker can exit without a caller awaiting startup.
         }
 
         private void ObserveFailureDiagnostic(string? line)
@@ -1744,6 +1764,10 @@ namespace GxMcp.Gateway
         private void FireWorkerExitedOnce(WorkerStopReason reason)
         {
             if (Interlocked.Exchange(ref _exitNotified, 1) != 0) return;
+            string startupFailure = LastFailureDiagnostic
+                ?? (SdkDiagnosticClassifier.IsInformationalDiagnostic(StartupDiagnostic) ? null : StartupDiagnostic)
+                ?? $"Worker for KB '{Kb.Alias}' exited before readiness (reason={reason}, exitCode={LastExitCode?.ToString() ?? "unknown"}).";
+            FailPendingStartup(startupFailure);
             _stateMachine.TransitionTo(
                 reason == WorkerStopReason.SdkCompatibilityRejected || (_lastExitCode != 0 && _lastExitCode != int.MinValue)
                     ? WorkerLifecycleState.Crashed
@@ -2003,7 +2027,8 @@ namespace GxMcp.Gateway
                 {
                     MarkActivity();
                     CompleteInFlight(id);
-                    if (payload["error"] == null && payload.TryGetValue("result", out _) && _sdkReady.TrySetResult(true))
+                    if (!string.Equals(EffectiveDriver ?? Kb.Driver, "com-gxpublic", StringComparison.OrdinalIgnoreCase)
+                        && payload["error"] == null && payload.TryGetValue("result", out _) && _sdkReady.TrySetResult(true))
                         _stateMachine.TransitionTo(WorkerLifecycleState.Ready);
                 }
             }
