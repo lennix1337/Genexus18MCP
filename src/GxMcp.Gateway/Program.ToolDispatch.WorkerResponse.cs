@@ -307,8 +307,7 @@ namespace GxMcp.Gateway
                                      || isAsyncGxServer
                                      || hasTimeoutRecoveryTargets))
                 {
-                    // Writes have usually persisted by the time the gateway times out; poll result, then read — don't retry the edit.
-                    help.Add("For long writes the change is usually already persisted; check action='result' once, then read back instead of retrying.");
+                    help.Add("The write outcome is unknown. Inspect the original operation with genexus_lifecycle action='result', then follow this response's recovery hint to inspect the persisted target before deciding on another edit. genexus_connection_recover action='journal_status' lists pending recovery fences.");
                 }
             }
             else if (!recordWrite && !moduleInstall && !hasTimeoutRecoveryTargets)

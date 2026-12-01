@@ -47,7 +47,7 @@ namespace GxMcp.Gateway
                 "genexus_gxserver", "genexus_kb_version", "genexus_versioning", "genexus_compare", "genexus_merge",
                 "genexus_kb_diff", "genexus_kb_import", "genexus_transfer", "genexus_module"),
             new Group("diagnostics", "Workers, SDK probe, doctor, telemetry, security, GAM and per-KB memory.",
-                "genexus_worker_reload", "genexus_worker_pool", "genexus_connection_recover", "genexus_doctor",
+                "genexus_worker_reload", "genexus_worker_pool", "genexus_doctor",
                 "genexus_sdk_probe", "genexus_telemetry", "genexus_security", "genexus_gam", "genexus_memory")
         };
 

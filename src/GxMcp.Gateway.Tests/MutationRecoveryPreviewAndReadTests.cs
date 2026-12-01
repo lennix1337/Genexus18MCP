@@ -51,6 +51,7 @@ namespace GxMcp.Gateway.Tests
                 ["truncated"] = paginated,
                 ["isTruncatedByWorker"] = paginated,
                 ["explicitFullRead"] = explicitFull,
+                ["readFreshness"] = RecoveryReadFixtures.Freshness(),
                 ["versionToken"] = version
             };
 
@@ -270,6 +271,7 @@ namespace GxMcp.Gateway.Tests
             var fullObject = new JObject
             {
                 ["code"] = "FullObjectRead",
+                ["readFreshness"] = RecoveryReadFixtures.Freshness(),
                 ["result"] = new JObject
                 {
                     ["versionToken"] = "v1",
@@ -295,6 +297,7 @@ namespace GxMcp.Gateway.Tests
             var oversize = new JObject
             {
                 ["code"] = "FullObjectRead",
+                ["readFreshness"] = RecoveryReadFixtures.Freshness(),
                 ["result"] = new JObject
                 {
                     ["versionToken"] = "v1",

@@ -30,6 +30,7 @@ namespace GxMcp.Gateway.Tests
                 ["truncated"] = paginated,
                 ["isTruncatedByWorker"] = paginated,
                 ["explicitFullRead"] = true,
+                ["readFreshness"] = Freshness(),
                 ["versionToken"] = "r1:root:" + Sha256(text)
             };
             if (certificate != null) payload["recoveryCertificate"] = certificate;
@@ -206,7 +207,7 @@ namespace GxMcp.Gateway.Tests
                 registry, Kb, page, certificate, Program.FindCoveredRecoveryReads(registry, Kb, ReadArgs())));
             Assert.Equal(1, registry.Count);
 
-            // Without a certificate the page decides, as before.
+            // A confirmed fresh page remains evidence when no certificate is available.
             Assert.Equal(1, Program.ConfirmRecoveryReadWithCertificate(
                 registry, Kb, page, certificate: null, Program.FindCoveredRecoveryReads(registry, Kb, ReadArgs())));
         }
@@ -427,7 +428,7 @@ namespace GxMcp.Gateway.Tests
             // The routed command is nested whole under `params`, which is what the Worker
             // receives as its arguments; a flag under any other spelling is never read.
             var routed = new JObject { ["module"] = "Read", ["action"] = "ExtractSource", ["target"] = ObjectName,
-                ["requireAuthoritativeRead"] = false };
+                ["requireAuthoritativeRead"] = false, ["refresh"] = false };
 
             Program.ApplyRecoveryReadFlags(routed);
             var rpc = Program.BuildWorkerRpcRequest(routed, "request-1");
@@ -435,6 +436,7 @@ namespace GxMcp.Gateway.Tests
             var workerArgs = (JObject)rpc["params"]!;
             Assert.True(workerArgs["requireAuthoritativeRead"]!.Value<bool>());
             Assert.True(workerArgs["certifyRecovery"]!.Value<bool>());
+            Assert.True(workerArgs["refresh"]!.Value<bool>());
             Assert.Null(workerArgs["_requireAuthoritativeRead"]);
             Assert.Null(workerArgs["_certifyRecovery"]);
         }

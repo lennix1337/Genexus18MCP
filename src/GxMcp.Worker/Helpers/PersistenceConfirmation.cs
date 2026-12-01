@@ -25,6 +25,8 @@ namespace GxMcp.Worker.Helpers
         {
             if (result == null) return null;
             result["saved"] = true;
+            result["sdkSaveCompleted"] = true;
+            result["persistedStateKnown"] = freshReloadConfirmed;
             if (freshReloadConfirmed)
             {
                 result["persistedVerified"] = true;
@@ -32,10 +34,15 @@ namespace GxMcp.Worker.Helpers
             }
             else
             {
+                // This is absence of confirmation, not proof that Save lost or rolled back the write.
+                result["durable"] = false;
                 result["persistedVerified"] = JValue.CreateNull();
                 result["verification"] = "unavailable: " + (string.IsNullOrWhiteSpace(unavailableReason)
                     ? "no fresh SDK instance was returned after Save"
                     : unavailableReason);
+                var warnings = result["warnings"] as JArray ?? new JArray();
+                warnings.Add("SDK Save returned, but persisted state is not confirmed. durable=false does not mean the write was rolled back. Inspect with genexus_read refresh=true, limit=0 before deciding on another edit; do not retry automatically.");
+                result["warnings"] = warnings;
             }
             return result;
         }

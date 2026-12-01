@@ -113,13 +113,13 @@ New neutral configs created by `genexus-mcp init` or client registration use
 
 | Profile | Tools | Use |
 |---|---:|---|
-| `standard` | 20 | Recommended default for Cursor, Codex, OpenCode, Antigravity, Claude Desktop, and other clients that eagerly load every schema. Includes core read/search/lifecycle, create, structure, variable, properties, and IO tools. |
-| `core` | 15 | Read, search, inspect, edit, and lifecycle essentials. |
-| `adaptive` | 15 | The `core` tools plus one small meta tool, `genexus_tools` (not counted here), that lists tool groups and enables them per session. See below. |
-| `authoring` | 35 | Core plus the full object-authoring and refactoring surface. |
+| `standard` | 21 | Recommended default for Cursor, Codex, OpenCode, Antigravity, Claude Desktop, and other clients that eagerly load every schema. Includes core read/search/lifecycle, create, structure, variable, properties, and IO tools. |
+| `core` | 16 | Read, search, inspect, edit, lifecycle, and mutation recovery essentials. |
+| `adaptive` | 16 | The `core` tools plus one small meta tool, `genexus_tools` (not counted here), that lists tool groups and enables them per session. See below. |
+| `authoring` | 36 | Core plus the full object-authoring and refactoring surface. |
 | `devops` | 37 | Core plus build, versioning, deployment, diagnostics, and worker operations. |
-| `ui` | 23 | Core plus layout, form, browser, and WorkWithPlus tools. |
-| `db` | 19 | Core plus database and data-view tools. |
+| `ui` | 24 | Core plus layout, form, browser, and WorkWithPlus tools. |
+| `db` | 20 | Core plus database and data-view tools. |
 | `all` | 60 | Every canonical tool; use when an agent needs an unrestricted surface. |
 
 Profiles can be combined with `+`, for example `standard+db`. Set

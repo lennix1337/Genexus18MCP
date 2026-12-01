@@ -781,6 +781,10 @@ namespace GxMcp.Worker.Services
                     result["placement"] = placementReceipt;
                 }
                 result["implicitOperations"] = new JArray();
+                // Placement verification covers the destination, not every variable, rule,
+                // source line and property submitted in the atomic definition.
+                PersistenceConfirmation.Annotate(result, false,
+                    "the complete atomic definition was not independently re-read after SDK Save");
 
                 string response = McpResponse.Ok(target: spec.Name,
                     code: exists ? "ObjectUpdatedAtomic" : "ObjectCreatedAtomic", result: result);

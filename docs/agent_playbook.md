@@ -6,6 +6,15 @@ relevant section here when a task touches the corresponding behavior.
 
 ## Full Source save verification
 
+For uncertain writes, inspect `genexus_connection_recover action=journal_status`
+(available in every editing profile), then use `genexus_read refresh=true,
+limit=0` on the recorded object/part. A complete buffered read does not clear a
+recovery fence. Clearing a fence records reconciliation, not successful application
+of the timed-out write; journal repair and KB close/open are not object flushes.
+`durable:false` means durability was not confirmed, not that nothing was saved.
+`object_atomic` reports this limit for its complete definition even when placement
+was independently verified; compare the requested parts before another mutation.
+
 For `genexus_edit mode=full part=Source`, send the last complete read's
 `expectedVersion` (or `baseVersion`) and an explicit `verifyMode`. A full read
 with `limit=0` preserves every SDK character, including EOLs and the final

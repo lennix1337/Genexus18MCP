@@ -18,6 +18,9 @@ namespace GxMcp.Gateway.Tests
         internal const string ObjectGuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
         internal const string ObjectEntityKey = "d2b4a0c0-0000-0000-0000-000000000000:7";
 
+        internal static JObject Freshness() => JObject.Parse(
+            "{\"origin\":\"sdk-refresh\",\"textSource\":\"persisted-model\",\"sdkCacheRefreshConfirmed\":true}");
+
         /// <summary>A part of about <paramref name="chars"/> characters over <paramref name="lines"/> lines.</summary>
         internal static string SyntheticPart(int chars, int lines)
         {

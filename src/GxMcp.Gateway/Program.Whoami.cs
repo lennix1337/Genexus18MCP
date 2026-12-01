@@ -2149,7 +2149,7 @@ namespace GxMcp.Gateway
                 ["pendingCount"] = registry.Count,
                 ["truncated"] = registry.Count > 32,
                 ["automaticRetry"] = false,
-                ["hint"] = "Inspect journal_status; if unhealthy, preview journal_repair then explicitly apply it. Read each fenced part in full before retrying with its versionToken, or use recovery_read_complete when the part is too large for one response."
+                ["hint"] = "Call genexus_connection_recover action=journal_status. If unhealthy, preview action=journal_repair with dryRun=true before explicitly applying it. Follow the fence's recovery instructions before deciding on another edit: text parts use genexus_read refresh=true, limit=0, or genexus_connection_recover action=recovery_read_complete when too large for one response; Properties use genexus_properties action=get, reconcileTimedOutWrite=true. Recovery reconciles uncertainty; it does not flush edits or prove the timed-out write landed."
             };
             if (!registry.IsHealthy)
                 block["journalError"] = registry.JournalError;

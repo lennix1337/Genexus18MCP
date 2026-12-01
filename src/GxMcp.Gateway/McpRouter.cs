@@ -2163,7 +2163,7 @@ namespace GxMcp.Gateway
                 // Patch persistence receipt: these fields must survive terse error
                 // projection so WriteNotPersisted still tells the caller what the SDK
                 // saved, what the forced re-read proved, and whether rollback landed.
-                "saved", "verified", "persisted", "persistedState", "persistedVerified", "requestedHash",
+                "saved", "verified", "persisted", "persistedState", "persistedVerified", "requestedHash", "durable", "requiredAtUtc",
                 "retryable", "reconciliationRequired", "verifiedByReadback", "implicitLifecycleOperations",
                 // Cancellation stops the client's wait, not the SDK write. The cache needs this
                 // explicit marker to preserve its durable fence; the caller needs the operation to inspect.

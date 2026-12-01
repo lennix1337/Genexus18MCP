@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- Recovery tools became available in every editing profile, including `standard+ui`. Reads covered by an uncertain write now require SDK refresh or independent certification before clearing the write fence; cached or in-memory content cannot clear it alone. Recovery instructions identify the exact actions, and blocked writes include the recorded `requiredAtUtc` ([#1129](https://github.com/lennix1337/Genexus18MCP/issues/1129)).
+- Object-save receipts now distinguish SDK completion from unconfirmed persistence: unverified object saves, complete atomic definitions and unknown mutation outcomes report `durable:false`, meaning durability was not confirmed. Subsequent Specify failures preserve that evidence and the original warnings. Receipts provide inspection guidance without automatically retrying the write ([#1129](https://github.com/lennix1337/Genexus18MCP/issues/1129)).
 - GeneXus 8/9 KBs using GXPublic no longer start the native SDK index or wait for it to list and query object metadata ([#965](https://github.com/lennix1337/Genexus18MCP/issues/965)).
 - `genexus_search_source` without `objectName` now uses the short Worker scan budget even with `typeFilter` or metadata fields such as `formula`. Resume partial results with the existing `nextCursor` ([#1116](https://github.com/lennix1337/Genexus18MCP/issues/1116)).
 - Source-writing preflight (`TextPayloadGuard`, [#1114](https://github.com/lennix1337/Genexus18MCP/issues/1114)): refuse typographic quotes, dashes, ellipsis, and non-breaking spaces (`‘ ’ “ ” – — …`, `U+00A0`) outside string literals and comments with `TypographicCharactersDetected`, report the 1-based line number (`line`, `lines`, and message) on both literal line-break and typographic refusals, and propagate those structured fields through `AuthoringService.AddDataSelectorCondition`, `SemanticOpsService.AddRule`, `MutationEngine` (single and multi-target), `AtomicAuthoringService`, and Gateway terse error trimming (`McpRouter.TrimErrorEnvelope`).
@@ -21,6 +23,7 @@
 
 ### Internal
 
+- Publishing the existing recovery tool adds about 1.27 KB to profiles that previously hid it. Measured schema sizes are core 25646, standard 41212, authoring 70631, ui 49747 and db 33656 bytes; their budgets are now 25850, 41400, 70800, 49900 and 33850 respectively. The `all` and `devops` budgets are unchanged ([#1129](https://github.com/lennix1337/Genexus18MCP/issues/1129)).
 - Nexus IDE tests: the `DiagramView - CSP + local mermaid` suite now has a 10 s timeout scoped to that suite, as `GxInlineCompletionItemProvider` does; the runner default stays 2000 ms. The test creates a real webview panel and exceeded mocha's 2000 ms default on a host contended by the other validation lanes (`Extension host ... is unresponsive`) although the generated HTML was correct.
 
 ## v4.7.4 - 2026-11-25
