@@ -40,9 +40,39 @@ namespace GxMcp.Gateway.Tests
         [InlineData("0", "Off")]
         [InlineData("strict", "Strict")]
         [InlineData("auto", "Auto")]
+        [InlineData("destructive-only", "DestructiveOnly")]
+        [InlineData(" DESTRUCTIVE-ONLY ", "DestructiveOnly")]
+        [InlineData("unknown", "Auto")]
         public void Mode_ParsesEnvironmentValue(string? raw, string expected)
         {
             Assert.Equal(expected, ElicitationBroker.ParseMode(raw).ToString());
+        }
+
+        [Theory]
+        [InlineData("{\"elicitation\":{}}", true)]
+        [InlineData("{\"elicitation\":{\"form\":{}}}", true)]
+        [InlineData("{\"elicitation\":{\"form\":{},\"url\":{}}}", true)]
+        [InlineData("{\"elicitation\":{\"form\":{\"applyDefaults\":true}}}", true)]
+        [InlineData("{\"elicitation\":{\"url\":{}}}", false)]
+        [InlineData("{\"elicitation\":{\"future\":{}}}", false)]
+        [InlineData("{\"elicitation\":{\"form\":null,\"url\":{}}}", false)]
+        [InlineData("{\"elicitation\":{\"form\":false}}", false)]
+        [InlineData("{\"elicitation\":{\"form\":[]}}", false)]
+        [InlineData("{\"elicitation\":null}", false)]
+        [InlineData("{}", false)]
+        public async Task Initialize_EnablesOnlySupportedFormElicitation(string capabilities, bool supportsForm)
+        {
+            using var fixture = ElicitationFixture.Create(_ => new JObject { ["action"] = "accept" });
+            ElicitationBroker.ObserveInitialize(new JObject
+            {
+                ["params"] = new JObject { ["capabilities"] = JObject.Parse(capabilities) }
+            }, fixture.Session);
+
+            var outcome = await ElicitationBroker.RequestAsync(fixture.Session, "Confirm?", new JObject { ["type"] = "object" });
+
+            Assert.Equal(supportsForm, ElicitationBroker.ClientSupportsElicitation(fixture.Session));
+            Assert.Equal(supportsForm ? ElicitationAction.Accept : ElicitationAction.Unavailable, outcome.Action);
+            Assert.Equal(supportsForm ? 1 : 0, fixture.Elicitations.Count);
         }
 
         [Fact]

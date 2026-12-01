@@ -15,10 +15,11 @@ namespace GxMcp.Gateway
         internal const string HumanConfirmationUnavailableCode = "HUMAN_CONFIRMATION_UNAVAILABLE";
 
         /// <summary>
-        /// Describes the irreversible effect of a destructive call that a human should approve,
-        /// or returns null when the call is a preview or not one of the gated operations.
+        /// Describes a confirmation candidate, or null for a preview/ungated call.
+        /// The default remains conservative for effect metadata and explicit-KB checks;
+        /// destructiveOnly narrows human approval to deletion, reorganization and deployment.
         /// </summary>
-        internal static string? DescribeDestructiveOperation(string? toolName, JObject? args)
+        internal static string? DescribeDestructiveOperation(string? toolName, JObject? args, bool destructiveOnly = false)
         {
             if (string.IsNullOrEmpty(toolName) || args == null) return null;
             string action = args["action"]?.ToString()?.Trim().ToLowerInvariant() ?? string.Empty;
@@ -36,22 +37,26 @@ namespace GxMcp.Gateway
                 case "genexus_data_view":
                     if (action != "delete" || dryRun == true) return null;
                     return $"Delete Transaction '{args["transaction"]}' and Data View '{args["dataViewName"]}'{kbSuffix}? This is irreversible.";
-                case "genexus_transfer":
+                case "genexus_transfer" when !destructiveOnly:
                     if (action != "import" || dryRun != false) return null;
                     return $"Import XPZ '{args["file"] ?? args["inputPath"]}'{kbSuffix}? Objects in the KB will be created or overwritten.";
                 case "genexus_io":
-                    return DescribeDestructiveIo(action, args, dryRun, kbSuffix);
+                    return DescribeDestructiveIo(action, args, dryRun, kbSuffix, destructiveOnly);
                 case "genexus_lifecycle" when action == "reorg":
                 case "genexus_build" when action == "reorg":
                     // The reorg route does not guarantee dryRun; reorg_preview is the safe preview.
                     return $"Reorganize the database{kbSuffix}? This can change its schema and data.";
-                case "genexus_lifecycle" when dryRun != true && action is "build_all" or "rebuild":
-                case "genexus_build" when action is "buildall" or "rebuildall":
+                case "genexus_lifecycle" when dryRun != true && ReadDryRun(args["deploy"]) == true
+                    && action is "build" or "build_all" or "rebuild":
+                    return $"Build and deploy the application{kbSuffix}?";
+                case "genexus_lifecycle" when !destructiveOnly && dryRun != true && action is "build_all" or "rebuild":
+                case "genexus_build" when !destructiveOnly && action is "buildall" or "rebuildall":
                     return $"Build all objects{kbSuffix}? This can run SDK-configured commands.";
-                case "genexus_edit" or "genexus_edit_and_build" when OverwritesObjectPart(args):
+                case "genexus_edit" when !destructiveOnly && OverwritesEditedPart(args):
+                case "genexus_edit_and_build" when !destructiveOnly && OverwritesObjectPart(args):
                     string target = args["name"]?.ToString() ?? "the requested objects";
                     return $"Overwrite complete object parts for {target}{kbSuffix}?";
-                case "genexus_write_object":
+                case "genexus_write_object" when !destructiveOnly:
                     return $"Overwrite an object part for '{args["name"]}'{kbSuffix}?";
                 case "genexus_deploy":
                     if (action != "deploy") return null;
@@ -61,16 +66,16 @@ namespace GxMcp.Gateway
             }
         }
 
-        private static string? DescribeDestructiveIo(string action, JObject args, bool? dryRun, string kbSuffix)
+        private static string? DescribeDestructiveIo(string action, JObject args, bool? dryRun, string kbSuffix, bool destructiveOnly)
         {
             if (dryRun == true) return null;
             switch (action)
             {
                 case "delete_kb_objects":
                     return $"Delete the selected objects{kbSuffix}? This is irreversible.";
-                case "import_part":
+                case "import_part" when !destructiveOnly:
                     return $"Overwrite an object part for '{args["name"]}'{kbSuffix} from '{args["inputPath"]}'?";
-                case "import_text_to_kb" when ReadDryRun(args["listOnly"]) != true:
+                case "import_text_to_kb" when !destructiveOnly && ReadDryRun(args["listOnly"]) != true:
                     // Native formats preview by default; the legacy text route writes by default.
                     string? format = args["format"]?.ToString().ToLowerInvariant();
                     if (dryRun == null && format is "native" or "sdk" or "sdk-tree" or "src-ref") return null;
@@ -87,12 +92,25 @@ namespace GxMcp.Gateway
             return token.Type == JTokenType.Integer ? token.Value<bool>() : null;
         }
 
-        private static bool OverwritesObjectPart(JObject args)
+        private static bool OverwritesEditedPart(JObject args)
         {
+            // ChangeSet runs before the other edit routes and does not consume top-level dryRun.
+            if (args["changeSet"] is JObject changeSet)
+                return string.Equals(changeSet["action"]?.ToString()?.Trim(), "apply", StringComparison.OrdinalIgnoreCase);
             if (ReadDryRun(args["dryRun"]) == true) return false;
             if (args["targets"] is JArray targets)
                 return targets.OfType<JObject>().Any(OverwritesObjectPart);
+            if (args["parts"] is JArray parts && parts.Count > 0)
+                // BatchEdit can write omitted-mode parts directly; top-level mode/validate are ignored.
+                return parts.OfType<JObject>().Any(part => ReadDryRun(part["dryRun"]) != true
+                    && (part["mode"]?.ToString() ?? "full") != "patch");
+            return OverwritesObjectPart(args);
+        }
 
+        private static bool OverwritesObjectPart(JObject args)
+        {
+            if (ReadDryRun(args["dryRun"]) == true
+                || string.Equals(args["validate"]?.ToString(), "only", StringComparison.OrdinalIgnoreCase)) return false;
             string? mode = args["mode"]?.ToString();
             return string.IsNullOrWhiteSpace(mode) || string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase);
         }
@@ -138,7 +156,10 @@ namespace GxMcp.Gateway
             string? toolName = parameters?["name"]?.ToString();
             var args = parameters?["arguments"] as JObject;
             if (KbAccessPolicy.ShouldRefuseWriteWithoutExplicitKb(_activeConfig, toolName, args)) return (request, null);
-            string? effect = DescribeDestructiveOperation(toolName, args);
+            var mode = ElicitationBroker.Mode;
+            bool confirmed = args?["confirm"]?.Type == JTokenType.Boolean && args["confirm"]!.Value<bool>();
+            bool destructiveOnly = mode == ElicitationMode.DestructiveOnly || (mode == ElicitationMode.Auto && confirmed);
+            string? effect = DescribeDestructiveOperation(toolName, args, destructiveOnly);
             if (effect == null) return (request, null);
 
             var schema = new JObject

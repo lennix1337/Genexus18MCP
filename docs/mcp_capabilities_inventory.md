@@ -96,6 +96,15 @@ In profile `all`, every action-bearing tool returned by `tools/list` also publis
 - Base `actions` entries are conservative for actions whose `dryRun` defaults to `true` (`genexus_transfer:import`, `genexus_connection_recover:journal_repair`/`recovery_read_complete`, `genexus_db:records_insert`/`records_update`, `genexus_api:routes_clone`/`routes_update`): clients that ignore `modifiers` still see the mutating effect, while clients that evaluate `modifiers` see `["read"]` when `dryRun` is not explicitly `false`.
 - Authoritative C# source: `src/GxMcp.Gateway/ActionEffectCatalog.cs` (derives base read/write and dry-run capability from `OperationClassifier` and stays aligned with `Program.DescribeDestructiveOperation`).
 
+Effect tags describe possible effects, independently of the Gateway's human-confirmation
+policy. `confirm:true` skips ordinary full-part edits (including PatternInstance),
+imports and builds in default `GXMCP_ELICITATION=auto`; `destructive-only` skips
+those dialogs regardless of the flag. Deletion, reorganization and deployment
+still ask, including lifecycle builds with `deploy:true`. Supported previews and
+exports never ask for operation confirmation. `strict` preserves confirmation of
+all candidates; `off` disables elicitation. Unprompted calls retain their original
+arguments and Worker safeguards. See [elicitation configuration](elicitation.md).
+
 | Tool | Read-only actions | Mutating actions |
 | --- | --- | --- |
 | `genexus_wire` | `pack_task`, `status`, `for`, `callers`, `impact`, `path`, `slice`, `safe_delete`, `index`, `doctor` | — |
