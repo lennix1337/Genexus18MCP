@@ -261,7 +261,7 @@ namespace GxMcp.Gateway
                         Param = "deploy",
                         When = new JValue(true),
                         Actions = new[] { "build" },
-                        Add = new[] { External }
+                        Add = new[] { Destructive, External }
                     },
                     new EffectModifier
                     {
@@ -421,7 +421,9 @@ namespace GxMcp.Gateway
             {
                 foreach (var modifier in custom)
                 {
-                    result.Add(SerializeModifier(modifier, enumActions));
+                    // A lifecycle dry run returns before its optional deployment.
+                    int index = toolName == "genexus_lifecycle" && modifier.Param == "deploy" ? 0 : result.Count;
+                    result.Insert(index, SerializeModifier(modifier, enumActions));
                 }
             }
 

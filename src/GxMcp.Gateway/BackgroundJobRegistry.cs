@@ -45,6 +45,8 @@ namespace GxMcp.Gateway
 
         public BackgroundJobRegistry(int retentionSeconds = 600) => _retentionSeconds = retentionSeconds;
 
+        internal int RetentionSeconds => _retentionSeconds;
+
         /// <summary>
         /// Result of lifecycle admission.  IsNew is false when the normalized request
         /// joined an already queued/running operation; in that case Job is the canonical

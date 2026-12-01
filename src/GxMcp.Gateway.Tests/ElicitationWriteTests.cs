@@ -22,6 +22,12 @@ namespace GxMcp.Gateway.Tests
                     result["deleted"] = true;
                     result["correlationId"] = "elicitation-write-test";
                 }
+                else if (rpc["method"]?.ToString() is "Write" or "Transfer")
+                {
+                    writes.Enqueue((JObject)rpc.DeepClone());
+                    result["status"] = "ok";
+                    result["correlationId"] = "elicitation-write-test";
+                }
                 return new JObject { ["jsonrpc"] = "2.0", ["id"] = rpc["id"], ["result"] = result };
             };
             worker.HandleWorkerRpcResponseForTest("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/worker/sdk_ready\"}");
@@ -67,11 +73,17 @@ namespace GxMcp.Gateway.Tests
             }
         }
 
-        [Fact]
-        public async Task DestructiveWrite_WithoutCapability_MatchesElicitationOffByteForByte()
+        [Theory]
+        [InlineData("{}")]
+        [InlineData("{\"elicitation\":{\"url\":{}}}")]
+        public async Task DestructiveWrite_WithoutFormCapability_MatchesElicitationOffByteForByte(string capabilities)
         {
             using var fixture = ElicitationFixture.Create(_ => new JObject { ["action"] = "decline" },
                 clientSupportsElicitation: false, fakeWrites: true);
+            ElicitationBroker.ObserveInitialize(new JObject
+            {
+                ["params"] = new JObject { ["capabilities"] = JObject.Parse(capabilities) }
+            }, fixture.Session);
             var call = ElicitationFixture.ToolCall("genexus_delete_object", new JObject
             {
                 ["name"] = "OldPanel", ["type"] = "WebPanel", ["kb"] = "customer", ["confirm"] = true
@@ -86,6 +98,23 @@ namespace GxMcp.Gateway.Tests
             Assert.True(response?["result"]?["isError"]?.Value<bool>() == false, response?.ToString());
             Assert.Equal(2, fixture.Writes.Count);
             Assert.Equal(baseline!.ToString(Formatting.None), response!.ToString(Formatting.None));
+        }
+
+        [Theory]
+        [InlineData("genexus_edit", "{\"name\":\"CustomerWW\",\"part\":\"PatternInstance\",\"mode\":\"full\",\"content\":\"<Instance />\",\"confirm\":true}", "Write")]
+        [InlineData("genexus_transfer", "{\"action\":\"import\",\"file\":\"C:/test/package.xpz\",\"dryRun\":false,\"confirm\":true}", "Transfer")]
+        [InlineData("genexus_transfer", "{\"action\":\"export\",\"targets\":[\"Customer\"],\"outputFile\":\"C:/test/export.xpz\"}", "Transfer")]
+        public async Task AuthorizedWriteOrExport_AutoDispatchesWithoutAsking(string tool, string arguments, string method)
+        {
+            using var fixture = ElicitationFixture.Create(_ => new JObject { ["action"] = "decline" }, fakeWrites: true);
+            var args = JObject.Parse(arguments);
+            args["kb"] = "customer";
+
+            var response = await fixture.CallToolAsync(tool, args);
+
+            Assert.Empty(fixture.Elicitations);
+            Assert.Equal(method, Assert.Single(fixture.Writes)["method"]?.ToString());
+            Assert.False(response["result"]?["isError"]?.Value<bool>(), response.ToString());
         }
 
         [Theory]
