@@ -184,6 +184,7 @@
       "src/TestSupport/*",
       "src/GxMcp.Gateway/*",
       "src/GxMcp.Worker/*",
+      "src/GxMcpHub/*",
       "src/GxMcp.Shared/*",
       "src/Directory.Build.props",
       "scripts/coverage/*",

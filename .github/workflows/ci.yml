@@ -145,6 +145,23 @@ jobs:
           GXMCP_LIVE_GATEWAY_EXE: ${{ github.workspace }}\.test-bin\gateway\Debug\net10.0-windows\GxMcp.Gateway.exe
         run: ./scripts/coverage/collect.ps1 -OutputRoot "$env:RUNNER_TEMP\gx-coverage-artifacts"
 
+      # The optional per-KB hub is intentionally outside Genexus18MCP.sln.
+      # Build and exercise its policy on the existing Windows .NET lane; the
+      # full process/job/WMI suite is run separately on a controlled host.
+      - name: Build optional GxMcpHub
+        shell: pwsh
+        run: dotnet build src/GxMcpHub/GxMcpHub.csproj -c Release --nologo
+
+      - name: GxMcpHub core policy self-tests
+        shell: pwsh
+        run: |
+          & src/GxMcpHub/bin/Release/net10.0-windows/GxMcpHub.exe --self-test-only 'Envelope MCP de texto|Clone de envelopes sem compartilhamento de parent|Trava impede duas instâncias escritoras para a mesma KB|Modo open-writer permite múltiplas instâncias para a mesma KB|Especificação do lançador'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: GxMcpHub manual call policy checks
+        shell: pwsh
+        run: ./src/GxMcpHub/scripts/call.policy.tests.ps1
+
       # CI time budget: scripts/ci/test-time-budget.json.
       - name: Assert per-test time budget
         shell: pwsh
