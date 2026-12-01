@@ -109,6 +109,7 @@ namespace GxMcp.Gateway
             ["genexus_lifecycle"] =
                 "# genexus_lifecycle\n\n" +
                 "Build, validate, index, or poll the active Knowledge Base.\n\n" +
+                "With GXMCP_ELICITATION=auto, confirm:true skips confirmation for ordinary build_all/rebuild. destructive-only skips those dialogs; strict retains them. Reorg and builds with deploy:true still ask in every enabled mode. Supported dryRun previews never ask; reorg requires reorg_preview instead.\n\n" +
                 "## Actions\n" +
                 "- `build` — non-blocking when `estimated_seconds >= 20`; returns `{ operationId, job_id, status: 'running', pollTarget: 'op:<id>' }` and surfaces `_meta.background_jobs` on the next call. Pass `wait_until_done: true` to block until terminal (single turn instead of polling); the same terminal wait is available for `specify`, `specify_only`, `validate-kb`, `reorg`, and forced `index`.\n" +
                 "- `build_all` — incremental Build All for the entire selected KB (`ForceRebuild=false`). It is global and rejects `target`; if the SDK reports a required reorganization it returns `status: 'ReorgRequired'` without applying the reorg. SDK builds allow configured pre/post-build commands, under the SDK's conditions; these commands can have external effects. `buildEvents.executionVerified` stays null: `buildAllDone` confirms the build task, not those commands. Inspect command output in `fullLogPath` and verify their intended effects.\n" +
@@ -161,6 +162,7 @@ namespace GxMcp.Gateway
             ["genexus_edit"] =
                 "# genexus_edit\n\n" +
                 "Edit the source or metadata of a GeneXus object.\n\n" +
+                "With GXMCP_ELICITATION=auto, confirm:true skips full-part confirmation, including PatternInstance and batches. destructive-only skips these dialogs; strict retains them. Supported dryRun, validate=only and changeSet preview/validate calls never ask for operation confirmation. Top-level dryRun/validate do not preview changeSet apply; top-level validate does not preview batches.\n\n" +
                 "## Required\n" +
                 "- Either `name` (single object) **or** `targets` (array) — never both.\n" +
                 "- `mode`: `full` (replace whole part) or `patch` (Replace/Insert_After/Append over a context anchor).\n" +
@@ -834,6 +836,7 @@ namespace GxMcp.Gateway
             ["genexus_transfer"] =
                 "# genexus_transfer\n\n" +
                 "Exchange complete GeneXus objects through native XPZ/import-export paths.\n\n" +
+                "With GXMCP_ELICITATION=auto, confirm:true skips the import dialog; destructive-only also skips it, while strict still asks. Export, inspect and import previews never ask for operation confirmation. Import still requires dryRun:false and confirm:true at the Worker.\n\n" +
                 "## Actions\n" +
                 "- `export` — create an XPZ export, optionally including dependency closure.\n" +
                 "- `inspect` — inspect an XPZ manifest without importing it.\n" +

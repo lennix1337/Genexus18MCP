@@ -10,6 +10,7 @@ namespace GxMcp.Gateway
     {
         Off,
         Auto,
+        DestructiveOnly,
         Strict
     }
 
@@ -77,6 +78,8 @@ namespace GxMcp.Gateway
                 case "false":
                 case "disabled":
                     return ElicitationMode.Off;
+                case "destructive-only":
+                    return ElicitationMode.DestructiveOnly;
                 case "strict":
                 case "always":
                     return ElicitationMode.Strict;
@@ -97,12 +100,13 @@ namespace GxMcp.Gateway
             }
         }
 
-        /// <summary>Records whether the initializing client can answer elicitation requests.</summary>
+        /// <summary>Records support for form elicitation, including the legacy empty capability.</summary>
         internal static void ObserveInitialize(JObject request, string sessionId)
         {
             if (string.IsNullOrEmpty(sessionId)) return;
             var capabilities = (request["params"] as JObject)?["capabilities"] as JObject;
-            if (capabilities?["elicitation"] is JObject)
+            if (capabilities?["elicitation"] is JObject elicitation
+                && (elicitation.Count == 0 || elicitation["form"] is JObject))
                 _capableSessions[sessionId] = true;
             else
                 _capableSessions.TryRemove(sessionId, out _);
