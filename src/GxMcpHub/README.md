@@ -6,9 +6,9 @@ Camada local **opcional** entre um cliente de IA (qualquer cliente MCP por STDIO
 2. **Cuida do ciclo de vida do Gateway**: início sob demanda, compartilhamento entre sessões, recarga do perfil sem reiniciar a sessão, e (opcional) Gateway e Worker mantidos aquecidos entre chamadas.
 3. **Diagnostica**: `gxhub_status`, `--doctor` e um registro de saída dizem qual Gateway atende, quem o iniciou e por quê.
 
-É um executável .NET 8 para Windows. Não abre KB, não referencia o SDK do GeneXus e não muda nada no Gateway nem no Worker: quem abre a KB continua sendo o Worker do Genexus18MCP, e o Hub só fala com o Gateway por HTTP (MCP) e com o cliente por STDIO.
+É um executável .NET 10 para Windows. Não abre KB, não referencia o SDK do GeneXus e não muda nada no Gateway nem no Worker: quem abre a KB continua sendo o Worker do Genexus18MCP, e o Hub só fala com o Gateway por HTTP (MCP) e com o cliente por STDIO.
 
-> Esta pasta é uma **proposta de inclusão**, descrita na issue de origem. Nada aqui é chamado pelo build, pelo CI nem pelos scripts do repositório; ela compila e testa sozinha.
+> Este componente é opcional e isolado: não é iniciado pelo Gateway, pelo Worker nem pela CLI padrão. A faixa .NET da CI compila o projeto e exercita as políticas essenciais; o teste completo de processos/jobs/WMI deve ser executado localmente.
 
 ## Por que existe
 
@@ -41,7 +41,7 @@ dotnet build src/GxMcpHub/GxMcpHub.csproj -c Release
 #    src/GxMcpHub/profiles/profile.example.json   e   gateway.example.json
 
 # 3) validar sem abrir a KB
-src/GxMcpHub/bin/Release/net8.0/GxMcpHub.exe --config <seu-perfil.json> --doctor
+src/GxMcpHub/bin/Release/net10.0-windows/GxMcpHub.exe --config <seu-perfil.json> --doctor
 
 # 4) registrar no cliente como servidor MCP STDIO:
 #    comando  = GxMcpHub.exe
@@ -90,7 +90,7 @@ src/GxMcpHub/scripts/call.ps1 -Profile <seu-perfil.json> -Tool native_genexus_wh
 
 ```powershell
 dotnet build src/GxMcpHub/GxMcpHub.csproj -c Release
-src/GxMcpHub/bin/Release/net8.0/GxMcpHub.exe --self-test          # 98 verificações, sem KB, ~3 min
+src/GxMcpHub/bin/Release/net10.0-windows/GxMcpHub.exe --self-test # 98 verificações, sem KB
 pwsh -NoProfile -File src/GxMcpHub/scripts/call.policy.tests.ps1   # política do call.ps1
 pwsh -NoProfile -File src/GxMcpHub/scripts/smoke.ps1 -Profile <perfil.json> -NoBuild   # com um Gateway real
 ```
@@ -99,7 +99,7 @@ O `--self-test` cria processos, *jobs* e lançadores de verdade (inclusive por W
 
 ## Limites e compatibilidade
 
-- Só Windows (jobs, WMI e tabela TCP do sistema). Alvo .NET 8; se preferirem alinhar ao Gateway (.NET 10), a mudança é de `TargetFramework`.
+- Só Windows (jobs, WMI e tabela TCP do sistema). Alvo .NET 10, alinhado ao Gateway; o Hub não carrega assemblies do SDK GeneXus.
 - O Hub não substitui as travas do Genexus18MCP (por exemplo a trava por KB do Worker): ele organiza **quem** inicia, mantém e encerra o Gateway.
 - Um Gateway deixado no ar fica sem dono até a próxima implantação e o Worker segura a KB por até `WorkerIdleTimeoutMinutes` depois da última chamada; duas rotas que abrem a mesma KB não podem ter Worker ao mesmo tempo.
 - O protocolo detalhado de cada recurso e os limites conhecidos estão em [arquitetura](docs/ARQUITETURA.md) e [segurança](docs/SEGURANCA.md).

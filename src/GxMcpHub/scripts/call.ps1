@@ -35,7 +35,7 @@ $profilePath = [System.IO.Path]::GetFullPath($Profile)
 $publishedExe = [System.IO.Path]::GetFullPath(
     (Join-Path $PSScriptRoot '..\publish\current\GxMcpHub.exe'))
 $builtExe = [System.IO.Path]::GetFullPath(
-    (Join-Path $PSScriptRoot "..\bin\$Configuration\net8.0\GxMcpHub.exe"))
+    (Join-Path $PSScriptRoot "..\bin\$Configuration\net10.0-windows\GxMcpHub.exe"))
 $exe = if (Test-Path -LiteralPath $publishedExe -PathType Leaf) {
     $publishedExe
 } else {

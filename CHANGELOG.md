@@ -7,6 +7,8 @@
 
 ### Added
 
+- **GxMcpHub (optional local layer, `src/GxMcpHub`, [#1093](https://github.com/lennix1337/Genexus18MCP/issues/1093)).** A .NET 10 Windows executable that sits between an MCP client and the Gateway and serves one KB per profile: it applies the write policy (`read-only`, `single-writer`, `open-writer`) before the client sees any tool, starts the Gateway on demand, shares it between sessions and scripts, reloads an edited profile without restarting the session, can start the Gateway outside the client's Windows job, and can leave the Gateway and the Worker running between calls (`GXMCP_HUB_KEEP_GATEWAY_WHEN_ALONE`). `scripts/call.ps1` runs one-off calls through it. The Gateway, Worker and CLI are unchanged; see `src/GxMcpHub/README.md`.
+
 - Opt-in `Server` KB-targeting guardrails ([#1112](https://github.com/lennix1337/Genexus18MCP/issues/1112)): `Server.RequireExplicitKbForWrites` (default `false`) refuses KB-mutating tool calls that omit an explicit `kb` argument with `EXPLICIT_KB_REQUIRED_FOR_WRITE` and the configured `Environment.KBs` aliases while leaving reads and effect-free `dryRun` previews unchanged; `Server.OpenOnlyConfiguredKbs` (default `false`) restricts `genexus_kb action=open` and ad-hoc path selection/resolution to aliases declared in `Environment.KBs`, refusing filesystem paths and unconfigured aliases with `KB_OPEN_ONLY_CONFIGURED`.
 - Per-action effect metadata for multi-action tools ([#1113](https://github.com/lennix1337/Genexus18MCP/issues/1113)): in profile `all`, every action-bearing tool in `tools/list` publishes an additive `_meta["gxmcp/actionEffects"]` extension (`version: 1`, `actions`, optional `modifiers`) classifying each `action` with `read`, `write`, `expensive`, `destructive`, and `external` tags plus parameter-driven effect transitions (`dryRun`, `rebuild`, `buildFirst`, `updateBaseline`, `capture`, `notifyOnFailure`, `deploy`, `force`, `listOnly`, `latest`, `overwrite`, `updateExisting`) derived from `OperationClassifier` and aligned with `DescribeDestructiveOperation`. Existing `annotations` and `inputSchema` fields are unchanged; the other profiles publish no extra bytes. `ToolSchemaSizeTests`: `all` budget 104300 → 117700 and a per-tool ceiling of 8400 only for the 25-action `genexus_wwp` (8179 bytes); every other tool keeps the 8000 cap.
 
@@ -21,6 +23,8 @@
 
 ### Internal
 
+- GxMcpHub: 98 independent runtime self-tests can run without a KB or GeneXus SDK; the .NET CI lane builds the Hub and runs a pure policy subset plus the `call.ps1` permission matrix. The full local suite exercises real processes, Windows jobs and WMI launchers ([#1093](https://github.com/lennix1337/Genexus18MCP/issues/1093)).
+
 - Nexus IDE tests: the `DiagramView - CSP + local mermaid` suite now has a 10 s timeout scoped to that suite, as `GxInlineCompletionItemProvider` does; the runner default stays 2000 ms. The test creates a real webview panel and exceeded mocha's 2000 ms default on a host contended by the other validation lanes (`Extension host ... is unresponsive`) although the generated HTML was correct.
 
 ## v4.7.4 - 2026-11-25
@@ -33,8 +37,6 @@
 
 - Experimental MCP file uploads ([#1100](https://github.com/lennix1337/Genexus18MCP/issues/1100)): MCP 2026-07-28 clients can send `.xpz` packages up to 1 MiB inline to `genexus_transfer` for import without a local path. Existing path-based clients are unchanged.
 - Skills over MCP ([#1100](https://github.com/lennix1337/Genexus18MCP/issues/1100)): MCP 2026-07-28 clients can discover and verify the GeneXus skill catalog and Nexa references without changing the existing `genexus://kb/skills/*` resources.
-- **GxMcpHub (optional local layer, `src/GxMcpHub`).** A Windows executable that sits between an MCP client and the Gateway and serves one KB per profile: it applies the write policy (`read-only`, `single-writer`, `open-writer`) before the client sees any tool, starts the Gateway on demand, shares it between sessions and scripts, reloads an edited profile without restarting the session, can start the Gateway outside the client's Windows job, and can leave the Gateway and the Worker running between calls (`GXMCP_HUB_KEEP_GATEWAY_WHEN_ALONE`). `scripts/call.ps1` runs one-off calls through it. The Gateway, the Worker, the CLI and CI are unchanged; see `src/GxMcpHub/README.md`.
-
 - `genexus_doctor` / `gx doctor` ([#965](https://github.com/lennix1337/Genexus18MCP/issues/965)): `issueReportBlock` with the data a GX9/GXPublic crash report needs (PE bitness of the gateway, worker and GeneXus install, IDE running or closed, worker exit code named as NTSTATUS), ready to paste into the issue.
 
 ### Changed
@@ -64,8 +66,6 @@
 
 - `GxPublicOleDbDriverContractTests.OleDbConnection_BuildsConnectionStringInOnePlace_AndFallsBackWhenModeReadIsRejected` now locates `GxPublicOleDbDriver.cs` through `TestFixtures.FindRepoRoot()` like the other source-reading Worker tests, instead of climbing four directories from the test output folder. With `-p:Platform=x86` the test assembly is built into `bin\x86\<configuration>\net48`, one level deeper, so the old path pointed at a folder that does not exist and the test failed with `DirectoryNotFoundException` while passing in the default layout. Verified in both layouts (11 of 11 in the class); the old path fails in the x86 layout.
 - Events bundle audit tests: the manifest invariants now require the pair (WorkWithPlus, SDK core) to be unique instead of the core alone, because one SDK build can be audited with two WorkWithPlus releases (the Artech assemblies may then be shared only by the bundles of that build); new tests pin the later release independently of its manifest, check that each release selects its own manifest and that every mixture of the two is refused, and require the manifest's `runtimeInspection` to count and list the save hooks that differ. `EventsBundleAuditTests.TheManifestOfThisInstallation_VerifiesAgainstTheInstalledFiles` picks, when the core names two bundles, the manifest whose every critical assembly is the installed file, and compares the latest one when none is, so a WorkWithPlus release nobody audited fails there instead of passing as "not applicable". `scripts/tests/test_events_audit_manifests.py` and the hard-reload swap list cover the new manifest. The comparison of the two releases is in `docs/events-object-save-isolation.md`.
-- GxMcpHub: `GxMcpHub.exe --self-test` runs 98 checks without a KB or the GeneXus SDK (real processes, Windows jobs and WMI launchers, cleaned up by PID, creation time and path; an EDR may log them). It is not wired into CI yet.
-
 ## v4.7.3 - 2026-11-21
 
 
