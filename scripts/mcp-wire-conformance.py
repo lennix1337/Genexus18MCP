@@ -228,7 +228,7 @@ def exercise_http(port: int) -> dict:
     status, task_result, _ = post_http(port, task_request, modern_headers("tasks/get", "wire-missing-task"))
     assert_true(
         status == 200
-        and task_result.get("error", {}).get("code") == -32023
+        and task_result.get("error", {}).get("code") == -32602
         and task_result.get("error", {}).get("data", {}).get("requiredHeader") == "Mcp-Client-Id",
         "modern tasks/get without client scope did not fail closed",
     )

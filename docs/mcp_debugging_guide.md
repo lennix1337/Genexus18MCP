@@ -33,7 +33,7 @@ envelope shape and `worker.diagnostics.mode` remain unchanged.
 
 Validate against `/mcp`.
 
-Required baseline:
+For legacy, session-oriented MCP `2025-11-25`:
 
 - `MCP-Protocol-Version: 2025-11-25`
 - POST `Content-Type: application/json` and `Accept: application/json, text/event-stream`
@@ -78,6 +78,70 @@ No HTTP endpoint serves job output. Read it with the MCP tool, which is read-onl
 finished operation, and `status` with the same target reports progress. When the
 full log is kept on disk, the response carries `fullLogPath`.
 
+### MCP extension negotiation and validation
+
+As checked on 2026-12-01, the [official extension registry](https://modelcontextprotocol.io/extensions/overview)
+lists Tasks as **Beta, to Core**, Skills as **Beta**, and File Uploads as
+**Experimental**. The [Claude product announcement](https://claude.com/resources/articles/skills-over-mcp-tasks-and-more)
+calls Tasks and Elicitation generally available in Claude; that product status
+does not change the protocol extension stage. The Gateway's modern wire contract
+targets MCP `2026-07-28`.
+
+| Feature | Current Gateway contract | Validation boundary |
+| --- | --- | --- |
+| Skills | `server/discover`, `skills/list`, `skills/get`, and `resources/read` expose the catalog, `skill://` files, Nexa references, sizes, and SHA-256 digests. Existing `genexus://kb/skills/*` resources remain available. | Contract tests verify every advertised file and digest. Client discovery needs an interactive client that supports Skills. |
+| Tasks | A modern `tools/call` that declares the initial Tasks extension may return a flat `resultType: task` handle. `tasks/get` returns the current state and terminal tool result; `tasks/update` and `tasks/cancel` return `resultType: complete`. | Gateway tests exercise HTTP polling, ownership, queue states, outcomes, cancellation, and expiry. Real build/rebuild progress and cancellation through a client and licensed Worker remain a separate live test. |
+| Write elicitation | The existing stdio broker uses the capability declared at `initialize`. See [elicitation](elicitation.md) for the policy and configuration. | Modern per-request MRTR elicitation and task `input_required` are not implemented. Confirmation-policy work is tracked separately in [#1131](https://github.com/lennix1337/Genexus18MCP/issues/1131). |
+| File uploads | The experimental inline upload path accepts `.xpz` packages up to 1 MiB for `genexus_transfer`. | This is not a completed stable upload standard or support for out-of-band uploads/XML. A real client-to-Worker import needs a disposable KB test. |
+
+The [Tasks specification](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks)
+requires the client capability on **each request**. In `params._meta`, declare:
+
+```json
+{
+  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+  "io.modelcontextprotocol/clientCapabilities": {
+    "extensions": {
+      "io.modelcontextprotocol/tasks": {}
+    }
+  }
+}
+```
+
+The empty settings object selects the initial extension. An explicit unknown or
+malformed `revision`, including `null`, does not enable Tasks. Such tool calls
+retain ordinary tool responses; task methods return `-32021` with
+`requiredCapabilities`. A modern HTTP request also needs the same stable
+`Mcp-Client-Id` throughout creation, polling, updates, and cancellation. Without
+it, the Gateway returns `-32602` before dispatch. The formerly used `-32023` is
+unassigned in the [reserved protocol error range](https://modelcontextprotocol.io/specification/2026-07-28/basic).
+
+Modern HTTP calls do not share a selected KB. Pass `kb` explicitly when creating
+KB-bound work; subsequent task requests use the task's recorded KB and retain
+session, owner, generation, and epoch checks. Another client's handle returns
+`Invalid taskId` and cannot cancel its job. Legacy clients retain their selected
+KB checks and existing response envelopes.
+
+`ttlMs` measures time from task creation, not from the last poll. Live and queued
+modern tasks report `null` because the registry does not expire unfinished work.
+Once terminal, the value includes execution time plus the registry's configured
+retention interval; a build lasting over ten minutes therefore remains pollable.
+The legacy TTL field is unchanged. `tasks/update` acknowledges and ignores
+unknown input-response keys because this Gateway currently emits no pending
+task input requests.
+
+For [#1100](https://github.com/lennix1337/Genexus18MCP/issues/1100), keep contract
+coverage separate from a completed client acceptance test. Before closing the
+issue, validate interactive Skill loading, build/rebuild progress and cancellation,
+and an inline import on a disposable `C:\KBs\*teste*` KB with Cloud disabled.
+Also cover equivalent lifecycle requests from different clients: the existing
+coalescing path can return the canonical operation's handle to a non-owner, which
+the task polling ownership checks then reject. Modern MRTR, task notifications,
+and future upload mechanisms must not be inferred from polling or inline-upload
+coverage. The [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp)
+explicitly excludes Skills over MCP from `claude -p` and the Agent SDK; a headless
+tool call is not evidence of interactive Skill discovery.
+
 ## Common failure modes
 
 ### Invalid JSON-RPC id handling
@@ -86,11 +150,11 @@ Preserve the original JSON type of `id` in responses. Converting a numeric `id` 
 
 ### Session misuse
 
-If `/mcp` is returning protocol errors after initialization, verify that the client is reusing the correct `MCP-Session-Id`.
+For legacy `/mcp` sessions, verify reuse of the correct `MCP-Session-Id`. For modern task requests, verify `Mcp-Client-Id` and the per-request capability metadata described above.
 
 ### Protocol-version mismatch
 
-If initialization fails, verify `MCP-Protocol-Version: 2025-11-25`.
+For the legacy initialization flow, verify `MCP-Protocol-Version: 2025-11-25`. Modern requests use `2026-07-28` and matching protocol metadata; do not mix the two request models.
 
 ### Worker startup failure
 

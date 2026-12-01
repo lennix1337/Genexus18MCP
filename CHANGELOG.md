@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- Modern MCP Tasks keep their KB ownership across independent HTTP requests, preserve owner/generation isolation, and report expiry from actual completion retention instead of advertising a ten-minute expiry for running builds. Unknown task-extension revisions no longer enable task results, and a missing `Mcp-Client-Id` uses the standard invalid-parameters error ([#1100](https://github.com/lennix1337/Genexus18MCP/issues/1100)).
 - MCP confirmation now honors `confirm:true` for full-part edits (including PatternInstance), imports and ordinary builds in `auto` mode. Added `GXMCP_ELICITATION=destructive-only` for trusted local workflows; deletion, reorganization and deployment still ask, while exports and supported previews avoid operation dialogs. `strict` retains confirmation of ordinary writes ([#1131](https://github.com/lennix1337/Genexus18MCP/issues/1131)).
 - MCP clients advertising only URL elicitation no longer receive form requests; legacy empty capabilities and explicit form support remain compatible ([#1131](https://github.com/lennix1337/Genexus18MCP/issues/1131)).
 - GeneXus 8/9 KBs using GXPublic no longer start the native SDK index or wait for it to list and query object metadata ([#965](https://github.com/lennix1337/Genexus18MCP/issues/965)).
