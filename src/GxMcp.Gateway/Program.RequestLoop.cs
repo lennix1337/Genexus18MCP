@@ -176,7 +176,8 @@ namespace GxMcp.Gateway
             // MCP tasks extension: route task handles before KB resolution. This keeps
             // status/cancel responsive while the worker is saturated and enforces the
             // creating session as the task's ownership boundary.
-            var taskResponse = McpTasksProtocol.Handle(request, sessionId, JobRegistry, taskScopeEnabled, GetCurrentOwnership(sessionId));
+            var taskResponse = McpTasksProtocol.Handle(request, sessionId, JobRegistry, taskScopeEnabled,
+                GetCurrentOwnership(sessionId), sessionContextEnabled);
             if (taskResponse != null) return taskResponse;
 
             // Reject removed tools early with JSON-RPC -32601 + structured `data`.

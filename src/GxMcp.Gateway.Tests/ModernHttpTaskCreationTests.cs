@@ -11,10 +11,12 @@ namespace GxMcp.Gateway.Tests
     public class ModernHttpTaskCreationTests
     {
         [Theory]
-        [InlineData(true, null, -32023)]
-        [InlineData(true, "owner-a", null)]
-        [InlineData(false, null, null)]
-        public async Task ToolCall_WithTasksOptInRequiresClientScope(bool optsIntoTasks, string? clientId, int? expectedError)
+        [InlineData("{}", null, -32602)]
+        [InlineData("{}", "owner-a", null)]
+        [InlineData(null, null, null)]
+        [InlineData("{\"revision\":\"future\"}", null, null)]
+        [InlineData("{\"revision\":null}", null, null)]
+        public async Task ToolCall_WithTasksOptInRequiresClientScope(string? taskSettings, string? clientId, int? expectedError)
         {
             var context = new DefaultHttpContext();
             context.Request.ContentType = "application/json";
@@ -31,8 +33,8 @@ namespace GxMcp.Gateway.Tests
             call["params"]!["_meta"] = new JObject
             {
                 ["io.modelcontextprotocol/protocolVersion"] = McpRouter.ModernProtocolVersion,
-                ["io.modelcontextprotocol/clientCapabilities"] = optsIntoTasks
-                    ? new JObject { ["extensions"] = new JObject { [McpTasksProtocol.ExtensionId] = new JObject() } }
+                ["io.modelcontextprotocol/clientCapabilities"] = taskSettings != null
+                    ? new JObject { ["extensions"] = new JObject { [McpTasksProtocol.ExtensionId] = JObject.Parse(taskSettings) } }
                     : new JObject()
             };
             context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(call.ToString()));
