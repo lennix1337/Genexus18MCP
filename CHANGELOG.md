@@ -21,6 +21,8 @@
 
 ### Internal
 
+- Document the supported generic-pattern routes, K2BTools for Agents BL/skill integration gaps, and licensed GX18/K2BTools 16 acceptance steps ([#1130](https://github.com/lennix1337/Genexus18MCP/issues/1130)).
+
 - Nexus IDE tests: the `DiagramView - CSP + local mermaid` suite now has a 10 s timeout scoped to that suite, as `GxInlineCompletionItemProvider` does; the runner default stays 2000 ms. The test creates a real webview panel and exceeded mocha's 2000 ms default on a host contended by the other validation lanes (`Extension host ... is unresponsive`) although the generated HTML was correct.
 
 ## v4.7.4 - 2026-11-25
