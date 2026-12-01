@@ -589,6 +589,12 @@ namespace GxMcp.Gateway
 
                             handleToOpen = ApplyKbOpenOverrides(handleToOpen, args);
                             var w = await _workerPool.AcquireAsync(handleToOpen, CancellationToken.None);
+                            if (string.Equals(w.EffectiveDriver ?? handleToOpen.Driver, "com-gxpublic", StringComparison.OrdinalIgnoreCase))
+                            {
+                                JObject? startupError = await WaitForWorkerReadyAsync(w, "genexus_kb(open)");
+                                if (startupError != null)
+                                    return BuildToolTextResponse(idToken, startupError, true, "genexus_kb", args, payloadOwned: true);
+                            }
                             // The Worker opens the KB on its own while it starts. When that open has
                             // already failed, say so now instead of answering "opened" (issue #957).
                             // The command waits for a Worker that is still starting, so the probe is
@@ -628,6 +634,8 @@ namespace GxMcp.Gateway
                                 ["installationPath"] = handleToOpen.InstallationPath,
                                 ["major"] = handleToOpen.Major,
                                 ["workerPid"] = w?.Pid,
+                                ["ready"] = w?.IsSdkReady == true && !w.IsStopping,
+                                ["workerState"] = w?.State.ToString(),
                                 ["selected"] = selected,
                                 ["active"] = selected,
                                 ["leaseState"] = openedLeaseState,

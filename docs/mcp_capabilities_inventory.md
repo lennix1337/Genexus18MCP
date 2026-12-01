@@ -69,6 +69,23 @@ stateful KB-bound operation without its own active lease fails with
 `KB_LOCKED` (internal marker `WORKER_HANDSHAKE_REJECT_BUSY`). Neutral gateway
 operations and explicitly lease-free reads must not be used to infer a KB.
 
+`genexus_kb action=open` reports `ready` separately from `workerPid` and
+`workerState`. For `com-gxpublic`, open waits for the explicit readiness signal
+after acquiring the Worker, with a 30-second ceiling. A timeout returns
+`WorkerNotReady` with `dispatchState=not-delivered`; startup can still finish
+later. Native and reflection Workers retain the 180-second startup wait for
+operations, which also refuses dispatch on expiry. Shared-host attachment keeps
+its configured `AttachReadyTimeoutSeconds` budget before this readiness wait.
+An unexpected exit before readiness preserves the startup failure and suppresses
+the exit-triggered eager respawn; reopen or reload after correcting the cause.
+
+GXPublic readiness means its KB provider opened successfully. Bootstrap sets the
+initial native cache count to zero without scanning COM metadata; query/list read
+the provider on demand, and the native SDK watcher is disabled. `genexus_doctor`
+returns `status=warning`, `code=DoctorWorkerNotReady` when its target Worker is
+not running, with the cause in `result.workerHealth` and `result.issueReport`.
+A neutral diagnostic with no target KB and no Worker retains `DoctorOk`.
+
 ## Tools
 
 Source of truth:
@@ -112,6 +129,15 @@ In profile `all`, every action-bearing tool returned by `tools/list` also publis
 - `modifiers` (optional array): rules describing parameters that change the base effect of an action (`param`, optional `actions` filter — omitted when the rule applies to all actions of the tool — `when`: `true` | `"notFalse"` | `"present"` | `{"contains": "<value>"}`, and either `set` to replace the effect set or `add` to add tags, where adding `write` replaces `read`).
 - Base `actions` entries are conservative for actions whose `dryRun` defaults to `true` (`genexus_transfer:import`, `genexus_connection_recover:journal_repair`/`recovery_read_complete`, `genexus_db:records_insert`/`records_update`, `genexus_api:routes_clone`/`routes_update`): clients that ignore `modifiers` still see the mutating effect, while clients that evaluate `modifiers` see `["read"]` when `dryRun` is not explicitly `false`.
 - Authoritative C# source: `src/GxMcp.Gateway/ActionEffectCatalog.cs` (derives base read/write and dry-run capability from `OperationClassifier` and stays aligned with `Program.DescribeDestructiveOperation`).
+
+Effect tags describe possible effects, independently of the Gateway's human-confirmation
+policy. `confirm:true` skips ordinary full-part edits (including PatternInstance),
+imports and builds in default `GXMCP_ELICITATION=auto`; `destructive-only` skips
+those dialogs regardless of the flag. Deletion, reorganization and deployment
+still ask, including lifecycle builds with `deploy:true`. Supported previews and
+exports never ask for operation confirmation. `strict` preserves confirmation of
+all candidates; `off` disables elicitation. Unprompted calls retain their original
+arguments and Worker safeguards. See [elicitation configuration](elicitation.md).
 
 | Tool | Read-only actions | Mutating actions |
 | --- | --- | --- |

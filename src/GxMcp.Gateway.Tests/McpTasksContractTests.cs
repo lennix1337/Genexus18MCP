@@ -75,6 +75,40 @@ namespace GxMcp.Gateway.Tests
             Assert.False(McpTasksProtocol.SupportsTasks(legacy));
         }
 
+        [Theory]
+        [InlineData("\"future\"")]
+        [InlineData("\"\"")]
+        [InlineData("null")]
+        [InlineData("false")]
+        [InlineData("1")]
+        [InlineData("{}")]
+        [InlineData("[]")]
+        public void UnsupportedTasksRevisionCannotCreateReadUpdateOrCancelAJob(string revisionJson)
+        {
+            var registry = new BackgroundJobRegistry();
+            var job = registry.Start("client-a", "edit/genexus_edit", 30);
+            var request = ModernRequest("tools/call", 1, job.Id, declaresTasks: true);
+            request["params"]!["_meta"]!["io.modelcontextprotocol/clientCapabilities"]!["extensions"]![McpTasksProtocol.ExtensionId]!["revision"]
+                = JToken.Parse(revisionJson);
+
+            Assert.False(McpTasksProtocol.SupportsTasks(request));
+            // An unsupported extension must leave ordinary tool calls on their
+            // existing result path, including when no task owner was supplied.
+            Assert.Null(McpTasksProtocol.Handle(request, "client-a", registry, taskScopeEnabled: false));
+
+            request["params"]!["inputResponses"] = new JObject();
+            foreach (string method in new[] { "tasks/get", "tasks/update", "tasks/cancel" })
+            {
+                request["method"] = method;
+                var response = McpTasksProtocol.Handle(request, "client-a", registry);
+                Assert.Equal(-32021, (int?)response?["error"]?["code"]);
+                var required = response?["error"]?["data"]?["requiredCapabilities"];
+                Assert.Empty(Assert.IsType<JObject>(required?["extensions"]?[McpTasksProtocol.ExtensionId]));
+                Assert.Null(response?["result"]);
+                Assert.Equal("running", registry.Get(job.Id)!.Status);
+            }
+        }
+
         [Fact]
         public void ModernUpdateRequiresObjectInputResponsesAndReturnsAck()
         {
@@ -129,8 +163,37 @@ namespace GxMcp.Gateway.Tests
                 registry,
                 taskScopeEnabled: false);
 
-            Assert.Equal(-32023, response!["error"]!["code"]!.ToObject<int>());
+            Assert.Equal(-32602, response!["error"]!["code"]!.ToObject<int>());
             Assert.Equal("Mcp-Client-Id", response["error"]!["data"]!["requiredHeader"]!.ToString());
+        }
+
+        [Theory]
+        [InlineData("owner")]
+        [InlineData("generation")]
+        [InlineData("epoch")]
+        public void SessionlessTasksKeepOwnerAndGenerationFences(string changedField)
+        {
+            var registry = new BackgroundJobRegistry();
+            var job = registry.Start("client-a", "lifecycle/build_all", 30, new OwnershipFence("client-a", "kb-a", 0));
+            var current = new OwnershipFence("client-a", string.Empty, 0);
+            var request = ModernRequest("tasks/get", 1, job.Id, declaresTasks: true);
+            var accepted = McpTasksProtocol.Handle(request, "client-a", registry, ownership: current, sessionContextEnabled: false);
+            Assert.Equal(job.Id, (string?)accepted?["result"]?["taskId"]);
+
+            var selectedSession = McpTasksProtocol.Handle(request, "client-a", registry, ownership: current);
+            Assert.Equal(-32602, (int?)selectedSession?["error"]?["code"]);
+            var legacy = McpTasksProtocol.Handle(Request("tasks/get", 2, job.Id), "client-a", registry,
+                ownership: current, sessionContextEnabled: false);
+            Assert.Equal(-32003, (int?)legacy?["error"]?["code"]);
+
+            if (changedField == "owner") current = new OwnershipFence("client-b", string.Empty, 0);
+            else if (changedField == "generation") job.Generation = 1;
+            else job.Epoch = 1;
+
+            request["method"] = "tasks/cancel";
+            var rejected = McpTasksProtocol.Handle(request, "client-a", registry, ownership: current, sessionContextEnabled: false);
+            Assert.Equal(-32602, (int?)rejected?["error"]?["code"]);
+            Assert.Equal("running", job.Status);
         }
 
         [Fact]

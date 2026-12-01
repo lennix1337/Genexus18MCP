@@ -131,6 +131,7 @@ namespace GxMcp.Gateway.Tests
             var config = new Configuration();
             var kb = new KbHandle("respawn-kb", @"C:\Models\RespawnKb");
             var initial = new WorkerProcess(config, kb);
+            initial.HandleWorkerRpcResponseForTest("{\"method\":\"notifications/worker/sdk_ready\"}");
             var replacement = new WorkerProcess(config, kb);
             int spawnAttempts = 0;
             int bootstrapCount = 0;

@@ -571,6 +571,8 @@ namespace GxMcp.Gateway
                 WorkerProcess? createdWorker = null;
                 try
                 {
+                    // Clear only the previous attempt, before a new process can report failure.
+                    _startupFailures.TryRemove(handle.NormalizedAlias, out _);
                     WorkerProcess worker = createdWorker = SpawnFactoryForTest != null
                         ? SpawnFactoryForTest(handle)
                         : new WorkerProcess(_config, handle);
@@ -581,10 +583,14 @@ namespace GxMcp.Gateway
                 worker.OnWorkerExited += (reason) =>
                 {
                     if (reason == WorkerStopReason.SdkCompatibilityRejected
+                        || (reason == WorkerStopReason.None && !worker.IsSdkReady)
                         || (!string.IsNullOrWhiteSpace(worker.StartupDiagnostic)
                             && !SdkDiagnosticClassifier.IsInformationalDiagnostic(worker.StartupDiagnostic)))
                     {
-                        RememberStartupFailure(capturedHandle, worker.StartupDiagnostic, worker.LastExitCode,
+                        string? diagnostic = worker.LastFailureDiagnostic
+                            ?? (SdkDiagnosticClassifier.IsInformationalDiagnostic(worker.StartupDiagnostic)
+                                ? null : worker.StartupDiagnostic);
+                        RememberStartupFailure(capturedHandle, diagnostic, worker.LastExitCode,
                             "Worker exited during startup.");
                     }
 
@@ -618,7 +624,6 @@ namespace GxMcp.Gateway
                     }
                 }
                 entry.Worker = worker;
-                _startupFailures.TryRemove(handle.NormalizedAlias, out _);
                 if (!worker.IsProcessAliveForPool)
                 {
                     RemoveEntryByKey(entry.Key, out _);
@@ -642,7 +647,10 @@ namespace GxMcp.Gateway
                 {
                     if (!(ex is WorkerPoolFullException))
                     {
-                        RememberStartupFailure(handle, createdWorker?.StartupDiagnostic, createdWorker?.LastExitCode, ex.Message);
+                        string? diagnostic = createdWorker?.LastFailureDiagnostic
+                            ?? (SdkDiagnosticClassifier.IsInformationalDiagnostic(createdWorker?.StartupDiagnostic)
+                                ? null : createdWorker?.StartupDiagnostic);
+                        RememberStartupFailure(handle, diagnostic, createdWorker?.LastExitCode, ex.Message);
                     }
                     entry.Worker = null;
                     if (!entry.Draining)

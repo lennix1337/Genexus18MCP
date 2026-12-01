@@ -25,14 +25,32 @@ namespace GxMcp.Worker.Tests
                 new Dictionary<string, string>(),
                 "{\"jsonrpc\":\"2.0\",\"id\":\"p1\",\"method\":\"ping\"}",
                 "{\"jsonrpc\":\"2.0\",\"id\":\"r1\",\"method\":\"read\",\"action\":\"Read\",\"target\":\"Customer\"}",
-                "{\"jsonrpc\":\"2.0\",\"id\":\"q1\",\"method\":\"search\",\"action\":\"Query\",\"target\":\"Customer\"}");
+                "{\"jsonrpc\":\"2.0\",\"id\":\"q1\",\"method\":\"search\",\"action\":\"Query\",\"target\":\"Customer\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":\"i1\",\"method\":\"kb\",\"action\":\"BulkIndex\"}");
 
             Assert.DoesNotContain("Artech.", result.Output);
             Assert.DoesNotContain("Main FATAL", result.Output);
+            Assert.DoesNotContain("KbWatcherService started.", result.Output);
+            Assert.Equal(0, result.ExitCode);
+            Assert.True(result.Ready);
             Assert.Equal("Pong", result.Responses["p1"]["result"]?["code"]?.ToString());
+            Assert.Equal("UNSUPPORTED_IN_GENEXUS_VERSION", result.Responses["i1"]["result"]?["error"]?["code"]?.ToString());
             // The read is answered by the COM driver (not an unhandled dispatcher failure).
             Assert.NotEqual("DispatcherException", result.Responses["r1"]["result"]?["error"]?["code"]?.ToString());
             Assert.NotEqual("DispatcherException", result.Responses["q1"]["result"]?["error"]?["code"]?.ToString());
+        }
+
+        [Fact]
+        public void ComDriverWorker_FailedOpenExitsWithCauseAndNeverSignalsReady()
+        {
+            var result = RunWorker(new Dictionary<string, string>(), expectStartupFailure: true);
+
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.False(result.Ready);
+            Assert.Contains("Main FATAL: System.InvalidOperationException", result.Output);
+            Assert.Contains("GXMCP_GXPUBLIC_", result.Output);
+            Assert.DoesNotContain("notifications/worker/sdk_ready", result.Output);
+            Assert.DoesNotContain("KbWatcherService started.", result.Output);
         }
 
         [Fact]
@@ -75,10 +93,15 @@ namespace GxMcp.Worker.Tests
         private sealed class WorkerRun
         {
             public string Output;
+            public int ExitCode;
+            public bool Ready;
             public Dictionary<string, JObject> Responses = new Dictionary<string, JObject>();
         }
 
         private static WorkerRun RunWorker(Dictionary<string, string> extraEnvironment, params string[] requests)
+            => RunWorker(extraEnvironment, false, requests);
+
+        private static WorkerRun RunWorker(Dictionary<string, string> extraEnvironment, bool expectStartupFailure, params string[] requests)
         {
             string scratch = Path.Combine(Path.GetTempPath(), "gxmcp-965-" + Guid.NewGuid().ToString("N"));
             string exe = StageWorkerWithoutSdk(Path.Combine(scratch, "worker"));
@@ -89,7 +112,7 @@ namespace GxMcp.Worker.Tests
             Directory.CreateDirectory(kb);
             Directory.CreateDirectory(logs);
 
-            var start = new ProcessStartInfo(exe, "--kb \"" + kb + "\"")
+            var start = new ProcessStartInfo(exe, expectStartupFailure ? "--kb \"" + kb + "\"" : "")
             {
                 UseShellExecute = false,
                 RedirectStandardInput = true,
@@ -98,7 +121,7 @@ namespace GxMcp.Worker.Tests
                 CreateNoWindow = true,
             };
             start.EnvironmentVariables["GX_PROGRAM_DIR"] = fakeInstall;
-            start.EnvironmentVariables["GX_KB_PATH"] = kb;
+            start.EnvironmentVariables["GX_KB_PATH"] = expectStartupFailure ? kb : "";
             start.EnvironmentVariables["GXMCP_LOG_DIR"] = logs;
             start.EnvironmentVariables["GXMCP_DRIVER"] = "com-gxpublic";
             start.EnvironmentVariables["GXMCP_TARGET_MAJOR"] = "9";
@@ -112,8 +135,9 @@ namespace GxMcp.Worker.Tests
             var pending = new HashSet<string>();
             foreach (string request in requests) pending.Add(JObject.Parse(request)["id"].ToString());
             var allAnswered = new ManualResetEventSlim(false);
+            var startupFinished = new ManualResetEventSlim(false);
 
-            using (var process = new Process { StartInfo = start })
+            using (var process = new Process { StartInfo = start, EnableRaisingEvents = true })
             {
                 DataReceivedEventHandler onLine = (s, e) =>
                 {
@@ -125,6 +149,11 @@ namespace GxMcp.Worker.Tests
                         try
                         {
                             var json = JObject.Parse(e.Data);
+                            if (json["method"]?.ToString() == "notifications/worker/sdk_ready")
+                            {
+                                run.Ready = true;
+                                startupFinished.Set();
+                            }
                             string id = json["id"]?.ToString();
                             if (id != null && pending.Remove(id))
                             {
@@ -137,18 +166,21 @@ namespace GxMcp.Worker.Tests
                 };
                 process.OutputDataReceived += onLine;
                 process.ErrorDataReceived += onLine;
+                process.Exited += (_, __) => startupFinished.Set();
                 try
                 {
                     Assert.True(process.Start(), "The Worker did not start.");
                     process.BeginOutputReadLine();
                     process.BeginErrorReadLine();
-                    // Let startup finish (or fail) before the first command, as the Gateway does.
-                    Thread.Sleep(3000);
-                    foreach (string request in requests) process.StandardInput.WriteLine(request);
-                    process.StandardInput.Flush();
-                    bool answered = allAnswered.Wait(TimeSpan.FromSeconds(30));
-                    lock (gate) run.Output = output.ToString();
-                    Assert.True(answered, "The Worker did not answer every request (it may have crashed at startup). Exe: " + exe + " Output:\n" + run.Output);
+                    Assert.True(startupFinished.Wait(TimeSpan.FromSeconds(30)), "The Worker neither became ready nor exited.");
+                    if (!expectStartupFailure)
+                    {
+                        lock (gate) Assert.True(run.Ready, "The Worker failed before readiness:\n" + output);
+                        foreach (string request in requests) process.StandardInput.WriteLine(request);
+                        process.StandardInput.Flush();
+                        bool answered = allAnswered.Wait(TimeSpan.FromSeconds(30));
+                        lock (gate) Assert.True(answered, "The Worker did not answer every request. Exe: " + exe + " Output:\n" + output);
+                    }
                 }
                 finally
                 {
@@ -158,6 +190,9 @@ namespace GxMcp.Worker.Tests
                         try { process.Kill(); } catch (InvalidOperationException) { }
                         process.WaitForExit(5000);
                     }
+                    process.WaitForExit(); // Drain redirected output after the bounded process wait.
+                    run.ExitCode = process.ExitCode;
+                    lock (gate) run.Output = output.ToString();
                     try { Directory.Delete(scratch, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 }
             }

@@ -112,5 +112,54 @@ namespace GxMcp.Gateway.Tests
             var legacy = McpTasksProtocol.Handle(request, "client-a", registry);
             Assert.Equal(job.Id, (string?)legacy?["result"]?["taskId"]);
         }
+
+        [Theory]
+        [InlineData("running")]
+        [InlineData("queued")]
+        public void ModernLiveTaskHasNoExpiryEvenAfterTenMinutes(string status)
+        {
+            var registry = new BackgroundJobRegistry();
+            var job = registry.Start("client-a", "lifecycle/build_all", 1800);
+            job.Status = status;
+            job.StartedAt = System.DateTime.UtcNow.AddHours(-1);
+            job.LastUpdatedAt = job.StartedAt;
+
+            registry.SweepExpired();
+            Assert.Same(job, registry.Get(job.Id));
+            var created = McpTasksProtocol.BuildCreateTaskResult(job, "Build accepted");
+            Assert.Equal(JTokenType.Null, created["ttlMs"]!.Type);
+            var modern = McpTasksProtocol.Handle(ModernRequest("tasks/get", 1, job.Id, declaresTasks: true), "client-a", registry);
+            Assert.Equal("working", (string?)modern?["result"]?["status"]);
+            Assert.Equal(JTokenType.Null, modern!["result"]!["ttlMs"]!.Type);
+
+            var legacy = McpTasksProtocol.Handle(Request("tasks/get", 2, job.Id), "client-a", registry);
+            Assert.Equal(600000, (int?)legacy?["result"]?["ttlMs"]);
+        }
+
+        [Theory]
+        [InlineData("succeeded", 30)]
+        [InlineData("failed", 600)]
+        [InlineData("cancelled", 42)]
+        [InlineData("stalled", 5)]
+        public void ModernTerminalTaskTtlIncludesExecutionTimeAndConfiguredRetention(string status, int retentionSeconds)
+        {
+            var registry = new BackgroundJobRegistry(retentionSeconds);
+            var job = registry.Start("client-a", "lifecycle/build_all", 1800);
+            if (status == "cancelled") registry.Cancel(job.Id);
+            else if (status == "stalled") registry.Stall(job.Id, "Dispatch stalled");
+            else registry.Complete(job.Id, success: status == "succeeded", summary: "Finished", result: new JObject());
+            job.StartedAt = job.CompletedAt!.Value.AddMinutes(-25).AddTicks(-1);
+
+            var request = ModernRequest("tasks/get", 1, job.Id, declaresTasks: true);
+            var modern = McpTasksProtocol.Handle(request, "client-a", registry);
+            // The final fractional millisecond must not shorten the retention promise.
+            Assert.Equal(1_500_001L + retentionSeconds * 1000L, (long?)modern?["result"]?["ttlMs"]);
+            registry.SweepExpired();
+            Assert.Same(job, registry.Get(job.Id));
+
+            job.CompletedAt = System.DateTime.UtcNow.AddSeconds(-retentionSeconds - 1);
+            registry.SweepExpired();
+            Assert.Null(registry.Get(job.Id));
+        }
     }
 }

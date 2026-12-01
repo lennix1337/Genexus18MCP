@@ -242,7 +242,8 @@ namespace GxMcp.Gateway.Tests
         [InlineData("genexus_lifecycle", "{\"action\":\"build\",\"target\":\"Customer\"}", new[] { "write", "expensive" })]
         [InlineData("genexus_lifecycle", "{\"action\":\"build\",\"target\":\"Customer\",\"dryRun\":true}", new[] { "read" })]
         [InlineData("genexus_lifecycle", "{\"action\":\"build\",\"target\":\"Customer\",\"notifyOnFailure\":\"https://hooks.example\"}", new[] { "write", "expensive", "external" })]
-        [InlineData("genexus_lifecycle", "{\"action\":\"build\",\"target\":\"Customer\",\"deploy\":true}", new[] { "write", "expensive", "external" })]
+        [InlineData("genexus_lifecycle", "{\"action\":\"build\",\"target\":\"Customer\",\"deploy\":true}", new[] { "write", "expensive", "destructive", "external" })]
+        [InlineData("genexus_lifecycle", "{\"action\":\"build\",\"target\":\"Customer\",\"deploy\":true,\"dryRun\":true}", new[] { "read" })]
         [InlineData("genexus_lifecycle", "{\"action\":\"build_all\"}", new[] { "write", "expensive", "destructive", "external" })]
         [InlineData("genexus_lifecycle", "{\"action\":\"build_all\",\"dryRun\":true}", new[] { "read" })]
         [InlineData("genexus_lifecycle", "{\"action\":\"rebuild\"}", new[] { "write", "expensive", "destructive", "external" })]
@@ -304,6 +305,7 @@ namespace GxMcp.Gateway.Tests
         [InlineData("genexus_lifecycle", "{\"action\":\"reorg\",\"dryRun\":true}")]
         [InlineData("genexus_lifecycle", "{\"action\":\"build_all\"}")]
         [InlineData("genexus_lifecycle", "{\"action\":\"rebuild\"}")]
+        [InlineData("genexus_lifecycle", "{\"action\":\"build\",\"deploy\":true}")]
         [InlineData("genexus_deploy", "{\"action\":\"deploy\"}")]
         public void EveryElicitationGatedMultiActionCall_IsPublishedAsDestructive(string toolName, string argsJson)
         {

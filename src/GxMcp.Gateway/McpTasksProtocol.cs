@@ -29,7 +29,8 @@ namespace GxMcp.Gateway
             string sessionId,
             BackgroundJobRegistry registry,
             bool taskScopeEnabled = true,
-            OwnershipFence? ownership = null)
+            OwnershipFence? ownership = null,
+            bool sessionContextEnabled = true)
         {
             string? method = request["method"]?.ToString();
             if (method == "tools/call")
@@ -44,7 +45,7 @@ namespace GxMcp.Gateway
             bool modern = McpRouter.IsModernRequest(request);
             if (modern && !ClientDeclaredTasksExtension(request))
             {
-                return Error(id, -32021, "The client did not declare the io.modelcontextprotocol/tasks extension.",
+                return Error(id, -32021, "The client did not declare a supported io.modelcontextprotocol/tasks extension.",
                     new JObject
                     {
                         ["requiredCapabilities"] = new JObject
@@ -70,7 +71,14 @@ namespace GxMcp.Gateway
                     new JObject { ["taskId"] = taskId });
             ownership ??= new OwnershipFence(sessionId, string.Empty, 0);
             bool sameSession = string.Equals(job.Session, sessionId, StringComparison.Ordinal);
-            if (!sameSession || !registry.BelongsTo(job, ownership))
+            // Sessionless callers reference the task's recorded KB through taskId.
+            // Keep the caller's owner and generation fences without requiring a
+            // selected KB that this transport never established.
+            bool sameOwnership = modern && !sessionContextEnabled
+                ? string.Equals(job.OwnerScopeId, ownership.OwnerScopeId, StringComparison.Ordinal)
+                    && job.Generation == ownership.Generation && job.Epoch == ownership.Epoch
+                : registry.BelongsTo(job, ownership);
+            if (!sameSession || !sameOwnership)
             {
                 // The caller's own task whose KB context changed since it started (another
                 // KB selected, context renewed): say so, so the client does not read it as a
@@ -122,7 +130,7 @@ namespace GxMcp.Gateway
                 return Success(id, CompleteAck());
             }
 
-            return Success(id, modern ? BuildModernTask(job) : BuildLegacyTask(job));
+            return Success(id, modern ? BuildModernTask(job, registry.RetentionSeconds) : BuildLegacyTask(job));
         }
 
         internal static JObject BuildCreateTaskResult(JobEntry job, string statusMessage)
@@ -132,6 +140,7 @@ namespace GxMcp.Gateway
             {
                 var task = BuildTaskMetadata(job, "working");
                 task["resultType"] = "task";
+                task["ttlMs"] = JValue.CreateNull();
                 if (!string.IsNullOrWhiteSpace(statusMessage)) task["statusMessage"] = statusMessage;
                 return task;
             }
@@ -161,7 +170,7 @@ namespace GxMcp.Gateway
             ["ttlMs"] = TaskTtlMs
         };
 
-        private static JObject BuildModernTask(JobEntry job)
+        private static JObject BuildModernTask(JobEntry job, int retentionSeconds)
         {
             string localStatus;
             string wireStatus;
@@ -174,6 +183,12 @@ namespace GxMcp.Gateway
                 wireStatus = McpTaskResult.GetStatus(localStatus, payload);
                 task = BuildTaskMetadata(job, wireStatus);
                 task["resultType"] = "complete";
+                // MCP counts TTL from creation; the registry retains terminal jobs
+                // from completion and does not expire queued or running work.
+                task["ttlMs"] = job.CompletedAt.HasValue
+                    ? new JValue(Math.Max(0L, (long)Math.Ceiling((job.CompletedAt.Value - job.StartedAt).TotalMilliseconds)
+                        + (long)retentionSeconds * 1000))
+                    : JValue.CreateNull();
                 if (!string.IsNullOrWhiteSpace(job.Summary)) task["statusMessage"] = job.Summary;
                 else if (localStatus == "queued") task["statusMessage"] = "Waiting for the worker.";
             }
@@ -182,7 +197,7 @@ namespace GxMcp.Gateway
             return task;
         }
 
-        private static JObject MissingClientScope(JToken? id) => Error(id, -32023,
+        private static JObject MissingClientScope(JToken? id) => Error(id, -32602,
             "Modern MCP tasks require the Mcp-Client-Id header so task ownership can be isolated.",
             new JObject { ["requiredHeader"] = "Mcp-Client-Id" });
 
@@ -190,8 +205,11 @@ namespace GxMcp.Gateway
         {
             var metadata = (request["params"] as JObject)?["_meta"] as JObject;
             var capabilities = metadata?["io.modelcontextprotocol/clientCapabilities"] as JObject;
+            // An absent revision selects the initial extension contract. A future
+            // or malformed revision must not opt the caller into task results.
             return capabilities?["extensions"] is JObject extensions
-                   && extensions[ExtensionId] is JObject;
+                   && extensions[ExtensionId] is JObject settings
+                   && settings["revision"] == null;
         }
 
         private static JObject CompleteAck() => new JObject { ["resultType"] = "complete" };

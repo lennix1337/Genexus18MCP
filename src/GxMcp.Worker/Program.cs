@@ -478,8 +478,8 @@ namespace GxMcp.Worker
                         {
                             if (!GxMcp.Worker.Drivers.ComGxPublicDriver.Instance.OpenKB(kbPath, out string openError))
                             {
-                                Logger.Error($"Worker failed to open KB via GXPublic COM: {openError}");
-                                _dispatcher.GetKbService().RecordOpenFailure(kbPath, "KbOpenFailed", openError);
+                                _dispatcher.GetKbService().RecordOpenOutcome(kbPath, openError);
+                                throw new InvalidOperationException($"Worker failed to open KB via GXPublic COM: {openError}");
                             }
                             else
                             {
@@ -492,8 +492,9 @@ namespace GxMcp.Worker
                             _dispatcher.GetKbService().OpenKB(kbPath);
                         }
                     } catch (Exception ex) {
-                        Logger.Error($"Worker failed to auto-open KB: {ex.Message}");
-                        _dispatcher.GetKbService().RecordOpenFailure(kbPath, "KbOpenFailed", ex.Message);
+                        if (GxMcp.Worker.Compatibility.DynamicSdkBridge.IsComDriver) throw;
+                        ExceptionRoot.Log("Worker failed to auto-open KB", ex);
+                        _dispatcher.GetKbService().RecordOpenFailure(kbPath, "KbOpenFailed", ExceptionRoot.Message(ex));
                     }
                 }
 
@@ -544,25 +545,30 @@ namespace GxMcp.Worker
                 // index live (keeps it warm during a session); the notification callback is
                 // unchanged. Deletions use a separate callback so mirrors can remove the
                 // corresponding textual entry immediately.
-                var watcher = new KbWatcherService(_dispatcher.GetKbService(), (name, type, time) => {
-                    _dispatcher.GetTextMirrorService()?.NotifyObjectChanged(name, type, time);
-                    SendNotification("notifications/resources/updated", new {
-                        name = name,
-                        type = type,
-                        updatedAt = time,
-                        external = true
+                // The native watcher calls KbService.GetKB, which would reopen a COM KB
+                // through Artech.* because that service has no native KB handle for it.
+                if (!GxMcp.Worker.Compatibility.DynamicSdkBridge.IsComDriver)
+                {
+                    var watcher = new KbWatcherService(_dispatcher.GetKbService(), (name, type, time) => {
+                        _dispatcher.GetTextMirrorService()?.NotifyObjectChanged(name, type, time);
+                        SendNotification("notifications/resources/updated", new {
+                            name = name,
+                            type = type,
+                            updatedAt = time,
+                            external = true
+                        });
+                    }, _dispatcher.GetIndexCacheService(), (name, type, time) => {
+                        _dispatcher.GetTextMirrorService()?.NotifyObjectDeleted(name, type, time);
+                        SendNotification("notifications/resources/updated", new {
+                            name = name,
+                            type = type,
+                            deletedAt = time,
+                            deleted = true,
+                            external = true
+                        });
                     });
-                }, _dispatcher.GetIndexCacheService(), (name, type, time) => {
-                    _dispatcher.GetTextMirrorService()?.NotifyObjectDeleted(name, type, time);
-                    SendNotification("notifications/resources/updated", new {
-                        name = name,
-                        type = type,
-                        deletedAt = time,
-                        deleted = true,
-                        external = true
-                    });
-                });
-                watcher.Start();
+                    watcher.Start();
+                }
 
                 var readerThread = new Thread(() => {
                     while (true) {
@@ -685,7 +691,19 @@ namespace GxMcp.Worker
                 SdkActionQueue.CompleteAdding();
                 SdkExecutor.Dispose();
             } catch (Exception ex) {
-                Logger.Error($"Main FATAL: {ex.Message}");
+                var root = ExceptionRoot.Unwrap(ex);
+                string diagnostic = $"Main FATAL: {root.GetType().FullName}: {root.Message} [{ExceptionRoot.FailureTrace(ex)}]";
+                Logger.Error(diagnostic);
+                // The queued log writers are background threads; preserve the cause before
+                // returning from Main even when they have not drained their queues yet.
+                try
+                {
+                    var error = _originalError ?? Console.Error;
+                    error.WriteLine(diagnostic);
+                    error.Flush();
+                }
+                catch { }
+                Environment.ExitCode = 1;
             }
         }
 
