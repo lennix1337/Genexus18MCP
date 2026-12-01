@@ -271,7 +271,8 @@ namespace GxMcp.Gateway
             // — is pure waste.
             // Refresh also discards previously cached aliases for this KB. No external
             // IDE notification is required; unrelated KB scopes remain warm.
-            InvalidateRefreshReadScope(_semanticCache, kbScope, tName, tArgs);
+            JObject? readDispatchArgs = requireAuthoritativeRead ? RecoveryReadArguments(tArgs) : tArgs;
+            InvalidateRefreshReadScope(_semanticCache, kbScope, tName, readDispatchArgs);
             long cacheRevisionAtDispatch = _semanticCache.GetRevision(kbScope);
             string? modelScope = null;
             string? environmentScope = null;
@@ -312,8 +313,10 @@ namespace GxMcp.Gateway
             // the admitted space (or a failed engine invocation) returns null and continues on
             // the SDK path, or refuses under Engine.Fallback=error. Returns null when the
             // backend is sdk or the tool is not one of the routed consumers.
+            // A fenced read needs the SDK recovery path. Let the existing refresh admission
+            // gate apply Engine.Fallback=sdk|error without changing the caller's arguments.
             JObject? engineRoutedResult = await TryDispatchEngineRoutedOperationAsync(
-                tName, lcAction, tArgs, _currentKb.Value?.Path, _currentKb.Value?.Alias, transportCancellation);
+                tName, lcAction, readDispatchArgs, _currentKb.Value?.Path, _currentKb.Value?.Alias, transportCancellation);
             if (engineRoutedResult != null) return engineRoutedResult;
 
             // Index gate: gateway-side fast-fail for SDK-bound tools while the Worker index is not usable.
@@ -372,9 +375,9 @@ namespace GxMcp.Gateway
             if (requireAuthoritativeRead)
             {
                 // Set on the routed command, not on tArgs: the caller's arguments
-                // must keep describing what they asked for, and no pre-routing
-                // decision (cache key, gateway-served tools, timeouts) may observe
-                // this internal fence. The names are the ones the Worker reads (it
+                // must keep describing what they asked for. The engine admission gate
+                // saw a separate copy above; cache keys and timeouts keep the originals.
+                // The names are the ones the Worker reads (it
                 // receives the whole routed command as its arguments): the previous
                 // `_requireAuthoritativeRead` spelling was never read, so a
                 // conditional token could still turn a fenced read into "not modified".
@@ -459,7 +462,7 @@ namespace GxMcp.Gateway
             // populate a new-generation alias from the Worker before this SDK reload
             // completes. Advance the generation again so in-flight cache fills cannot
             // survive the authoritative refresh.
-            InvalidateRefreshReadScope(_semanticCache, kbScope, tName, tArgs);
+            InvalidateRefreshReadScope(_semanticCache, kbScope, tName, readDispatchArgs);
 
             // The same race exists for every write (#653): the pre-dispatch invalidation
             // above opens a new generation, a read that starts inside it (a batched

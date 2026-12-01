@@ -355,12 +355,14 @@ namespace GxMcp.Gateway.Tests
         // measured size plus ~170 bytes: core 27250 -> 24550 (measured 24381, was 27188), standard 61000 -> 40100
         // (39947, was 44724), authoring 72550 -> 69550 (69362, was 72457), devops 53250 -> 48750 (48569, was
         // 53058), ui 51300 -> 48650 (48478, was 51285), db 40000 -> 32550 (32391, was 35198).
-        [InlineData("core", 24550)]
-        [InlineData("standard", 40100)]
-        [InlineData("authoring", 69550)]
+        // Issue #1129 makes the existing journal/recovery tool reachable in every editing profile.
+        // Measured core=25646, standard=41212, authoring=70631, ui=49747, db=33656 bytes.
+        [InlineData("core", 25850)]
+        [InlineData("standard", 41400)]
+        [InlineData("authoring", 70800)]
         [InlineData("devops", 48750)]
-        [InlineData("ui", 48650)]
-        [InlineData("db", 32550)]
+        [InlineData("ui", 49900)]
+        [InlineData("db", 33850)]
         public void PublishedToolProfileStaysWithinItsByteBudget(string profile, int maxBytes)
         {
             var tools = JArray.Parse(File.ReadAllText(FindToolDefinitionsJson()));

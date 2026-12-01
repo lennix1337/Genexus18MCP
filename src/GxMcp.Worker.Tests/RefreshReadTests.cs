@@ -153,7 +153,8 @@ namespace GxMcp.Worker.Tests
             string inspection = RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Services", "ObjectInspectionModule.cs"));
             Assert.Equal(5, SourceAssert.Count(inspection, "Refresh = args[\"refresh\"]?.ToObject<bool?>() ?? false"));
             string gateway = RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Gateway", "Program.ToolDispatch.cs"));
-            string invalidate = "InvalidateRefreshReadScope(_semanticCache, kbScope, tName, tArgs);";
+            Assert.Contains("requireAuthoritativeRead ? RecoveryReadArguments(tArgs) : tArgs", gateway);
+            string invalidate = "InvalidateRefreshReadScope(_semanticCache, kbScope, tName, readDispatchArgs);";
             int beforeRefresh = gateway.IndexOf(invalidate, StringComparison.Ordinal);
             int workerCall = beforeRefresh < 0 ? -1
                 : gateway.IndexOf("innerResult = await SendWorkerCommandAsync", beforeRefresh, StringComparison.Ordinal);

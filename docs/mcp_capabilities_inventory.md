@@ -2,6 +2,23 @@
 
 This document records the MCP-facing surface that is currently exposed by the repository.
 
+Recovery for uncertain KB edits ([#1129](https://github.com/lennix1337/Genexus18MCP/issues/1129)):
+`genexus_connection_recover` is in every editing profile, including `standard`,
+`standard+ui` and `adaptive`. Its existing `journal_status`, `journal_repair` and
+`recovery_read_complete` actions remain the recovery surface; they are not
+`genexus_kb` actions and do not flush or commit object edits. A fence-covered read
+forces `refresh=true`, including before native-route admission, preserving
+`Engine.Fallback=sdk|error`. Only a complete page with confirmed SDK-refresh
+provenance, or a matching valid Worker certificate, can reconcile a part fence.
+Buffered/replayed pages cannot clear it when certification is unavailable.
+Blocked writes include the recorded `operationId` and `requiredAtUtc`.
+Unknown mutation outcomes explicitly carry `durable:false`; this means
+unconfirmed durability, not proof of rollback or permission to retry.
+Object creation reports SDK completion separately from fresh-reload verification.
+`object_atomic` currently cannot verify every field of the complete definition
+after Save and reports that limit with `durable:false`, `persistedStateKnown:false`
+and a warning, including when its destination was verified independently.
+
 `genexus_compare` preserves SDK `equal`/`differences`. For divergent content it
 adds per-part `diffs` with a `genexus_read` alias (`part`), SDK descriptor
 (`partType`) and A-to-B `unified` evidence. CRLF/CR normalize to LF; final-newline

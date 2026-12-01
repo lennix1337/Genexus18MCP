@@ -99,12 +99,29 @@ namespace GxMcp.Gateway.Tests
         [InlineData(false, 0, "", false)]
         public void PartialOrUnversionedReadsCannotClearFence(bool truncated, int offset, string token, bool expected)
             => Assert.Equal(expected, Program.IsCompleteMutationRecoveryRead(new JObject
-            { ["truncated"] = truncated, ["offset"] = offset, ["versionToken"] = token }));
+            {
+                ["truncated"] = truncated,
+                ["offset"] = offset,
+                ["versionToken"] = token,
+                ["readFreshness"] = ConfirmedSdkReadFreshness()
+            }));
+
+        private static JObject ConfirmedSdkReadFreshness() => new JObject
+        {
+            ["sdkCacheRefreshConfirmed"] = true,
+            ["origin"] = "sdk-refresh",
+            ["textSource"] = "persisted-model"
+        };
 
         [Fact]
         public void GatewayContentTruncationCannotConfirmButDerivedMetadataTrimmingCan()
         {
-            var payload = new JObject { ["versionToken"] = "token", ["isTruncated"] = true };
+            var payload = new JObject
+            {
+                ["versionToken"] = "token",
+                ["isTruncated"] = true,
+                ["readFreshness"] = ConfirmedSdkReadFreshness()
+            };
             Assert.True(Program.IsCompleteMutationRecoveryRead(payload));
             payload["truncatedByGateway"] = true;
             Assert.False(Program.IsCompleteMutationRecoveryRead(payload));
@@ -253,6 +270,7 @@ namespace GxMcp.Gateway.Tests
             var payload = new JObject
             {
                 ["code"] = "FullObjectRead",
+                ["readFreshness"] = ConfirmedSdkReadFreshness(),
                 ["result"] = new JObject
                 {
                     ["versionToken"] = "v-complete",

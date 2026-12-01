@@ -104,13 +104,26 @@ namespace GxMcp.Worker.Services
                     ["rollbackOnFailure"] = rollbackOnFailure,
                     ["rolledBack"] = rolledBack
                 };
+                // Specify cannot strengthen or erase the original write's persistence evidence.
+                // An optional subsequent rollback is reported separately above.
+                var writeReceipt = writeEnv["result"] as JObject ?? writeEnv;
+                foreach (string field in new[]
+                {
+                    "saved", "sdkSaveCompleted", "saveAttempted", "persisted", "verified", "persistedVerified",
+                    "persistedStateKnown", "persistenceStateKnown", "persistedState", "durable", "verification",
+                    "postSaveVerification", "reReadConfirmed", "rereadConfirmed", "warnings"
+                })
+                {
+                    var evidence = writeReceipt[field] ?? writeEnv[field];
+                    if (evidence != null) errExtra[field] = evidence.DeepClone();
+                }
                 AddSpecifyWarnings(errExtra, specWarnings);
                 if (rollbackNote != null) errExtra["rollbackNote"] = rollbackNote;
                 if (!string.IsNullOrWhiteSpace(taskId)) errExtra["taskId"] = taskId;
 
                 string message = timedOut
-                    ? $"The write persisted but the specify pass did not finish within {maxWaitSec}s; the last status was '{SpecificationDiagnostics.GetStatus(statusJson)}'. Poll task '{taskId ?? "<taskId>"}' with genexus_lifecycle action=status to see the final result."
-                    : $"The write persisted but the specify pass reported {diagArr.Count} diagnostic(s). The object may fail to build."
+                    ? $"The write returned success, but the specify pass did not finish within {maxWaitSec}s; the last status was '{SpecificationDiagnostics.GetStatus(statusJson)}'. Poll task '{taskId ?? "<taskId>"}' with genexus_lifecycle action=status to see the final result."
+                    : $"The write returned success, but the specify pass reported {diagArr.Count} diagnostic(s). The object may fail to build."
                         + (SpecificationDiagnostics.HasStaleEnvironmentCopy(specWarnings)
                             ? " The environment's copy was specified (changed since the last build), so these diagnostics may describe the source as of the last build."
                             : string.Empty);
@@ -128,7 +141,7 @@ namespace GxMcp.Worker.Services
                     hint: hint,
                     nextSteps: new JArray(Models.McpResponse.NextStep(
                         tool: "genexus_read",
-                        args: new JObject { ["name"] = target, ["part"] = partName ?? "Source" },
+                        args: new JObject { ["name"] = target, ["part"] = partName ?? "Source", ["refresh"] = true, ["limit"] = 0 },
                         why: "Reads the object's current state so you can see what persisted before fixing the diagnostics.")),
                     target: target,
                     errorExtra: errExtra);
@@ -145,8 +158,10 @@ namespace GxMcp.Worker.Services
         internal static void AddSpecifyWarnings(JObject target, JArray warnings)
         {
             if (warnings == null || warnings.Count == 0) return;
-            target["warnings"] = warnings;
-            if (SpecificationDiagnostics.HasStaleEnvironmentCopy(warnings))
+            var combined = target["warnings"] is JArray existing ? (JArray)existing.DeepClone() : new JArray();
+            foreach (var warning in warnings) combined.Add(warning.DeepClone());
+            target["warnings"] = combined;
+            if (SpecificationDiagnostics.HasStaleEnvironmentCopy(combined))
                 target["staleEnvironmentCopy"] = true;
         }
 

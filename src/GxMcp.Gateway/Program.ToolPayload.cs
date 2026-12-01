@@ -629,6 +629,7 @@ namespace GxMcp.Gateway
             payload["reconciliationRequired"] = true;
             payload["retrySafe"] = false;
             payload["persisted"] = JValue.CreateNull();
+            payload["durable"] = false;
             // The state flag of the sibling receipts: nothing confirmed the persistence, so it is not known.
             payload["persistenceStateKnown"] = false;
             payload["commitState"] = "Indeterminate";

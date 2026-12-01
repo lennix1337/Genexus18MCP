@@ -405,6 +405,8 @@ namespace GxMcp.Gateway
                 ["status"] = "error",
                 ["target"] = requirement.Target,
                 ["operationId"] = requirement.OperationId,
+                ["requiredAtUtc"] = requirement.RequiredAtUtc.ToString("o"),
+                ["durable"] = false,
                 // An empty array is intentional for a manifest import: the
                 // affected object/part set is unknown, so claiming Source (or
                 // any other single part) would be false.
@@ -436,7 +438,7 @@ namespace GxMcp.Gateway
                     ? "Reconcile the manifest/KB state before retrying. No single object/part read can clear this fence."
                     : string.Equals(requirement.Part, "Properties", StringComparison.OrdinalIgnoreCase)
                     ? "Read the persisted property values with genexus_properties action=get, reconcileTimedOutWrite=true, then retry with its versionToken. Older fences without property names require an unfiltered full properties read."
-                    : "Call genexus_read for the target and part with limit=0. A successful complete read clears this recovery fence; then retry from the returned versionToken. If the part is too large for one response, genexus_connection_recover action=recovery_read_complete certifies the complete SDK read without returning it (dryRun=true only inspects and says whether the part is still at the version the timed-out write expected; clearing the fence does not say the write landed).",
+                    : "Call genexus_read for the target and part with refresh=true and limit=0. A complete read with confirmed SDK refresh clears this recovery fence; inspect the persisted content before deciding on another edit from its versionToken. If the part is too large for one response, genexus_connection_recover action=recovery_read_complete certifies the complete SDK read without returning it (dryRun=true only inspects and says whether the part is still at the version the timed-out write expected; clearing the fence does not say the write landed).",
                 ["retryable"] = false,
                 ["reconciliationRequired"] = true
             };
@@ -465,6 +467,8 @@ namespace GxMcp.Gateway
                             ["type"] = string.IsNullOrWhiteSpace(requirement.TargetType) ? null : requirement.TargetType,
                             ["path"] = string.IsNullOrWhiteSpace(requirement.TargetPath) ? null : requirement.TargetPath,
                             ["part"] = requirement.Part,
+                            ["kb"] = requirement.KbAlias,
+                            ["refresh"] = true,
                             ["limit"] = 0
                         },
                         ["why"] = "Confirm whether the timed-out mutation was persisted before retrying."

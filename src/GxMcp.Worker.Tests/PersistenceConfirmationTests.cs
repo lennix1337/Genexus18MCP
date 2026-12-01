@@ -55,6 +55,21 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void UnconfirmedSaveCannotLookDurableAndKeepsExistingWarnings()
+        {
+            var result = new JObject { ["warnings"] = new JArray("Placement was not applied.") };
+            PersistenceConfirmation.Annotate(result, false, "independent reload unavailable");
+
+            Assert.True(result["sdkSaveCompleted"]?.Value<bool>());
+            Assert.False(result["durable"]?.Value<bool>());
+            Assert.False(result["persistedStateKnown"]?.Value<bool>());
+            var warnings = (JArray)result["warnings"];
+            Assert.Contains("Placement was not applied.", warnings.Values<string>());
+            Assert.Contains(warnings, warning => warning.ToString().Contains("not confirmed"));
+            Assert.Contains(warnings, warning => warning.ToString().Contains("refresh=true"));
+        }
+
+        [Fact]
         public void EveryPrintBlockMutationReadsBackThroughAReloadedObject_AndReportsTheConfirmation()
         {
             string src = RepoSource.Read("src", "GxMcp.Worker", "Services", "LayoutService.cs");
@@ -97,6 +112,16 @@ namespace GxMcp.Worker.Tests
             Assert.Contains("PersistenceConfirmation.Annotate(responsePayload, reloaded != null, reloadUnavailable)", src);
             // An Attribute already went through the reload for its metadata check; that result is reused, not repeated.
             Assert.Contains("typedMeta?[\"attribute\"]?[\"persistedVerified\"]", src);
+        }
+
+        [Fact]
+        public void AtomicCreateDoesNotPromotePlacementProofToFullDefinitionPersistence()
+        {
+            string src = RepoSource.Read("src", "GxMcp.Worker", "Services", "AtomicCreateService.cs");
+            string run = SourceAssert.MethodBody(src, "public string Run(");
+            Assert.Matches(@"PersistenceConfirmation\.Annotate\(result, false,\s*\""the complete atomic definition was not independently re-read after SDK Save\""\);", run);
+            Assert.True(run.IndexOf("obj.EnsureSave(check: false)") < run.IndexOf("PersistenceConfirmation.Annotate(result, false,"));
+            Assert.True(run.IndexOf("PersistenceConfirmation.Annotate(result, false,") < run.IndexOf("string response = McpResponse.Ok("));
         }
 
         [Fact]

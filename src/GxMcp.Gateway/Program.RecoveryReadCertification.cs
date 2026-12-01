@@ -15,16 +15,25 @@ namespace GxMcp.Gateway
         private const int RecoveryCertificationTimeoutMs = 60000;
 
         /// <summary>
-        /// Marks a routed read as a recovery read. Both flags go on the routed command - the
+        /// Marks a routed read as a recovery read. The flags go on the routed command - the
         /// object the Worker receives as its arguments - under the exact names the Worker
         /// reads: <c>requireAuthoritativeRead</c> (a conditional token must not turn the body
         /// into "not modified") and <c>certifyRecovery</c> (answer with the pre-cut
-        /// certificate). They are internal transport metadata, never client arguments.
+        /// certificate). Refresh also bypasses the retained SDK object and Worker read caches.
+        /// The two certification flags are internal transport metadata, never client arguments.
         /// </summary>
         internal static void ApplyRecoveryReadFlags(JObject workerCommand)
         {
+            workerCommand["refresh"] = true;
             workerCommand["requireAuthoritativeRead"] = true;
             workerCommand["certifyRecovery"] = true;
+        }
+
+        internal static JObject RecoveryReadArguments(JObject? requested)
+        {
+            var arguments = requested == null ? new JObject() : (JObject)requested.DeepClone();
+            ApplyRecoveryReadFlags(arguments);
+            return arguments;
         }
 
         /// <summary>
@@ -125,7 +134,8 @@ namespace GxMcp.Gateway
 
         /// <summary>
         /// The decision a covered <c>genexus_read</c> takes after the wire guards: the page the
-        /// caller received clears what it covers (<see cref="ConfirmMutationRecoveryRead"/>),
+        /// caller received clears what it covers only with confirmed SDK-refresh provenance
+        /// (<see cref="ConfirmMutationRecoveryRead"/>),
         /// and the Worker's certificate clears what the Gateway cut. A certificate that
         /// reports the part moving while it was read, or that certifies another version than
         /// the page the caller received (a page served from a cache the fresh certification
@@ -188,7 +198,8 @@ namespace GxMcp.Gateway
         {
             // The fresh certified version when there is one; the page's own otherwise.
             string? version = certificate?["versionToken"]?.ToString();
-            if (string.IsNullOrWhiteSpace(version) && finalResult is JObject page) version = RecoveryVersionToken(page);
+            if (string.IsNullOrWhiteSpace(version) && finalResult is JObject page && IsFreshMutationRecoveryRead(page))
+                version = RecoveryVersionToken(page);
             var fences = new JArray();
             foreach (var recoveryTarget in recoveryReads)
             {

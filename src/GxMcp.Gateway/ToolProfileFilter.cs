@@ -22,6 +22,7 @@ namespace GxMcp.Gateway
             "genexus_impact",
             "genexus_object_context",
             "genexus_lifecycle",
+            "genexus_connection_recover",
             "genexus_search_source",
             "genexus_kb",
             "genexus_doc"
@@ -78,7 +79,6 @@ namespace GxMcp.Gateway
             "genexus_telemetry",
             "genexus_security",
             "genexus_io",
-            "genexus_connection_recover",
             "genexus_gam",
             "genexus_kb_diff",
             "genexus_kb_import",

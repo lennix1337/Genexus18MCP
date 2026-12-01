@@ -44,6 +44,7 @@ namespace GxMcp.Gateway
         internal static bool IsCompleteMutationRecoveryRead(JToken? result)
             => result is JObject payload
                 && payload["error"] == null
+                && IsFreshMutationRecoveryRead(payload)
                 // A conditional read that omitted the body proves the caller holds the
                 // part, not that this read saw it: it can never reconcile a write.
                 && payload["notModified"]?.Value<bool?>() != true
@@ -52,6 +53,11 @@ namespace GxMcp.Gateway
                 && (payload["offset"]?.Value<int>() ?? 0) == 0
                 && (IsFullObjectMutationRecoveryRead(payload)
                     || payload["versionToken"] != null);
+
+        private static bool IsFreshMutationRecoveryRead(JObject payload)
+            => IsJsonTrue(payload["readFreshness"]?["sdkCacheRefreshConfirmed"])
+                && string.Equals(payload["readFreshness"]?["origin"]?.ToString(), "sdk-refresh", StringComparison.Ordinal)
+                && string.Equals(payload["readFreshness"]?["textSource"]?.ToString(), "persisted-model", StringComparison.Ordinal);
 
         /// <summary>
         /// Selects the pending fences a <c>genexus_read</c> addresses: same KB scope, object
@@ -94,7 +100,8 @@ namespace GxMcp.Gateway
         /// <summary>
         /// Clears the fences a read observed, but only from content that survived the wire
         /// guards: a read the Gateway had to cut, that the Worker paginated, or that the size
-        /// guard replaced by a sentinel is not evidence. Returns how many fences were cleared.
+        /// guard replaced by a sentinel is not evidence. A complete in-memory or replayed
+        /// page is not proof of persisted state either. Returns how many fences were cleared.
         /// </summary>
         internal static int ConfirmMutationRecoveryRead(
             MutationRecoveryRegistry registry,
