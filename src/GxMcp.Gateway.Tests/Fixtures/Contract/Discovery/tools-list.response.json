@@ -1818,6 +1818,10 @@
             ],
             "type": "string"
           },
+          "confirm": {
+            "description": "Skip ordinary prompts in auto.",
+            "type": "boolean"
+          },
           "content": {
             "type": "string"
           },
@@ -3951,6 +3955,17 @@
           "modifiers": [
             {
               "actions": [
+                "build"
+              ],
+              "add": [
+                "destructive",
+                "external"
+              ],
+              "param": "deploy",
+              "when": true
+            },
+            {
+              "actions": [
                 "build",
                 "build_all",
                 "specify_only",
@@ -3961,16 +3976,6 @@
               "set": [
                 "read"
               ],
-              "when": true
-            },
-            {
-              "actions": [
-                "build"
-              ],
-              "add": [
-                "external"
-              ],
-              "param": "deploy",
               "when": true
             },
             {
@@ -4048,6 +4053,10 @@
           },
           "compact": {
             "description": "Status: counts + top-10 errors (default…",
+            "type": "boolean"
+          },
+          "confirm": {
+            "description": "Skip ordinary prompts in auto.",
             "type": "boolean"
           },
           "confirmed": {

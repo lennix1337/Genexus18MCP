@@ -511,6 +511,10 @@
             "type": "boolean",
             "description": "patch mode only. Apply to ALL…"
           },
+          "confirm": {
+            "type": "boolean",
+            "description": "Skip ordinary prompts in auto."
+          },
           "dryRun": {
             "type": "boolean"
           },
@@ -1105,6 +1109,10 @@
           "force": {
             "type": "boolean",
             "description": "Index: full SDK rescan (clears…"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Skip ordinary prompts in auto."
           },
           "dryRun": {
             "type": "boolean",
