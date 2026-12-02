@@ -114,7 +114,9 @@ use the scoped permission below; do not kill unrelated processes.
 ## Runtime iteration
 
 The Gateway is a stdio JSON-RPC server: never run `GxMcp.Gateway.exe` directly
-(it waits on stdin). Use the `genexus-mcp` CLI or the test harnesses. Transport
+(it waits on stdin). Use the `genexus-mcp` CLI or the test harnesses.
+Reproduce a CLI test with `node --test --test-name-pattern=<name> cli/run.test.js`:
+a direct `init` rewrites the KB `config.json` and every MCP client config. Transport
 modes, Worker hot-swap and version smoke fields are in
 [`docs/agent-operations.md`](docs/agent-operations.md#runtime-iteration).
 

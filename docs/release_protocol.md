@@ -499,3 +499,6 @@ Moved from `AGENTS.md`.
   with `pwsh -NoProfile -File scripts/release-issues.ps1 -Action MarkFixedPendingRelease -Issue <N>`;
   the release entrypoint closes labeled issues on publish. Do not post issue
   comments unless the user asks.
+- An issue that a merged PR closes with `fixes/closes/resolves #N` is reopened
+  with `fixed-pending-release` by `.github/workflows/pr-merged-issue-comment.yml`;
+  mark only the issues the PR references without closing them.
