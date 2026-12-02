@@ -480,6 +480,9 @@ function Update-ReleaseChangelogPromotion {
     }
     if ($raw -notmatch '(?m)^##[ \t]+Unreleased[ \t]*\r?\n') { return [pscustomobject]$result }
 
+    # The anchor comment speaks for Unreleased only: drop it before the body moves,
+    # or every published section keeps a copy that points the next edit at it.
+    $raw = [Regex]::Replace($raw, '(?s)<!-- Next release: put new entries.*?-->[ \t]*\r?\n?', '')
     $promoted = [Regex]::Replace(
         $raw,
         '(?m)^##[ \t]+Unreleased[ \t]*\r?\n',

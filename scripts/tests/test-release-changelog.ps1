@@ -108,6 +108,8 @@ try {
     $v310After = [regex]::Match($secondText, '(?ms)^##[ \t]+v3\.1\.0[ \t]+- 2026-02-02.*?(?=\r?\n##[ \t]|\z)').Value
     if ($v310After -cne $v310Before) { throw 'A later promotion rewrote an already published section.' }
     if ($secondText -notmatch 'The next real entry') { throw 'The new entry was lost by the second promotion.' }
+    $v320 = [regex]::Match($secondText, '(?ms)^##[ \t]+v3\.2\.0[ \t]+- 2026-03-03.*?(?=\r?\n##[ \t]|\z)').Value
+    if ($v320 -match '<!--') { throw 'The anchor comment moved into the published v3.2.0 section.' }
     $unreleasedAgain = [regex]::Match($secondText, '(?ms)^##[ \t]+Unreleased[ \t]*\r?\n(?<body>.*?)(?=\r?\n##[ \t])')
     if (-not $unreleasedAgain.Success -or (Test-ReleaseChangelogSubstantiveBody $unreleasedAgain.Groups['body'].Value)) {
         throw 'The re-anchored Unreleased section must be empty of entries.'

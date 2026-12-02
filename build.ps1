@@ -324,6 +324,19 @@ function Resolve-CargoExecutable {
     return $source
 }
 
+# cargo build --release in the current directory. E0514 means the shared build
+# directory holds crates from another rustc (after a toolchain update); cargo does
+# not rebuild them by itself, so clean the release profile and try once more.
+function Invoke-CargoReleaseBuild {
+    param([Parameter(Mandatory = $true)][string]$Cargo)
+    & $Cargo build --release 2>&1 | Tee-Object -Variable cargoLog | Out-Host
+    if ($LASTEXITCODE -ne 0 -and ($cargoLog | Out-String) -match 'error\[E0514\]') {
+        Write-Host "   > Rust build cache was compiled by another rustc (E0514); running cargo clean --release and retrying..." -ForegroundColor Yellow
+        & $Cargo clean --release
+        & $Cargo build --release
+    }
+}
+
 $cargoExe = Resolve-CargoExecutable
 $gxwireDir = Join-Path $root "src\gxwire"
 if (Test-Path (Join-Path $gxwireDir "Cargo.toml")) {
@@ -338,7 +351,7 @@ if (Test-Path (Join-Path $gxwireDir "Cargo.toml")) {
             Write-Host "   > Building GxWire (Rust release)..."
             Push-Location $gxwireDir
             try {
-                & $cargoExe build --release
+                Invoke-CargoReleaseBuild -Cargo $cargoExe
                 if ($LASTEXITCODE -eq 0 -and (Test-Path "target\release\gxwire.exe")) {
                     Copy-Item "target\release\gxwire.exe" -Destination "$publishDir\gxwire.exe" -Force
                     Write-Host "   > Deployed gxwire.exe to publish." -ForegroundColor Green
@@ -369,7 +382,7 @@ if (Test-Path (Join-Path $gxEngineDir "Cargo.toml")) {
             Write-Host "   > Building gx-engine (Rust release)..."
             Push-Location $gxEngineDir
             try {
-                & $cargoExe build --release
+                Invoke-CargoReleaseBuild -Cargo $cargoExe
                 if ($LASTEXITCODE -eq 0 -and (Test-Path "target\release\gx-engine.exe")) {
                     Copy-Item "target\release\gx-engine.exe" -Destination "$publishDir\gx-engine.exe" -Force
                     Write-Host "   > Deployed gx-engine.exe to publish." -ForegroundColor Green

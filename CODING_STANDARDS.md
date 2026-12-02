@@ -198,6 +198,16 @@ nothing. Use single-quoted patterns so the regex reaches the matcher intact.
 **Review signal.** A new test with no recorded mutation check is unproven. Ask
 which mutation turns it red.
 
+## Hermetic tests
+
+A test reads only the state it creates. Discovery code (KB roots, GeneXus
+installs, MCP client configs, `PATH`) gets its roots from the test, as
+`GXMCP_TEST_KB_DISCOVERY_ROOTS` does for `init`; otherwise the result depends
+on the machine that runs it and fails only there.
+
+**Review signal.** A test that reaches a discovery path without setting its
+roots passes or fails by machine. Ask which roots it scans.
+
 ## Honest failure modes
 
 A generator must refuse unsupported executable semantics, not replace them with

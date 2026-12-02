@@ -13,6 +13,11 @@
 
 ### Internal
 
+- Merged PRs that close an issue with `fixes/closes/resolves #N` now reopen it with `fixed-pending-release` (`.github/workflows/pr-merged-issue-comment.yml`), so only the release closes issues.
+- `build.ps1` runs `cargo clean --release` and retries once when a Rust build fails with `E0514` (crates compiled by another `rustc`, left in the shared build directory after a toolchain update).
+- Changelog promotion drops the `Next release` anchor comment from the promoted body, so published sections no longer carry a copy of it; the seven existing copies were removed.
+- `CODING_STANDARDS.md` gains a hermetic-test rule for discovery code; `AGENTS.md` names the safe way to reproduce a CLI test.
+
 ## v4.8.0 - 2026-12-02
 
 
@@ -25,8 +30,6 @@
 - [#1140](https://github.com/lennix1337/Genexus18MCP/issues/1140) — docs: docs/README.md aponta a guarda do índice para cli/docs.test.js, movido para scripts/tests/docs.test.js
 
 
-<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / `### Internal`
-     subsection of THIS `## Unreleased` section, not under a published `## v...` heading. -->
 
 ### Added
 
@@ -67,8 +70,6 @@
 ## v4.7.4 - 2026-11-25
 
 
-<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / `### Internal`
-     subsection of THIS `## Unreleased` section, not under a published `## v...` heading. -->
 
 ### Added
 
@@ -111,8 +112,6 @@
 - [#959](https://github.com/lennix1337/Genexus18MCP/issues/959) — genexus_db: support DB2 (IBM i / AS400) datastores for records_query and the read-only database actions
 
 
-<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / `### Internal`
-     subsection of THIS `## Unreleased` section, not under a published `## v...` heading. -->
 
 ### Added
 
@@ -129,8 +128,6 @@
 ## v4.7.2 - 2026-11-21
 
 
-<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / `### Internal`
-     subsection of THIS `## Unreleased` section, not under a published `## v...` heading. -->
 
 ### Added
 
@@ -159,8 +156,6 @@
 ## v4.7.1 - 2026-11-17
 
 
-<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / `### Internal`
-     subsection of THIS `## Unreleased` section, not under a published `## v...` heading. -->
 
 ### Added
 
@@ -180,8 +175,6 @@
 - [#1036](https://github.com/lennix1337/Genexus18MCP/issues/1036) — WWP diff: first add_grid grid shows name "" instead of the projected name (Grid)
 
 
-<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / `### Internal`
-     subsection of THIS `## Unreleased` section, not under a published `## v...` heading. -->
 
 ### Added
 
@@ -204,8 +197,6 @@
 ## v4.6.1 - 2026-11-16
 
 
-<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / `### Internal`
-     subsection of THIS `## Unreleased` section, not under a published `## v...` heading. -->
 
 ### Added
 
