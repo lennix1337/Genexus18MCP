@@ -1,7 +1,58 @@
 {
   "schema": "gxmcp-release-issues/1",
-  "version": "4.7.4",
-  "tag": "v4.7.4",
-  "collectedAtUtc": "2026-11-25T15:00:41.1569207Z",
-  "issues": []
+  "version": "4.8.0",
+  "tag": "v4.8.0",
+  "collectedAtUtc": "2026-12-02T03:47:06.8615224Z",
+  "issues": [
+    {
+      "number": 1093,
+      "title": "Proposta: GxMcpHub, camada local opcional por KB (política de escrita, Gateway compartilhado e aquecido)",
+      "url": "https://github.com/lennix1337/Genexus18MCP/issues/1093",
+      "state": "open",
+      "labels": [
+        "fixed-pending-release"
+      ],
+      "milestone": null
+    },
+    {
+      "number": 1113,
+      "title": "Publish per-action effect metadata for multi-action tools",
+      "url": "https://github.com/lennix1337/Genexus18MCP/issues/1113",
+      "state": "open",
+      "labels": [
+        "fixed-pending-release"
+      ],
+      "milestone": null
+    },
+    {
+      "number": 1131,
+      "title": "4.7.4: confirm:true ignored for PatternInstance edit, transfer import and build_all (human elicitation blocks agents) — add opt-out",
+      "url": "https://github.com/lennix1337/Genexus18MCP/issues/1131",
+      "state": "open",
+      "labels": [
+        "fixed-pending-release"
+      ],
+      "milestone": null
+    },
+    {
+      "number": 1139,
+      "title": "docs: variáveis de ambiente do GxMcpHub (GXMCP_HUB_*) ausentes em environment_variables.md",
+      "url": "https://github.com/lennix1337/Genexus18MCP/issues/1139",
+      "state": "open",
+      "labels": [
+        "fixed-pending-release"
+      ],
+      "milestone": null
+    },
+    {
+      "number": 1140,
+      "title": "docs: docs/README.md aponta a guarda do índice para cli/docs.test.js, movido para scripts/tests/docs.test.js",
+      "url": "https://github.com/lennix1337/Genexus18MCP/issues/1140",
+      "state": "open",
+      "labels": [
+        "fixed-pending-release"
+      ],
+      "milestone": null
+    }
+  ]
 }

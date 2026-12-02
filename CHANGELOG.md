@@ -7,6 +7,29 @@
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Internal
+
+## v4.8.0 - 2026-12-02
+
+
+### Tracked issues
+
+- [#1093](https://github.com/lennix1337/Genexus18MCP/issues/1093) — Proposta: GxMcpHub, camada local opcional por KB (política de escrita, Gateway compartilhado e aquecido)
+- [#1113](https://github.com/lennix1337/Genexus18MCP/issues/1113) — Publish per-action effect metadata for multi-action tools
+- [#1131](https://github.com/lennix1337/Genexus18MCP/issues/1131) — 4.7.4: confirm:true ignored for PatternInstance edit, transfer import and build_all (human elicitation blocks agents) — add opt-out
+- [#1139](https://github.com/lennix1337/Genexus18MCP/issues/1139) — docs: variáveis de ambiente do GxMcpHub (GXMCP_HUB_*) ausentes em environment_variables.md
+- [#1140](https://github.com/lennix1337/Genexus18MCP/issues/1140) — docs: docs/README.md aponta a guarda do índice para cli/docs.test.js, movido para scripts/tests/docs.test.js
+
+
+<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / `### Internal`
+     subsection of THIS `## Unreleased` section, not under a published `## v...` heading. -->
+
+### Added
+
 - **GxMcpHub (optional local layer, `src/GxMcpHub`, [#1093](https://github.com/lennix1337/Genexus18MCP/issues/1093)).** A .NET 10 Windows executable that sits between an MCP client and the Gateway and serves one KB per profile: it applies the write policy (`read-only`, `single-writer`, `open-writer`) before the client sees any tool, starts the Gateway on demand, shares it between sessions and scripts, reloads an edited profile without restarting the session, can start the Gateway outside the client's Windows job, and can leave the Gateway and the Worker running between calls (`GXMCP_HUB_KEEP_GATEWAY_WHEN_ALONE`). `scripts/call.ps1` runs one-off calls through it. The Gateway, Worker and CLI are unchanged; see `src/GxMcpHub/README.md`.
 
 - Opt-in `Server` KB-targeting guardrails ([#1112](https://github.com/lennix1337/Genexus18MCP/issues/1112)): `Server.RequireExplicitKbForWrites` (default `false`) refuses KB-mutating tool calls that omit an explicit `kb` argument with `EXPLICIT_KB_REQUIRED_FOR_WRITE` and the configured `Environment.KBs` aliases while leaving reads and effect-free `dryRun` previews unchanged; `Server.OpenOnlyConfiguredKbs` (default `false`) restricts `genexus_kb action=open` and ad-hoc path selection/resolution to aliases declared in `Environment.KBs`, refusing filesystem paths and unconfigured aliases with `KB_OPEN_ONLY_CONFIGURED`.
