@@ -1,14 +1,14 @@
 # Environment variables
 
 Reference for the environment variables the GeneXus MCP gateway and worker read
-at runtime. There is **no `.env` file loader** — set these in the environment
+at runtime, plus those of the optional GxMcpHub layer. There is **no `.env` file loader** — set these in the environment
 that launches the AI client (which spawns the gateway), or in the MCP-client
 config's `env` block for the server entry.
 
 All are optional. Unset means the documented default applies.
 
-**Scope.** This page is the complete set of environment variables the Gateway
-and Worker read, plus the harness and third-party names that reach them. Each
+**Scope.** This page is the complete set of environment variables the Gateway,
+Worker and optional GxMcpHub read, plus the harness and third-party names that reach them. Each
 section below is labelled with who sets the variables in it:
 **operator-facing** (a human may need to set it), **harness/test-only** (set by
 this repository's own scripts and tests — do not set them in production), or
@@ -373,6 +373,19 @@ An object whose SDK read fails on two consecutive attempts is recorded in `readF
 |----------|---------|---------|
 | `GX_CONFIG_PATH` | Absolute path to the `config.json` the gateway loads (KB aliases + GeneXus path). This is the **global / multi-project** registration mechanism: point every MCP-client entry at one config regardless of the current working directory. Without it, the launcher looks for `config.json` in the cwd and aborts if absent (`No config.json was found`). `init` writes this into any client config it patches; set it by hand when registering a client manually (e.g. `claude mcp add genexus -e GX_CONFIG_PATH="<path>" -- <launcher>`). | cwd `config.json` |
 
+## GxMcpHub (optional local layer)
+
+**Operator-facing**, Hub only. Set these in the environment of the Hub process
+(the MCP-client entry that launches `GxMcpHub.exe`), not in the Gateway. See
+[`src/GxMcpHub/README.md`](../src/GxMcpHub/README.md) for the Hub itself.
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `GXMCP_HUB_AUTO_RECONCILE` | `0`/`false`/`off`/`no` turns off the periodic reconciliation and the on-demand backend start. The initial refresh at Hub startup still runs. | on |
+| `GXMCP_HUB_KEEP_SHARED_GATEWAY` | `0`/`false`/`off`/`no` makes the Hub always stop the Gateway it started when it exits, even with other Hubs connected to it. | on |
+| `GXMCP_HUB_KEEP_GATEWAY_WHEN_ALONE` | `1`/`true`/`on`/`yes` leaves the Gateway and the Worker running when the Hub exits with no other Hub connected, so the next Hub finds them warm. `GXMCP_HUB_KEEP_SHARED_GATEWAY=0` wins. `scripts/call.ps1` sets it for its helper Hub. | off |
+| `GXMCP_HUB_START_OUTSIDE_JOB` | `auto`, `always` (`1`/`true`/`on`/`yes`) or `never` (`0`/`false`/`off`/`no`): whether the Hub starts the Gateway outside the client's Windows job. `auto` leaves the job only when a normal child would be inside one. An empty or unknown value means `auto`. | `auto` |
+
 ## Set internally (do not set by hand)
 
 | Variable | Purpose |
@@ -386,6 +399,7 @@ An object whose SDK read fails on two consecutive attempts is recorded in `readF
 | `GXMCP_KB_ID` | Stable physical-KB identity the Gateway injects on Worker spawn. Together with `GXMCP_KB_GENERATION` and `GXMCP_STATE_SCOPE_ID` it makes the edit-snapshot root authoritative, so two KB generations cannot share a snapshot directory. Setting it by hand does not open a KB. |
 | `GXMCP_KB_GENERATION` | Context generation counter for the current KB, injected by the Gateway and paired with `GXMCP_KB_ID`. A snapshot directory is reused only when all of scope, KB id and generation match. Do not set by hand. |
 | `GXMCP_STATE_SCOPE_ID` | Process/host scope id the Gateway injects on Worker spawn; the Worker refuses an SDK-reported KB path that does not match the `GX_KB_PATH` it was given for this scope. Do not set by hand. |
+| `GXMCP_HUB_PROFILE_REVISION` | GxMcpHub injects the first 12 hex digits of the SHA-256 of the profile it loaded into the Gateway environment, after the profile's own variables, so a profile cannot override it. Do not set by hand. |
 | `GXMCP_SHARED_CHILD` | `SharedWorkerHost` injects `1` when it starts the shared Worker child. The child skips the stdin `ping` shortcut for literal `ping` (trimmed, case-insensitive), `"method":"ping"`, and `"action":"Ping"`: it emits no inline `Ready` envelope and queues those lines normally (a full queue may return `WorkerBusy`). Readiness still arrives via `notifications/worker/sdk_ready`; a queued `"method":"ping"` returns `Ok` (`Pong`) when dispatched. Do not set by hand. |
 
 In shared-host mode, `heartbeat_ack` acknowledges the Gateway↔host attachment; it is not a heartbeat response sent by the host on behalf of the child.
@@ -507,7 +521,7 @@ consumed by an external tool, and GxMcp neither validates nor logs them.
 > when a name is missing from this page. A deliberately internal name goes on
 > the test's explicit allowlist *with its reason*, and an allowlisted name still
 > has to be documented here — under "Set internally (do not set by hand)", which
-> is where a Gateway-injected value belongs.
+> is where a Gateway- or Hub-injected value belongs.
 >
 > The scan resolves two call shapes and states its limit rather than claiming
 > exhaustiveness. It sees every literal argument, plus every name held in a
