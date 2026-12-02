@@ -1,7 +1,7 @@
 # Documentation index
 
 Every Markdown document directly under `docs/` is listed here, grouped by what
-you are trying to do. `cli/docs.test.js` fails when a new document is added
+you are trying to do. `scripts/tests/docs.test.js` fails when a new document is added
 without an entry, or when an entry points to a file that no longer exists.
 
 Start with the [project README](../README.md). Contributors and AI agents should
@@ -14,7 +14,7 @@ also read [`AGENTS.md`](../AGENTS.md).
 - [Troubleshooting](../TROUBLESHOOTING.md) — common install, launcher and Worker failures.
 - [Supported GeneXus versions](generated/supported-versions.md) — generated from `config/gx-versions.json`.
 - [SDK compatibility](sdk-compatibility.md) — how the Worker binds to each GeneXus major.
-- [Environment variables](environment_variables.md) — every runtime variable read by the Gateway and Worker.
+- [Environment variables](environment_variables.md) — every runtime variable read by the Gateway, Worker and GxMcpHub.
 - [KB change history](kb-history.md) — opt-in git history of what agents changed in a KB (`git log`, `git diff`, `git blame` per object).
 - [Engine backend switch (gx-engine)](engine_backend.md) — experimental SDK↔engine routing gate, capability registry and `genexus_doctor` reporting.
 - [UDM physical storage notes](udm_storage_notes.md) — entity types, `ModelEntityVersion`/composition/blob layout, `sqlcmd` behavior and the live-write gap, verified against a real GeneXus 18 KB.
