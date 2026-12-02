@@ -402,13 +402,16 @@ function discoverKnowledgeBases(cwd, { maxResults = 25, scanDepth = 2 } = {}) {
     }
 
     // 2. Common KB roots — drives + user folders. Scan a shallow depth only.
-    const roots = [];
-    for (const drive of ['C', 'D', 'E']) {
+    //    GXMCP_TEST_KB_DISCOVERY_ROOTS (a JSON array of directories) replaces them, so
+    //    CLI tests do not depend on the KBs installed on the machine that runs them.
+    const testRoots = process.env.GXMCP_TEST_KB_DISCOVERY_ROOTS;
+    const roots = testRoots ? JSON.parse(testRoots) : [];
+    for (const drive of testRoots ? [] : ['C', 'D', 'E']) {
         roots.push(`${drive}:\\KBs`);
         roots.push(`${drive}:\\KB`);
         roots.push(`${drive}:\\GeneXus`);
     }
-    if (process.env.USERPROFILE) {
+    if (!testRoots && process.env.USERPROFILE) {
         roots.push(path.join(process.env.USERPROFILE, 'Documents', 'GeneXus'));
         roots.push(path.join(process.env.USERPROFILE, 'KBs'));
         roots.push(path.join(process.env.USERPROFILE, 'source', 'repos'));

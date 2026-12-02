@@ -126,7 +126,7 @@ function runCli(args, opts = {}) {
         env: {
             ...process.env, ...sandboxHomeEnv(fs.mkdtempSync(path.join(cliHome, 'case-'))),
             GX_CONFIG_PATH: '', GENEXUS_MCP_GATEWAY_EXE: '', GENEXUS_HOME: '', NODE_OPTIONS: '',
-            GENEXUS_MCP_NO_UPDATE_CHECK: '1', ...(opts.env || {}),
+            GENEXUS_MCP_NO_UPDATE_CHECK: '1', GXMCP_TEST_KB_DISCOVERY_ROOTS: '[]', ...(opts.env || {}),
             GXMCP_TEST_PROTECTED_ROOTS: JSON.stringify(protectedRoots)
         }
     };
