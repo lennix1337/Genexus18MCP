@@ -270,7 +270,10 @@ namespace GxMcp.Gateway.Tests
             // save), genexus_impact `whatIf` (one-call change report) and genexus_browser `inlineImage` (the
             // preview screenshot as an image block). Each fit alone; the third to merge needs 40600 -> 40700.
             // Measured ~40656 tokens; ~44 headroom.
-            Assert.True(approxTokens < 40700, $"tool_definitions.json is ~{approxTokens} tokens; budget 40700.");
+            // genexus_lifecycle action=reorg_script: 40700 -> 40800 for the action value, its `outputDir` input (the
+            // folder that receives the script and the impact report) and one sentence in the tool summary, which is
+            // what tells it from `reorg`, the action that runs the reorganization. Measured ~40761 tokens; ~39 headroom.
+            Assert.True(approxTokens < 40800, $"tool_definitions.json is ~{approxTokens} tokens; budget 40800.");
         }
 
         [Theory]
@@ -349,7 +352,11 @@ namespace GxMcp.Gateway.Tests
         // their budgets.
         // Issue #1113 publishes per-action effect metadata under tool._meta["gxmcp/actionEffects"] in profile "all"
         // only (never in inputSchema): all 104300 -> 117700 (measured 117528); the other profiles are unchanged.
-        [InlineData("all", 117700)]
+        // genexus_lifecycle action=reorg_script adds the action value and the `outputDir` input to every profile
+        // (+254 bytes each; +320 in "all", which also publishes the action's effects): all 117700 -> 118050
+        // (measured 117848), core 25850 -> 26100 (25900), standard 41400 -> 41650 (41466), authoring
+        // 70800 -> 71050 (70885), devops 48750 -> 49000 (48823), ui 49900 -> 50200 (50001), db 33850 -> 34100 (33910).
+        [InlineData("all", 118050)]
         // Every profile except "all" stops publishing the advanced inputs of genexus_edit, genexus_lifecycle,
         // genexus_io and genexus_create (ToolProfileFilter.AdvancedInputs), so their budgets move down to the new
         // measured size plus ~170 bytes: core 27250 -> 24550 (measured 24381, was 27188), standard 61000 -> 40100
@@ -357,12 +364,12 @@ namespace GxMcp.Gateway.Tests
         // 53058), ui 51300 -> 48650 (48478, was 51285), db 40000 -> 32550 (32391, was 35198).
         // Issue #1129 makes the existing journal/recovery tool reachable in every editing profile.
         // Measured core=25646, standard=41212, authoring=70631, ui=49747, db=33656 bytes.
-        [InlineData("core", 25850)]
-        [InlineData("standard", 41400)]
-        [InlineData("authoring", 70800)]
-        [InlineData("devops", 48750)]
-        [InlineData("ui", 49900)]
-        [InlineData("db", 33850)]
+        [InlineData("core", 26100)]
+        [InlineData("standard", 41650)]
+        [InlineData("authoring", 71050)]
+        [InlineData("devops", 49000)]
+        [InlineData("ui", 50200)]
+        [InlineData("db", 34100)]
         public void PublishedToolProfileStaysWithinItsByteBudget(string profile, int maxBytes)
         {
             var tools = JArray.Parse(File.ReadAllText(FindToolDefinitionsJson()));

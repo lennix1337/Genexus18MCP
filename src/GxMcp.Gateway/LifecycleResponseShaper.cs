@@ -353,6 +353,11 @@ namespace GxMcp.Gateway
             if (obj["specifyOnly"] is JObject specifyOnlyReceipt)
                 compactObj["specifyOnly"] = CompactSpecifyOnlyReceipt(specifyOnlyReceipt);
 
+            // lifecycle action=reorg_script: the report is the answer (script, per-table impact, export). The
+            // Worker already bounds it (inline script text, tables listed), so it passes through as it is.
+            if (obj["reorgScript"] is JObject reorgScriptReport)
+                compactObj["reorgScript"] = reorgScriptReport;
+
             // Surface taskId/jobId for callers that want to fetch the raw payload later via action=result&compact=false.
             if (obj["jobId"] != null) compactObj["jobId"] = obj["jobId"];
             if (obj["ElapsedSeconds"] != null) compactObj["ElapsedSeconds"] = obj["ElapsedSeconds"];

@@ -111,6 +111,19 @@ namespace GxMcp.Gateway.Routers
                         case "reorg": return new { module = "Build", action = "Reorg", target = target, queueLifecycle = true };
                         // Item 43 (friction 2026-05-22) — DDL diff/preview pre-reorg.
                         case "reorg_preview": return new { module = "Build", action = "ReorgPreview", target = target };
+                        // reorg_script: generate the script of the pending reorganization and stop before
+                        // running it. Like specify_only, a real run is normally dispatched as a lifecycle
+                        // job by the Gateway; this case answers dryRun (the Worker returns the plan) and a
+                        // run the caller declared short. target is forwarded so the Worker can refuse it.
+                        case "reorg_script": return new {
+                            queueLifecycle = true,
+                            module = "Build",
+                            action = "ReorgScript",
+                            target = target,
+                            outputDir = args?["outputDir"]?.ToString(),
+                            environment = args?["environment"]?.ToString(),
+                            dryRun = args?["dryRun"]?.ToObject<bool?>() ?? false
+                        };
                         case "validate": return new { module = "Validation", action = "Check", target = target, payload = args?["code"]?.ToString(), part = args?["part"]?.ToString() };
                         case "validate-kb": return new { module = "KB", action = "ValidateConditions", limit = args?["limit"]?.ToObject<int?>() };
                         case "snapshots-list": return new { module = "KB", action = "ListPatternSnapshots", target = target };

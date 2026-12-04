@@ -198,6 +198,26 @@ namespace GxMcp.Worker.Services
                     args["queueLifecycle"]?.ToObject<bool?>() ?? request["queueLifecycle"]?.ToObject<bool?>() ?? true);
             }
 
+            // lifecycle action=reorg_script: the script of the pending reorganization, never its execution.
+            // It answers for the active environment and plans (dryRun) on its own, for the same reasons as
+            // specify_only above: its task outlives the EnvironmentScope below, and BuildDryRun plans a build.
+            if (ReorgScriptExport.IsAction(action))
+            {
+                if (!string.IsNullOrWhiteSpace(requestedEnv)
+                    && !string.Equals(requestedEnv.Trim(), _envManager?.GetActiveEnvironmentName(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return McpResponse.Err(
+                        code: ReorgScriptCodes.EnvironmentNotSupported,
+                        message: "reorg_script analyses the active environment ('" + _envManager?.GetActiveEnvironmentName() + "'); it cannot switch to '" + requestedEnv + "'.",
+                        hint: "Switch first with genexus_kb action=set_environment, then run reorg_script.");
+                }
+                return _buildService.ReorgScript(
+                    target,
+                    FirstNonBlank(args["outputDir"]?.ToString(), request["outputDir"]?.ToString()),
+                    (request["dryRun"]?.ToObject<bool?>() ?? false) || (args["dryRun"]?.ToObject<bool?>() ?? false),
+                    args["queueLifecycle"]?.ToObject<bool?>() ?? request["queueLifecycle"]?.ToObject<bool?>() ?? true);
+            }
+
             using (new EnvironmentScope(_envManager, requestedEnv))
             {
                 // build force=true re-specifies and regenerates the named object(s). It is directed by

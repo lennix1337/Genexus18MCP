@@ -7,12 +7,15 @@
 
 ### Added
 
+- **`genexus_lifecycle action=reorg_script`** generates the script of the pending database reorganization without running it, so the statements can be reviewed or attached to a change request before anything touches the database; the reorganization stays pending. The finished task carries a `reorgScript` report: whether a script was generated (`ScriptGenerated`, `NoReorganizationNeeded` or `ImpactWithoutReorganization`), its path, size, SHA-256 and statement counts, and the affected tables, naming those GeneXus converts through a generated program rather than plain DDL. `outputDir` (an absolute folder outside the Knowledge Base) receives a copy of the script and the complete per-table impact report, never overwriting an existing file, and `dryRun: true` returns the plan only. The action answers for the active environment, and is refused on GeneXus X Evolution 3 and when that environment has Deploy to cloud enabled.
+
 ### Changed
 
 ### Fixed
 
 ### Internal
 
+- `ToolSchemaSizeTests` budgets for `genexus_lifecycle action=reorg_script` (the action value, the `outputDir` input and one sentence in the tool summary): token budget 40700 → 40800 (measured ~40761); profile bytes `all` 117700 → 118050 (117848), `core` 25850 → 26100 (25900), `standard` 41400 → 41650 (41466), `authoring` 70800 → 71050 (70885), `devops` 48750 → 49000 (48823), `ui` 49900 → 50200 (50001) and `db` 33850 → 34100 (33910). The published action count is 293 and the operation inventory has 316 rows.
 - Merged PRs that close an issue with `fixes/closes/resolves #N` now reopen it with `fixed-pending-release` (`.github/workflows/pr-merged-issue-comment.yml`), so only the release closes issues.
 - `build.ps1` runs `cargo clean --release` and retries once when a Rust build fails with `E0514` (crates compiled by another `rustc`, left in the shared build directory after a toolchain update).
 - Changelog promotion drops the `Next release` anchor comment from the promoted body, so published sections no longer carry a copy of it; the seven existing copies were removed.

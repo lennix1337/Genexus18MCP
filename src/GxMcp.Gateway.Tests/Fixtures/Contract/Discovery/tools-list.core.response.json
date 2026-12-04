@@ -725,6 +725,7 @@
               "rebuild",
               "reorg",
               "reorg_preview",
+              "reorg_script",
               "validate",
               "validate-kb",
               "sync",
@@ -753,6 +754,10 @@
             "type": "string",
             "description": "specify_only: GUID of the object to…"
           },
+          "outputDir": {
+            "type": "string",
+            "description": "reorg_script: folder outside the KB…"
+          },
           "job_id": {
             "type": "string",
             "description": "Gateway operation id or Worker task id…"
@@ -775,7 +780,7 @@
           },
           "wait_until_done": {
             "type": "boolean",
-            "description": "Build/build_all/rebuild/specify_only:…"
+            "description": "Build/build_all/rebuild/specify_only/re…"
           },
           "wait": {
             "type": "integer",

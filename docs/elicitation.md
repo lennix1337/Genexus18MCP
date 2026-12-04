@@ -41,6 +41,10 @@ use `reorg_preview`: `reorg` ignores `dryRun`. Legacy `genexus_build` and
 `genexus_write_object` also ignore it. A change-set `apply` ignores top-level
 `dryRun` and `validate`. Decline or cancel stops a prompted call before dispatch.
 
+`genexus_lifecycle action=reorg_script` generates the script of the pending
+reorganization and never runs it: like a directed `build`, it is not a
+confirmation candidate in any mode.
+
 ## When it is active
 
 Elicitation is used only when all of these hold:
