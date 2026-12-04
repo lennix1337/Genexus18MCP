@@ -328,6 +328,37 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void A_run_a_watchdog_stopped_is_cut_short_even_if_the_watchdog_never_wrote_the_tasks_ending()
+        {
+            // The run printed everything a clean stop prints and wrote its script, then went on working. A
+            // watchdog says it is stopping the process, stops it, and never gets to write the task's ending.
+            string standIn = StandIn(
+                Head(), WritesScript(), Tail(), "echo printed> \"%~dp0printed.txt\"", Hang, "exit /b 1");
+            var status = NewTask(_export);
+            BuildService.ReorgScriptWatchdogSettleMs = 300;
+            var watchdog = new Thread(() =>
+            {
+                if (!WaitFor(() => File.Exists(Path.Combine(_tools, "printed.txt")) && status.Process != null, 30000)) return;
+                status.WatchdogKillRequested = true;
+                BuildService.KillProcessTree(status.Process);
+            });
+            watchdog.Start();
+
+            RunPhase(status, standIn);
+            Assert.True(watchdog.Join(30000), "the test's watchdog did not finish");
+
+            // What the run left looks like a clean stop; it is still a run that was cut short.
+            Assert.True(status.WatchdogKillRequested);
+            Assert.Equal("Failed", status.Status);
+            Assert.Equal("reorg_script_failed", status.FailureOrigin);
+            Assert.Equal(ReorgScriptCodes.TimedOut, (string)status.ReorgScript["code"]);
+            Assert.True(File.Exists(_scriptPath));
+            Assert.Null(status.ReorgScript["script"]);
+            Assert.Null(status.ReorgScript["export"]);
+            Assert.False(Directory.Exists(_export));
+        }
+
+        [Fact]
         public void A_watchdog_says_it_is_stopping_the_process_before_it_does()
         {
             // The run's own thread tells a watchdog's stop from the process ending on its own by this flag,
@@ -356,8 +387,11 @@ namespace GxMcp.Worker.Tests
             Assert.True(ImpactAnalysisGate.TryEnter("reorg_preview", 0), "the gate was left held by something else");
             try
             {
+                var waited = Stopwatch.StartNew();
                 RunPhase(status, standIn);
 
+                // It has no process a cancel could stop, so it does not wait for the other analysis.
+                Assert.True(waited.ElapsedMilliseconds < 5000, "the request waited " + waited.ElapsedMilliseconds + " ms for the other analysis");
                 Assert.Equal("Failed", status.Status);
                 Assert.Equal(ReorgScriptCodes.Busy, (string)status.ReorgScript["code"]);
                 Assert.Equal("reorg_script_failed", status.FailureOrigin);
@@ -373,6 +407,33 @@ namespace GxMcp.Worker.Tests
                 Assert.False(Directory.Exists(_export));
                 // The analysis that was under way still holds the gate: the refused request did not release it.
                 Assert.Equal("reorg_preview", ImpactAnalysisGate.Holder);
+            }
+            finally
+            {
+                if (ImpactAnalysisGate.Holder == "reorg_preview") ImpactAnalysisGate.Exit();
+            }
+        }
+
+        [Fact]
+        public void A_task_that_already_ended_keeps_its_ending_when_another_analysis_is_under_way()
+        {
+            // A cancel that reached the task before it got to the gate.
+            string standIn = StandIn("exit /b 0");
+            var status = NewTask(_export);
+            status.Status = "Cancelled";
+            status.Phase = "Done";
+            status.Error = "Cancelled by the caller.";
+            Assert.True(ImpactAnalysisGate.TryEnter("reorg_preview", 0), "the gate was left held by something else");
+            try
+            {
+                RunPhase(status, standIn);
+
+                Assert.Equal("Cancelled", status.Status);
+                Assert.Equal("Cancelled by the caller.", status.Error);
+                Assert.Null(status.ReorgScript);
+                Assert.Null(status.FailureOrigin);
+                Assert.Null(status.ExitCode);
+                Assert.False(StandInStarted());
             }
             finally
             {

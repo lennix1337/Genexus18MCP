@@ -958,6 +958,11 @@ namespace GxMcp.Worker.Tests
             Assert.True(baseline.Unchanged(conversion, written));
             Assert.False(baseline.Unchanged(conversion, written.AddTicks(1)));
             Assert.False(baseline.Knows(Path.Combine(_webFolder, "other.txt")));
+            // The environment's output folder is recorded wherever it is, also where the scan does not reach.
+            string deepFolder = Path.Combine(_root, "elsewhere", "a", "b");
+            string deep = WriteScript(deepFolder);
+            Assert.False(baseline.Knows(deep));
+            Assert.True(ReorgScriptExport.CaptureBaseline(_kb, deepFolder).Knows(deep));
             // Nothing to look at is an empty snapshot, not an error.
             Assert.Equal(0, ReorgScriptExport.CaptureBaseline(null, null).Count);
             Assert.Equal(0, ReorgScriptExport.CaptureBaseline(Path.Combine(_root, "missing-kb"), null).Count);
@@ -996,6 +1001,23 @@ namespace GxMcp.Worker.Tests
             Assert.False(outcome.Succeeded);
             Assert.Equal(ReorgScriptCodes.NotGenerated, outcome.Code);
             Assert.Null(outcome.Report["script"]);
+        }
+
+        [Fact]
+        public void A_leftover_script_is_not_this_runs_script_even_when_the_output_names_it()
+        {
+            string script = WriteScript(_webFolder);
+            ReorgScriptBaseline baseline = ReorgScriptExport.CaptureBaseline(_kb, _webFolder);
+            // The SDK prints the path with doubled backslashes.
+            string logged = "  >LGenerating reorganization script " + script.Replace(@"\", @"\\") + " ...";
+
+            var outcome = ReorgScriptExport.Evaluate(Run(StoppedOutput(logged), baseline: baseline));
+
+            Assert.False(outcome.Succeeded);
+            Assert.Equal(ReorgScriptCodes.NotGenerated, outcome.Code);
+            Assert.Null(outcome.Report["script"]);
+            // The same line with no snapshot: by its time alone the leftover would be handed over.
+            Assert.True(ReorgScriptExport.Evaluate(Run(StoppedOutput(logged))).Succeeded);
         }
 
         [Fact]
