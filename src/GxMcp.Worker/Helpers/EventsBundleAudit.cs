@@ -207,12 +207,14 @@ namespace GxMcp.Worker.Helpers
         internal static readonly EventsBundleAudit U16Build189647 = EventsBundleAudit.FromEmbedded("events-u16-wwp16.2-189647-audit.json");
         // GeneXus 18 U16 build 189647 with WorkWithPlus 16.2.1.8463, the release that replaced 16.2.0.8386 on that build.
         internal static readonly EventsBundleAudit U16Build189647Wwp1621 = EventsBundleAudit.FromEmbedded("events-u16-wwp16.2.1-189647-audit.json");
+        // GeneXus 18 U16 build 189647 with WorkWithPlus 16.2.2.8473, the release that replaced 16.2.1.8463 on that build.
+        internal static readonly EventsBundleAudit U16Build189647Wwp1622 = EventsBundleAudit.FromEmbedded("events-u16-wwp16.2.2-189647-audit.json");
         internal static readonly EventsBundleAudit U11 = EventsBundleAudit.FromEmbedded("events-u11-wwp16.1-audit.json");
         internal static readonly EventsBundleAudit U10 = EventsBundleAudit.FromEmbedded("events-u10-audit.json");
 
         internal static IReadOnlyList<EventsBundleAudit> All { get; } = new[]
         {
-            U16Build189158, U16Build189513, U16Build189552, U16, U16Build189647, U16Build189647Wwp1621, U11, U10
+            U16Build189158, U16Build189513, U16Build189552, U16, U16Build189647, U16Build189647Wwp1621, U16Build189647Wwp1622, U11, U10
         };
 
         // The hashes that make the complete-bundle audit mandatory: the WorkWithPlus of a bundle that includes it, the SDK

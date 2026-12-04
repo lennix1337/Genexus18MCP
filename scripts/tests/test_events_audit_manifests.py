@@ -18,6 +18,8 @@ U16_189552_MANIFEST = CONFIG / "events-u16-wwp16.2-189552-audit.json"
 U16_189647_MANIFEST = CONFIG / "events-u16-wwp16.2-189647-audit.json"
 # The same SDK build 189647 with the later WorkWithPlus release 16.2.1.8463: a bundle (and a manifest) of its own.
 U16_189647_WWP1621_MANIFEST = CONFIG / "events-u16-wwp16.2.1-189647-audit.json"
+# And with the WorkWithPlus release 16.2.2.8473, which replaced 16.2.1.8463 on that build: again a bundle (and a manifest) of its own.
+U16_189647_WWP1622_MANIFEST = CONFIG / "events-u16-wwp16.2.2-189647-audit.json"
 # Every audited U16 build, oldest first, with the manifest that audits it.
 U16_BUILD_MANIFESTS = {
     "189158": U16_189158_MANIFEST,
@@ -26,7 +28,14 @@ U16_BUILD_MANIFESTS = {
     "189595": U16_MANIFEST,
     "189647": U16_189647_MANIFEST,
 }
-U16_PROVEN_MANIFESTS = [U16_189158_MANIFEST, U16_189513_MANIFEST, U16_189552_MANIFEST, U16_189647_MANIFEST, U16_189647_WWP1621_MANIFEST]
+U16_PROVEN_MANIFESTS = [
+    U16_189158_MANIFEST,
+    U16_189513_MANIFEST,
+    U16_189552_MANIFEST,
+    U16_189647_MANIFEST,
+    U16_189647_WWP1621_MANIFEST,
+    U16_189647_WWP1622_MANIFEST,
+]
 SDK_CORE = "Artech.Architecture.Common"
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 CRITICAL = (
@@ -75,7 +84,7 @@ class EventsAuditManifestTests(unittest.TestCase):
     lane that always runs keeps the manifests and the native proof they cite well formed.
     """
 
-    def test_the_repository_ships_the_eight_audited_bundles(self):
+    def test_the_repository_ships_the_nine_audited_bundles(self):
         self.assertEqual(
             [
                 "events-u10-audit.json",
@@ -86,6 +95,7 @@ class EventsAuditManifestTests(unittest.TestCase):
                 "events-u16-wwp16.2-189647-audit.json",
                 "events-u16-wwp16.2-audit.json",
                 "events-u16-wwp16.2.1-189647-audit.json",
+                "events-u16-wwp16.2.2-189647-audit.json",
             ],
             [manifest.name for manifest in MANIFESTS],
         )
@@ -137,10 +147,18 @@ class EventsAuditManifestTests(unittest.TestCase):
                     self.assertEqual(manifests[first]["criticalAssemblies"], manifests[second]["criticalAssemblies"])
 
     def test_the_later_workwithplus_release_on_build_189647_replaces_exactly_the_files_of_that_package(self):
-        earlier = _load(U16_189647_MANIFEST)
-        later = _load(U16_189647_WWP1621_MANIFEST)
-        self.assertEqual("18.0.16.189647+wwp16.2.0.8386", earlier["bundleId"])
-        self.assertEqual("18.0.16.189647+wwp16.2.1.8463", later["bundleId"])
+        self._assert_replaces_exactly_the_workwithplus_package(U16_189647_MANIFEST, U16_189647_WWP1621_MANIFEST, "16.2.0.8386", "16.2.1.8463")
+
+    def test_the_workwithplus_release_that_replaced_16_2_1_on_build_189647_replaces_exactly_the_files_of_that_package(self):
+        # Against the release it replaced and against the first one audited on that build: the three bundles are one SDK build.
+        self._assert_replaces_exactly_the_workwithplus_package(U16_189647_WWP1621_MANIFEST, U16_189647_WWP1622_MANIFEST, "16.2.1.8463", "16.2.2.8473")
+        self._assert_replaces_exactly_the_workwithplus_package(U16_189647_MANIFEST, U16_189647_WWP1622_MANIFEST, "16.2.0.8386", "16.2.2.8473")
+
+    def _assert_replaces_exactly_the_workwithplus_package(self, earlier_manifest, later_manifest, earlier_release, later_release):
+        earlier = _load(earlier_manifest)
+        later = _load(later_manifest)
+        self.assertEqual(f"18.0.16.189647+wwp{earlier_release}", earlier["bundleId"])
+        self.assertEqual(f"18.0.16.189647+wwp{later_release}", later["bundleId"])
         self.assertEqual(earlier["criticalAssemblies"], later["criticalAssemblies"])
         first = {entry["relativePath"].lower(): entry for entry in earlier["assemblies"]}
         second = {entry["relativePath"].lower(): entry for entry in later["assemblies"]}
@@ -151,8 +169,8 @@ class EventsAuditManifestTests(unittest.TestCase):
         for path in changed:
             with self.subTest(path=path):
                 self.assertTrue(second[path]["name"].startswith("DVelop."))
-                self.assertEqual("16.2.0.8386", first[path]["productVersion"])
-                self.assertEqual("16.2.1.8463", second[path]["productVersion"])
+                self.assertEqual(earlier_release, first[path]["productVersion"])
+                self.assertEqual(later_release, second[path]["productVersion"])
         by_name = {entry["name"]: entry for entry in later["assemblies"]}
         entries = {entry["name"]: entry for entry in earlier["assemblies"]}
         for name in later["criticalAssemblies"]:
@@ -195,7 +213,7 @@ class EventsAuditManifestTests(unittest.TestCase):
                 for critical in expected:
                     self.assertEqual(1, names.count(critical), critical)
 
-    def test_the_u10_u11_and_five_u16_bundle_manifests_are_verified_by_a_sanitized_result(self):
+    def test_the_u10_u11_and_six_u16_bundle_manifests_are_verified_by_a_sanitized_result(self):
         # Build 189595 predates the sanitized results kept in the repository; every later U16 bundle ships a proof of its own.
         self.assertEqual([CONFIG / "events-u10-audit.json", U11_MANIFEST] + U16_PROVEN_MANIFESTS, _verified_manifests())
 

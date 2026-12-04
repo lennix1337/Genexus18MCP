@@ -447,9 +447,9 @@ namespace GxMcp.Worker.Tests
         [Fact]
         public void TheEmbeddedManifests_AreWellFormedAndDoNotOverlap()
         {
-            // Five GeneXus 18 U16 builds with WorkWithPlus 16.2.0.8386 (one manifest each), build 189647 with WorkWithPlus 16.2.1.8463,
-            // U11 and U10.
-            Assert.Equal(8, EventsBundleAudits.All.Count);
+            // Five GeneXus 18 U16 builds with WorkWithPlus 16.2.0.8386 (one manifest each), build 189647 with WorkWithPlus 16.2.1.8463 and
+            // with WorkWithPlus 16.2.2.8473, U11 and U10.
+            Assert.Equal(9, EventsBundleAudits.All.Count);
             Assert.Equal(5, U16Builds.Length);
             Assert.Equal(EventsBundleAudits.All.Count, EventsBundleAudits.All.Select(a => a.BundleId).Distinct().Count());
             Assert.Equal(EventsBundleAudits.All.Count, EventsBundleAudits.All.Select(a => a.ManifestName).Distinct().Count());
@@ -460,12 +460,12 @@ namespace GxMcp.Worker.Tests
                 Assert.All(audit.CriticalHashes.Values, hash => Assert.Matches(Sha256Hex, hash));
             }
             // The SDK core names one build of the SDK: no two audited bundles that carry the same WorkWithPlus share it, which is what
-            // lets it tell apart two bundles that carry the same WorkWithPlus. A build audited with a second WorkWithPlus release shares
-            // its core with the bundle of the first release, and the exact WorkWithPlus bytes tell those two apart: the pair is unique.
+            // lets it tell apart two bundles that carry the same WorkWithPlus. A build audited with another WorkWithPlus release shares
+            // its core with the bundles of the earlier releases, and the exact WorkWithPlus bytes tell them apart: the pair is unique.
             var pairs = EventsBundleAudits.All.Select(a => a.TriggerHash + "|" + a.CoreHash).ToArray();
             Assert.Equal(pairs.Length, pairs.Distinct().Count());
             // The Artech assemblies of a bundle are those of its SDK build: none belongs to a bundle of another build, and the only
-            // ones shared are those of the bundles of one build audited with two WorkWithPlus releases. A WorkWithPlus assembly may be
+            // ones shared are those of the bundles of one build audited with more than one WorkWithPlus release. A WorkWithPlus assembly may be
             // shared (one release installed on two SDK builds), and then only between bundles that carry it.
             var shared = EventsBundleAudits.All
                 .SelectMany(a => a.CriticalHashes.Select(entry => new { Bundle = a, entry.Key, entry.Value }))
@@ -700,6 +700,135 @@ namespace GxMcp.Worker.Tests
             string differences = string.Join(" ", ((JArray)inspection["differences"]).Values<string>());
             Assert.Contains("BeforeSaveKBObject", differences);
             Assert.Contains("BeforeSaveObjects", differences);
+            Assert.Contains("native proof", differences);
+        }
+
+        [Fact]
+        public void TheWorkWithPlusReleaseThatReplaced1621OnBuild189647_IsABundleOfItsOwn_ToldApartFromBothEarlierOnesByTheExactWorkWithPlusBytes()
+        {
+            var first = EventsBundleAudits.U16Build189647;
+            var second = EventsBundleAudits.U16Build189647Wwp1621;
+            var third = EventsBundleAudits.U16Build189647Wwp1622;
+            Assert.Equal("18.0.16.189647+wwp16.2.2.8473", third.BundleId);
+
+            // One SDK build audited with three WorkWithPlus releases: the same Artech assemblies, and every WorkWithPlus assembly of a
+            // release is other bytes than the one of each other release.
+            var releases = new[] { first, second, third };
+            Assert.Single(releases.Select(a => a.CoreHash).Distinct());
+            foreach (string name in ExpectedCritical)
+                Assert.Equal(WorkWithPlusCritical.Contains(name) ? releases.Length : 1, releases.Select(a => a.CriticalHashes[name]).Distinct().Count());
+            Assert.Equal(releases.Length, releases.Select(a => a.TriggerHash).Distinct().Count());
+
+            // Each one selects its own manifest, whatever the order of the registry.
+            foreach (var release in releases)
+            {
+                Assert.Same(release, EventsBundleAudits.Select(new Dictionary<string, string>(release.CriticalHashes)));
+                Assert.Equal(release.BundleId, EventsSaveIsolation.MatchAuditedBuild(new Dictionary<string, string>(release.CriticalHashes)));
+            }
+            Assert.Contains(third.BundleId, EventsSaveIsolation.AuditedBundleIds);
+
+            // A mixture of two releases is never matched as an audited build: one WorkWithPlus assembly of another release is enough,
+            // whichever release is the base.
+            foreach (var release in releases)
+                foreach (var another in releases.Where(other => !ReferenceEquals(other, release)))
+                    foreach (string name in WorkWithPlusCritical)
+                    {
+                        var mixed = new Dictionary<string, string>(release.CriticalHashes) { [name] = another.CriticalHashes[name] };
+                        Assert.Null(EventsSaveIsolation.MatchAuditedBuild(mixed));
+                    }
+
+            // The WorkWithPlus of this release on a core that was not audited with it selects nothing, and the refusal names the bundle of
+            // this release only; an earlier release on an unknown core never names this one.
+            var unknownCore = new Dictionary<string, string>(third.CriticalHashes) { [EventsBundleAudit.CoreAssembly] = new string('0', 64) };
+            var ex = Assert.Throws<InvalidOperationException>(() => EventsBundleAudits.Select(unknownCore));
+            Assert.Contains(third.BundleId, ex.Message);
+            Assert.DoesNotContain(first.BundleId, ex.Message);
+            Assert.DoesNotContain(second.BundleId, ex.Message);
+            foreach (var earlier in new[] { first, second })
+            {
+                var earlierOnUnknownCore = new Dictionary<string, string>(earlier.CriticalHashes) { [EventsBundleAudit.CoreAssembly] = new string('0', 64) };
+                ex = Assert.Throws<InvalidOperationException>(() => EventsBundleAudits.Select(earlierOnUnknownCore));
+                Assert.DoesNotContain(third.BundleId, ex.Message);
+            }
+        }
+
+        [Fact]
+        public void TheWorkWithPlusOfRelease1622_IsTheOneInstalledOnBuild189647_PinnedIndependentlyOfItsManifest()
+        {
+            // The SHA-256 of each critical WorkWithPlus assembly of release 16.2.2.8473 as installed on build 189647, pinned here independently
+            // of the manifest so that editing it cannot move the bundle onto another release.
+            var audit = EventsBundleAudits.U16Build189647Wwp1622;
+            var pinned = new Dictionary<string, string>
+            {
+                ["DVelop.Patterns.WorkWithPlus"] = "f558020929eb8b665f72327218d1d5f54602e188505168945cb6682a4f0c7137",
+                ["DVelop.Extensions.WWPPackagesCommon"] = "7cd3891b98f0ed03ba2f26426422e6d2444b22678ab69c44826020c193a64f5c",
+                ["DVelop.Extensions.UserControls"] = "4f77ffb627d1e0a7f7b3503d8982986f0e4dae0af21d97f6d8a94cdf4cd63f66",
+                ["DVelop.Extensions.WWPPackages"] = "fff58a4ba1d665d1e05ec5603c2b53ca066fe5953f9915a840b6b407e8e19cdd"
+            };
+            Assert.Equal(WorkWithPlusCritical.OrderBy(n => n, StringComparer.Ordinal), pinned.Keys.OrderBy(n => n, StringComparer.Ordinal));
+            foreach (var entry in pinned) Assert.Equal(entry.Value, audit.CriticalHashes[entry.Key]);
+            Assert.Equal("160b59afdab14c160711de46f60e6644a2ec88f420a1cf2b86d97219fa3464c6", audit.CoreHash);
+        }
+
+        [Fact]
+        public void TheWorkWithPlus1622BundleManifest_IsVerifiedWithTheDigestOfItsOwnProof_AndSaysWhatItDoesNotCover()
+        {
+            var audit = EventsBundleAudits.U16Build189647Wwp1622;
+            var proof = audit.NativeVerification;
+
+            Assert.Equal("verified", (string)proof["status"]);
+            Assert.Null(proof["scope"]);
+            Assert.Equal("synthetic-webpanel-in-kb-with-pattern-instances-and-loaded-workwithplus", (string)proof["scenario"]);
+            Assert.Matches(Sha256Hex, (string)proof["proofEvidenceSha256"]);
+            Assert.True(EventsBundleAudit.MaySaveTarget(proof, "AnyBusinessObject"));
+            string notCovered = string.Join(" ", ((JArray)proof["notCovered"]).Values<string>());
+            Assert.Contains("persisted WorkWithPlus host", notCovered);
+            // The release changed WorkWithPlus settings and report layout code within reach of a save handler, and its pattern instance
+            // callbacks could not be compared instruction by instruction: the proof saves a WebPanel only, and the manifest says so.
+            Assert.Contains("WorkWithPlus template", notCovered);
+            Assert.Contains("pattern instance callbacks", notCovered);
+            // The bundle was proven on its own: no other manifest cites the digest of its proof.
+            Assert.All(EventsBundleAudits.All.Where(a => !ReferenceEquals(a, audit)),
+                other => Assert.NotEqual((string)proof["proofEvidenceSha256"], (string)other.NativeVerification["proofEvidenceSha256"]));
+        }
+
+        [Fact]
+        public void TheWorkWithPlus1622BundleRuntimeInspection_FindsEverySaveTopicSubscriberUnchanged_AndAccountsForEveryHookThatIsNot()
+        {
+            var audit = EventsBundleAudits.U16Build189647Wwp1622;
+            var inspection = (JObject)ManifestOf(audit)["runtimeInspection"];
+
+            // The nine critical assemblies at least, read again from this bundle; the 23 more that hold Save-topic subscribers are
+            // byte for byte those of the earlier bundles, which read them.
+            Assert.True(inspection.Value<int>("assemblies") >= 9);
+            Assert.Equal(0, inspection.Value<int>("bodyErrors"));
+            Assert.Equal(0, inspection.Value<int>("decodeErrors"));
+            Assert.True(inspection.Value<bool>("coreProtectedBodiesRequireNativeProof"));
+            var whole = (JObject)inspection["wholeBundle"];
+            int codeAssemblies = ((JArray)ManifestOf(audit)["assemblies"])
+                .Count(entry => !((string)entry["relativePath"]).EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(codeAssemblies, whole.Value<int>("codeAssemblies"));
+            Assert.Equal(0, whole.Value<int>("assembliesWhoseSubscriptionsDiffer"));
+            Assert.True(whole.Value<int>("assembliesSubscribingToSaveTopics") > 0);
+            // What lets a proof of the same scenario as its control verify this bundle: every method a Save topic subscribes is identical
+            // in IL to the one of the release audited before it. A subscriber that differed would have to stop the audit.
+            int subscribers = inspection.Value<int>("saveTopicSubscribersCompared");
+            Assert.True(subscribers > 0);
+            Assert.Equal(subscribers, inspection.Value<int>("saveTopicSubscribersWithIdenticalIl"));
+            // The other save hooks found in both bundles are either identical or counted as different, and the ones found under a name
+            // in only one of them are accounted for by what they refer to (the obfuscator reshapes a body it does not change).
+            int compared = inspection.Value<int>("saveHooksCompared");
+            Assert.True(compared > 0);
+            Assert.Equal(compared, inspection.Value<int>("identicalIl") + inspection.Value<int>("saveHooksDifferent"));
+            Assert.True(inspection.Value<int>("identicalReferenceSequences") <= inspection.Value<int>("identicalIl"));
+            Assert.Equal(inspection.Value<int>("saveHooksNotPaired"), inspection.Value<int>("saveHooksNotPairedWithTheSameReferences"));
+            Assert.Equal(inspection.Value<int>("methodsCompared"),
+                inspection.Value<int>("methodsWithIdenticalIl") + inspection.Value<int>("methodsWithDifferentIl"));
+            Assert.True(inspection.Value<int>("methodsWithDifferentIlAndTheSameReferences") <= inspection.Value<int>("methodsWithDifferentIl"));
+            string differences = string.Join(" ", ((JArray)inspection["differences"]).Values<string>());
+            Assert.Contains("BeforeSaveKBObject", differences);
+            Assert.Contains("BeforeSaveObjects", differences);
+            Assert.Contains("SaveInstanceObjects", differences);
             Assert.Contains("native proof", differences);
         }
 
