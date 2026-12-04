@@ -2113,15 +2113,15 @@ namespace GxMcp.Worker.Tests
                 Assert.DoesNotContain("deepError", handler);
             }
             // The preview of one object names it; the analysis of the whole Knowledge Base has no target.
-            Assert.Equal(1, Regex.Matches(source, @"return AnalysisBusy\(busy, name\);").Count);
-            Assert.Equal(1, Regex.Matches(source, @"return AnalysisBusy\(busy\);").Count);
+            Assert.Single(Regex.Matches(source, @"return AnalysisBusy\(busy, name\);"));
+            Assert.Single(Regex.Matches(source, @"return AnalysisBusy\(busy\);"));
             Assert.Equal(2, gatedCalls.Count);
 
             // The analysis of the whole Knowledge Base runs in a helper: what it returns is the service's answer.
             Assert.Matches(
                 @"string analysisBusy = ApplyDeepAnalysis\(model, result, deep\);\s*if \(analysisBusy != null\) return analysisBusy;",
                 source);
-            Assert.Equal(1, Regex.Matches(source, @"\bApplyDeepAnalysis\(model, result, deep\)").Count);
+            Assert.Single(Regex.Matches(source, @"\bApplyDeepAnalysis\(model, result, deep\)"));
         }
     }
 }
