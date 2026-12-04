@@ -303,7 +303,7 @@ jobs:
       # Advisory audit of the locked dependency graph (RustSec). cargo-audit comes
       # prebuilt from the SHA-pinned install action, so nothing is compiled per run.
       - name: Install cargo-audit
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-audit
 
@@ -355,7 +355,7 @@ jobs:
       # the per-test time budget. No release build: the staged exe was never uploaded,
       # and the release workflow and build.ps1 build the shipped binary (~130s here).
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@0.9.146
 
@@ -371,7 +371,7 @@ jobs:
       # Advisory audit of the locked dependency graph (RustSec). cargo-audit comes
       # prebuilt from the SHA-pinned install action, so nothing is compiled per run.
       - name: Install cargo-audit
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-audit
 
