@@ -229,7 +229,8 @@ namespace GxMcp.Worker.Services
                     try
                     {
                         var options = GenexusCommands.BuildOptions.ImpactAnalysis | GenexusCommands.BuildOptions.CreateAnalysis;
-                        var analysis = spec.ImpactDatabase(model, options);
+                        // Not while lifecycle action=reorg_script runs: the two write the same analysis files.
+                        var analysis = ImpactAnalysisGate.Run("reorg_preview", () => spec.ImpactDatabase(model, options));
                         deepBlock["deepAnalysis"] = analysis.ToString();
                         deepBlock["requiresReorganization"] =
                             string.Equals(analysis.ToString(), "ReorganizationNeeded", StringComparison.OrdinalIgnoreCase);
@@ -748,7 +749,8 @@ namespace GxMcp.Worker.Services
             {
                 // ImpactAnalysis | CreateAnalysis: analyse the DB impact without executing a reorg.
                 var options = GenexusCommands.BuildOptions.ImpactAnalysis | GenexusCommands.BuildOptions.CreateAnalysis;
-                var analysis = spec.ImpactDatabase(model, options);
+                // Not while lifecycle action=reorg_script runs: the two write the same analysis files.
+                var analysis = ImpactAnalysisGate.Run("deep impact analysis", () => spec.ImpactDatabase(model, options));
                 result["deepAnalysis"] = analysis.ToString();
                 result["reorgNeeded"] = string.Equals(analysis.ToString(), "ReorganizationNeeded", StringComparison.OrdinalIgnoreCase);
                 result["deepNote"] = "Ran ISpecifierService.ImpactDatabase (specification). AnalysisResult enum reported.";

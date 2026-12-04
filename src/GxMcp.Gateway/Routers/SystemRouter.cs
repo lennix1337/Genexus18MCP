@@ -314,7 +314,22 @@ namespace GxMcp.Gateway.Routers
                 case "genexus_validate":
                     return new { module = "Validation", action = "Check", target = target, payload = args?["code"]?.ToString(), part = args?["part"]?.ToString() };
                 case "genexus_build":
-                    return new { module = "Build", action = args?["action"]?.ToString(), target = target, queueLifecycle = true };
+                    // reorg_script reached through the legacy route keeps the arguments that decide what it
+                    // does: without them a dryRun would run for real and the export folder would be dropped.
+                    if (string.Equals(action, "ReorgScript", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(action, "reorg_script", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new {
+                            queueLifecycle = true,
+                            module = "Build",
+                            action = "ReorgScript",
+                            target = target,
+                            outputDir = args?["outputDir"]?.ToString(),
+                            environment = args?["environment"]?.ToString(),
+                            dryRun = args?["dryRun"]?.ToObject<bool?>() ?? false
+                        };
+                    }
+                    return new { module = "Build", action = action, target = target, queueLifecycle = true };
                 // genexus_history routing intentionally NOT handled here — the
                 // canonical handler lives in OperationsRouter.cs:177 which forwards
                 // the v2.6.6 Stream H fields (discard / part / snapshot). The old

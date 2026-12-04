@@ -1931,7 +1931,7 @@
           },
           "outputDir": {
             "type": "string",
-            "description": "reorg_script: folder outside the KB…"
+            "description": "reorg_script: absolute folder outside…"
           },
           "job_id": {
             "type": "string",

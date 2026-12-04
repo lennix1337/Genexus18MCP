@@ -4174,7 +4174,7 @@
             "type": "string"
           },
           "outputDir": {
-            "description": "reorg_script: folder outside the KB…",
+            "description": "reorg_script: absolute folder outside…",
             "type": "string"
           },
           "page": {

@@ -211,11 +211,15 @@ namespace GxMcp.Worker.Services
                         message: "reorg_script analyses the active environment ('" + _envManager?.GetActiveEnvironmentName() + "'); it cannot switch to '" + requestedEnv + "'.",
                         hint: "Switch first with genexus_kb action=set_environment, then run reorg_script.");
                 }
+                // The task opens the Knowledge Base on disk in its own MSBuild process, whose active environment
+                // need not be this session's: the name the caller gave goes along and is checked against the
+                // environment the run really analysed.
                 return _buildService.ReorgScript(
                     target,
                     FirstNonBlank(args["outputDir"]?.ToString(), request["outputDir"]?.ToString()),
                     (request["dryRun"]?.ToObject<bool?>() ?? false) || (args["dryRun"]?.ToObject<bool?>() ?? false),
-                    args["queueLifecycle"]?.ToObject<bool?>() ?? request["queueLifecycle"]?.ToObject<bool?>() ?? true);
+                    args["queueLifecycle"]?.ToObject<bool?>() ?? request["queueLifecycle"]?.ToObject<bool?>() ?? true,
+                    requestedEnv);
             }
 
             using (new EnvironmentScope(_envManager, requestedEnv))

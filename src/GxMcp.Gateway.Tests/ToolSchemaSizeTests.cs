@@ -272,7 +272,7 @@ namespace GxMcp.Gateway.Tests
             // Measured ~40656 tokens; ~44 headroom.
             // genexus_lifecycle action=reorg_script: 40700 -> 40800 for the action value, its `outputDir` input (the
             // folder that receives the script and the impact report) and one sentence in the tool summary, which is
-            // what tells it from `reorg`, the action that runs the reorganization. Measured ~40761 tokens; ~39 headroom.
+            // what tells it from `reorg`, the action that runs the reorganization. Measured ~40763 tokens; ~37 headroom.
             Assert.True(approxTokens < 40800, $"tool_definitions.json is ~{approxTokens} tokens; budget 40800.");
         }
 
@@ -353,9 +353,9 @@ namespace GxMcp.Gateway.Tests
         // Issue #1113 publishes per-action effect metadata under tool._meta["gxmcp/actionEffects"] in profile "all"
         // only (never in inputSchema): all 104300 -> 117700 (measured 117528); the other profiles are unchanged.
         // genexus_lifecycle action=reorg_script adds the action value and the `outputDir` input to every profile
-        // (+254 bytes each; +320 in "all", which also publishes the action's effects): all 117700 -> 118050
-        // (measured 117848), core 25850 -> 26100 (25900), standard 41400 -> 41650 (41466), authoring
-        // 70800 -> 71050 (70885), devops 48750 -> 49000 (48823), ui 49900 -> 50200 (50001), db 33850 -> 34100 (33910).
+        // (+256 bytes each; +322 in "all", which also publishes the action's effects): all 117700 -> 118050
+        // (measured 117850), core 25850 -> 26100 (25902), standard 41400 -> 41650 (41468), authoring
+        // 70800 -> 71050 (70887), devops 48750 -> 49000 (48825), ui 49900 -> 50200 (50003), db 33850 -> 34100 (33912).
         [InlineData("all", 118050)]
         // Every profile except "all" stops publishing the advanced inputs of genexus_edit, genexus_lifecycle,
         // genexus_io and genexus_create (ToolProfileFilter.AdvancedInputs), so their budgets move down to the new

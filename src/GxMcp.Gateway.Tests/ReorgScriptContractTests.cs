@@ -32,6 +32,8 @@ namespace GxMcp.Gateway.Tests
             Assert.Contains("reorg_script", actions);
             Assert.Equal("string", (string?)props["outputDir"]?["type"]);
             Assert.Contains("reorg_script", (string?)props["outputDir"]!["description"]);
+            // A relative folder would be resolved against the Worker's own directory: the schema asks for a full one.
+            Assert.Contains("absolute folder outside the KB", (string?)props["outputDir"]!["description"]);
             Assert.Contains("reorg_script", (string?)props["dryRun"]!["description"]);
             Assert.Contains("reorg_script", (string?)props["wait_until_done"]!["description"]);
             // The script covers the whole Knowledge Base: the schema says a target is rejected.
@@ -89,6 +91,64 @@ namespace GxMcp.Gateway.Tests
             Assert.Null(preview["outputDir"]);
         }
 
+        [Theory]
+        [InlineData("ReorgScript")]
+        [InlineData("reorg_script")]
+        [InlineData("REORG_SCRIPT")]
+        public void The_legacy_build_route_carries_what_decides_what_the_action_does(string spelled)
+        {
+            // Without them a dryRun asked through this route would run for real, and the export folder would be dropped.
+            var cmd = JObject.FromObject(new SystemRouter().ConvertToolCall("genexus_build", new JObject
+            {
+                ["action"] = spelled,
+                ["outputDir"] = Folder,
+                ["environment"] = "Default",
+                ["dryRun"] = true
+            })!);
+
+            Assert.Equal("Build", (string?)cmd["module"]);
+            Assert.Equal("ReorgScript", (string?)cmd["action"]);
+            Assert.Equal(Folder, (string?)cmd["outputDir"]);
+            Assert.Equal("Default", (string?)cmd["environment"]);
+            Assert.True((bool?)cmd["dryRun"]);
+            Assert.True((bool?)cmd["queueLifecycle"]);
+        }
+
+        [Fact]
+        public void The_legacy_build_route_runs_for_real_unless_dryRun_is_asked_and_forwards_a_target_to_be_refused()
+        {
+            var cmd = JObject.FromObject(new SystemRouter().ConvertToolCall("genexus_build", new JObject
+            {
+                ["action"] = "ReorgScript",
+                ["target"] = "Customer"
+            })!);
+
+            Assert.False((bool?)cmd["dryRun"]);
+            Assert.Equal("Customer", (string?)cmd["target"]);
+            Assert.Equal(JTokenType.Null, cmd["outputDir"]!.Type);
+            Assert.Equal(JTokenType.Null, cmd["environment"]!.Type);
+        }
+
+        [Fact]
+        public void The_legacy_build_route_of_every_other_action_is_unchanged()
+        {
+            var cmd = JObject.FromObject(new SystemRouter().ConvertToolCall("genexus_build", new JObject
+            {
+                ["action"] = "Build",
+                ["target"] = "SampleProc",
+                ["outputDir"] = Folder,
+                ["environment"] = "Default",
+                ["dryRun"] = true
+            })!);
+
+            Assert.Equal("Build", (string?)cmd["module"]);
+            Assert.Equal("Build", (string?)cmd["action"]);
+            Assert.Equal("SampleProc", (string?)cmd["target"]);
+            Assert.True((bool?)cmd["queueLifecycle"]);
+            // Exactly what it sent before: the arguments of the script action are not forwarded for another one.
+            Assert.Equal(4, cmd.Count);
+        }
+
         [Fact]
         public void Is_a_mutating_action_and_only_its_dryRun_is_a_read_only_preview()
         {
@@ -118,13 +178,18 @@ namespace GxMcp.Gateway.Tests
             {
                 "FailIfReorg", "DoNotExecuteReorg", "outputDir", "dryRun", "wait_until_done", "reorgScript",
                 "ScriptGenerated", "NoReorganizationNeeded", "ImpactWithoutReorganization", "Refused", "Failed",
-                "reorganizationExecuted", "reorganizationPending", "needsConversionProgram", "msbuildExitCode",
+                "reorganizationExecuted", "reorganizationPending", "needsConversionProgram", "msBuildExitCode",
                 "_reorganization.sql", "_impact.json", "TargetNotSupported", "ReorgScriptNotSupported",
                 "ReorgScriptEnvironmentNotSupported", "ReorgScriptOutputInvalid", "ReorgScriptDeployToCloud",
-                "ReorgScriptNotStarted", "ReorgScriptNotGenerated", "ReorgScriptUnverified", "ReorgScriptTimedOut",
-                "ReorgScriptExportFailed"
+                "ReorgScriptGeneratorNotSupported", "ReorgScriptBusy", "ReorgScriptNotStarted", "ReorgScriptInterrupted",
+                "ReorgScriptNotGenerated", "ReorgScriptUnverified", "ReorgScriptTimedOut", "ReorgScriptExportFailed",
+                // What the report says about the run itself, beyond the script.
+                "sessionEnvironment", "reorganizationGenerator", "tablesIncomplete", "outputErrors", "deepError",
+                "an absolute folder outside the Knowledge Base"
             })
                 Assert.Contains(term, help);
+            // The exit code is published under one spelling, the one the task itself carries.
+            Assert.DoesNotContain("msbuildExitCode", help);
         }
 
         // ---------- the Gateway side of the lifecycle task ----------
@@ -183,7 +248,26 @@ namespace GxMcp.Gateway.Tests
             // The same folder asked for twice is one operation, whatever its spelling or the wait.
             Assert.Equal(first, Key(new JObject { ["outputDir"] = "  " + Folder.ToUpperInvariant() + "  " }));
             Assert.Equal(first, Key(new JObject { ["outputDir"] = Folder, ["wait_seconds"] = 5, ["wait_until_done"] = false }));
+            Assert.Equal(first, Key(new JObject { ["outputDir"] = Folder + @"\" }));
+            Assert.Equal(first, Key(new JObject { ["outputDir"] = Folder.Replace('\\', '/') + "/" }));
+            Assert.Equal(first, Key(new JObject { ["outputDir"] = "\"" + Folder + "\"" }));
             Assert.DoesNotContain("outputDir", none);
+        }
+
+        [Theory]
+        [InlineData(@"D:\releases\2026-12", @"d:\releases\2026-12")]
+        [InlineData(@"  D:\Releases\2026-12\  ", @"d:\releases\2026-12")]
+        [InlineData("D:/releases/2026-12//", @"d:\releases\2026-12")]
+        [InlineData("\"D:\\releases\\2026-12\"", @"d:\releases\2026-12")]
+        [InlineData(@"\\FileServer\share\reorg\", @"\\fileserver\share\reorg")]
+        // The separator that closes a drive root is the root's own.
+        [InlineData(@"D:\", @"d:\")]
+        [InlineData("D:/", @"d:\")]
+        [InlineData(null, "")]
+        [InlineData("   ", "")]
+        public void A_folder_has_one_spelling_in_the_identity_of_a_request(string? written, string expected)
+        {
+            Assert.Equal(expected, Program.NormalizeLifecycleOutputDir(written));
         }
 
         [Fact]

@@ -108,10 +108,24 @@ namespace GxMcp.Gateway
             // reorg_script exports to the folder the caller names: a request for another folder is other work
             // and must not be answered with the operation of the first. Only this action reads the folder,
             // and it is added only when present, so the identity of every other action is unchanged.
-            string outputDir = (args?["outputDir"]?.ToString() ?? string.Empty).Trim();
+            string outputDir = NormalizeLifecycleOutputDir(args?["outputDir"]?.ToString());
             if (outputDir.Length > 0 && IsLifecycleReorgScript(normalizedAction))
-                normalized["outputDir"] = outputDir.ToLowerInvariant();
+                normalized["outputDir"] = outputDir;
             return normalized.ToString(Formatting.None);
+        }
+
+        /// <summary>
+        /// One spelling for a folder named in a lifecycle request, so the same folder written with another
+        /// case, with forward slashes, in quotes or with a trailing separator is the same work. Only the
+        /// text is normalized: the Worker is what resolves and validates the folder.
+        /// </summary>
+        internal static string NormalizeLifecycleOutputDir(string? outputDir)
+        {
+            string folder = (outputDir ?? string.Empty).Trim().Trim('"').Trim().Replace('/', '\\');
+            // The separator that closes a drive root ("D:\") is part of the root, not a trailing one.
+            while (folder.Length > 3 && folder.EndsWith("\\", StringComparison.Ordinal))
+                folder = folder.Substring(0, folder.Length - 1);
+            return folder.ToLowerInvariant();
         }
 
         internal static string[] NormalizeLifecycleTargets(string? target)

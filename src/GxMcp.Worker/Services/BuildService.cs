@@ -960,6 +960,10 @@ namespace GxMcp.Worker.Services
             [JsonIgnore] internal ReorgScriptRequest ReorgScriptRequest { get; set; }
             [JsonProperty("reorgScript", NullValueHandling = NullValueHandling.Ignore)]
             public JObject ReorgScript { get; set; }
+            // Set by a watchdog right before it stops the MSBuild tree, which is before it writes the task's
+            // terminal status: the thread that then sees the process gone can tell that stop from the process
+            // ending on its own.
+            [JsonIgnore] internal volatile bool WatchdogKillRequested;
             [JsonProperty("specifyOnly", NullValueHandling = NullValueHandling.Ignore)]
             public JObject SpecifyOnlyReceipt
             {
@@ -1267,6 +1271,13 @@ namespace GxMcp.Worker.Services
         }
 
         internal string MsBuildPath => _msbuildPath;
+
+        // Tests run the external phase against a stand-in for MSBuild.exe.
+        internal void SetMsBuildForTest(string msbuildPath, string gxDir)
+        {
+            _msbuildPath = msbuildPath;
+            _gxDir = gxDir;
+        }
 
         public void SetKbService(KbService kbService) { _kbService = kbService; }
         public void SetIndexCacheService(IndexCacheService ics) { _indexCacheService = ics; }
@@ -1603,10 +1614,12 @@ namespace GxMcp.Worker.Services
         // analysis plus the reorganization programs) and stop before running it. It is a lifecycle task like
         // a build - same admission, queue, status and cancel - whose verdict is read from what the run left
         // behind (ReorgScriptExport.Evaluate), because the SDK ends the task in error once the script exists.
-        public string ReorgScript(string target, string outputDirectory, bool dryRun, bool queueLifecycle)
-            => ReorgScript(target, outputDirectory, dryRun, queueLifecycle, Compatibility.SdkCompat.IsEvolution3);
+        public string ReorgScript(string target, string outputDirectory, bool dryRun, bool queueLifecycle, string environment = null)
+            => ReorgScript(target, outputDirectory, dryRun, queueLifecycle, Compatibility.SdkCompat.IsEvolution3, environment);
 
-        internal string ReorgScript(string target, string outputDirectory, bool dryRun, bool queueLifecycle, bool evolution3)
+        // environment is the one the caller named, if any. The run answers for the environment that is active in
+        // the Knowledge Base on disk and refuses to hand its result over as the answer for another one.
+        internal string ReorgScript(string target, string outputDirectory, bool dryRun, bool queueLifecycle, bool evolution3, string environment = null)
         {
             string globalRejection = RejectGlobalActionWithTarget(ReorgScriptExport.WorkerAction, target);
             if (globalRejection != null) return globalRejection;
@@ -1633,7 +1646,11 @@ namespace GxMcp.Worker.Services
                 skipFullDeploy: false, notifyOnFailure: null, fastIncremental: false, specifyOnly: false,
                 compileCheck: false, compileCheckCallers: null, compileCheckTruncated: false, compileCheckGraphAvailable: true,
                 queueLifecycle: queueLifecycle,
-                reorgScriptRequest: new ReorgScriptRequest { OutputDirectory = exportDirectory });
+                reorgScriptRequest: new ReorgScriptRequest
+                {
+                    OutputDirectory = exportDirectory,
+                    Environment = string.IsNullOrWhiteSpace(environment) ? null : environment.Trim()
+                });
         }
 
         // mode=compile_check: "did my edits break the build?" without the ~200s
@@ -2060,7 +2077,8 @@ namespace GxMcp.Worker.Services
             bool queued,
             int queuePosition,
             bool specifyOnly = false,
-            SpecifyOnlyRequest specifyOnlyRequest = null)
+            SpecifyOnlyRequest specifyOnlyRequest = null,
+            ReorgScriptRequest reorgScriptRequest = null)
         {
             var now = DateTime.UtcNow;
             return new BuildTaskStatus
@@ -2076,6 +2094,9 @@ namespace GxMcp.Worker.Services
                 // would run as a full build.
                 SpecifyOnly = specifyOnly,
                 SpecifyOnlyRequest = specifyOnlyRequest,
+                // The same goes for what a reorg_script task was asked: promoted without it, the task would
+                // run with no export folder and without the check of the environment its caller named.
+                ReorgScriptRequest = ReorgScriptExport.IsAction(action) ? reorgScriptRequest : null,
                 Status = queued ? "Queued" : "Running",
                 Phase = queued ? "Queued" : "Starting",
                 QueuePosition = queued ? (int?)queuePosition : null,
@@ -2136,7 +2157,8 @@ namespace GxMcp.Worker.Services
             string environment,
             bool allowQueue,
             string variant = null,
-            SpecifyOnlyRequest specifyOnlyRequest = null)
+            SpecifyOnlyRequest specifyOnlyRequest = null,
+            ReorgScriptRequest reorgScriptRequest = null)
         {
             var targets = ParseTargets(target);
             string scope = BuildAdmissionScope(kbPath);
@@ -2150,7 +2172,7 @@ namespace GxMcp.Worker.Services
             if (ConcurrentBuildsAllowed())
             {
                 string taskId = NewBuildTaskId();
-                var status = CreateAdmissionStatus(taskId, action, target, targets, kbPath, false, 0, specifyingTargets, strictRequest);
+                var status = CreateAdmissionStatus(taskId, action, target, targets, kbPath, false, 0, specifyingTargets, strictRequest, reorgScriptRequest);
                 return new BuildAdmissionDecision
                 {
                     Execute = true,
@@ -2243,7 +2265,7 @@ namespace GxMcp.Worker.Services
                     string queuedTaskId = NewBuildTaskId();
                     var queuedStatus = CreateAdmissionStatus(
                         queuedTaskId, action, target, targets, kbPath, true, queue.Pending.Count + 1,
-                        specifyingTargets, strictRequest);
+                        specifyingTargets, strictRequest, reorgScriptRequest);
                     var queued = new BuildAdmissionEntry
                     {
                         TaskId = queuedTaskId,
@@ -2262,7 +2284,7 @@ namespace GxMcp.Worker.Services
 
                 string admittedTaskId = NewBuildTaskId();
                 var admittedStatus = CreateAdmissionStatus(
-                    admittedTaskId, action, target, targets, kbPath, false, 0, specifyingTargets, strictRequest);
+                    admittedTaskId, action, target, targets, kbPath, false, 0, specifyingTargets, strictRequest, reorgScriptRequest);
                 var admitted = new BuildAdmissionEntry
                 {
                     TaskId = admittedTaskId,
@@ -2657,7 +2679,8 @@ namespace GxMcp.Worker.Services
                 environment: null,
                 allowQueue: queueLifecycle,
                 variant: StrictAdmissionVariant(specifyOnlyRequest) ?? ReorgScriptExport.AdmissionVariant(reorgScriptRequest),
-                specifyOnlyRequest: specifyOnlyRequest);
+                specifyOnlyRequest: specifyOnlyRequest,
+                reorgScriptRequest: reorgScriptRequest);
             if (admission.Reject)
                 return BuildAdmissionResponse(admission);
             if (!admission.Execute && admission.Coalesced)
@@ -4349,7 +4372,7 @@ namespace GxMcp.Worker.Services
             else if (string.Equals(action, "Reorg", StringComparison.OrdinalIgnoreCase))
                 sb.AppendLine("    <CheckAndInstallDatabase />");
             else if (ReorgScriptExport.IsAction(action))
-                ReorgScriptExport.AppendProjectTasks(sb, evolution3);
+                ReorgScriptExport.AppendProjectTasks(sb, evolution3, status?.ReorgScriptRequest?.Environment);
             else if (string.Equals(action, "Validate", StringComparison.OrdinalIgnoreCase)
                   || string.Equals(action, "Check", StringComparison.OrdinalIgnoreCase))
                 sb.AppendLine("    <CheckKnowledgeBase />");
@@ -4484,6 +4507,7 @@ public class GxMcpBuildNoReorg : ArtechTask {
                             if (!alreadyExited)
                             {
                                 killAttempted = true;
+                                status.WatchdogKillRequested = true;
                                 KillProcessTree(p);
                                 try { exitConfirmed = p.WaitForExit(3000); } catch { }
                             }
@@ -4565,6 +4589,7 @@ public class GxMcpBuildNoReorg : ArtechTask {
                             if (!alreadyExited)
                             {
                                 killAttempted = true;
+                                status.WatchdogKillRequested = true;
                                 KillProcessTree(p);
                                 try { exitConfirmed = p.WaitForExit(3000); } catch { }
                             }
@@ -4943,8 +4968,9 @@ public class GxMcpBuildNoReorg : ArtechTask {
                 process.OutputDataReceived += (s, e) => HandleLine(status, e.Data, false);
                 process.ErrorDataReceived  += (s, e) => HandleLine(status, e.Data, true);
 
-                // reorg_script reports only files written from here on as this run's.
-                DateTime runStartedUtc = DateTime.UtcNow;
+                // reorg_script reads its verdict from this run's output and from the files this run wrote: the
+                // candidate files are pictured, and the end of each output stream is watched, from before the start.
+                ReorgScriptRun reorgScriptRun = ReorgScriptExport.IsAction(action) ? BeginReorgScriptRun(process, kbPath) : null;
                 process.Start();
                 reapPid = process.Id;
                 try { reapStart = process.StartTime; } catch { reapStart = DateTime.MinValue; }
@@ -4964,12 +4990,17 @@ public class GxMcpBuildNoReorg : ArtechTask {
                     KillProcessTree(process);
                     try { process.WaitForExit(5000); } catch { }
                 }
+                // A wait with a time limit returns when the process ends, which can be before its last lines
+                // were delivered; the reorg_script verdict is read from them.
+                if (reorgScriptRun != null) WaitForOutputEnd(reorgScriptRun);
 
                 status.EndTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                 status.ElapsedSeconds = Math.Round((DateTime.UtcNow - status.StartedAt).TotalSeconds, 1);
 
                 // FR#22 (v2.6.6 Stream C): full log → disk, shaped envelope → status.
-                string fullText = status.FullOutput.ToString();
+                // Copied under the lock HandleLine appends under, so a late line cannot land mid-copy.
+                string fullText;
+                lock (status._lock) { fullText = status.FullOutput.ToString(); }
                 string fullLogPath;
                 BuildOutputShaper.TryWriteFullLog(fullText, status.TaskId, out fullLogPath);
                 status.FullLogPath = fullLogPath;
@@ -4981,16 +5012,15 @@ public class GxMcpBuildNoReorg : ArtechTask {
                 EmitPhaseProgress(status.Phase);
 
                 // lifecycle action=reorg_script: FailIfReorg ends MSBuild in error once the script exists, so the
-                // verdict is read from what the run left behind, before the terminal status is written (no
-                // poll then sees the bare MSBuild failure). A task already ended by cancel or by the
-                // watchdog keeps that ending and exports nothing.
-                ReorgScriptOutcome reorgScript = null;
-                if (ReorgScriptExport.IsAction(action) && !IsTerminalStatus(status.Status))
-                {
-                    reorgScript = EvaluateReorgScript(
-                        status, fullText, process.HasExited ? (int?)process.ExitCode : null,
-                        timeoutKillRequested, kbPath, runStartedUtc);
-                }
+                // verdict is read from what the run left behind. It is read and written under the status lock,
+                // in one step with the terminal status (no poll sees the bare MSBuild failure): a cancel or a
+                // watchdog either ended the task before, and then nothing is read as a result and nothing is
+                // exported, or finds it ended. Neither can land between the export and the status that reports it.
+                bool isReorgScript = reorgScriptRun != null;
+                // A watchdog writes the task's ending right after it stops the process. Let it: its own
+                // diagnosis (which watchdog, after how long) is then the task's error.
+                if (isReorgScript && status.WatchdogKillRequested)
+                    WaitForTerminalStatus(status, ReorgScriptWatchdogSettleMs);
 
                 // Don't clobber a terminal state the watchdog already set on timeout.
                 lock (status._lock)
@@ -4998,9 +5028,11 @@ public class GxMcpBuildNoReorg : ArtechTask {
                     if (!IsTerminalStatus(status.Status))
                     {
                         status.ExitCode = process.HasExited ? (int?)process.ExitCode : null;
-                        if (reorgScript != null)
+                        if (isReorgScript)
                         {
-                            ApplyReorgScriptOutcome(status, reorgScript);
+                            ApplyReorgScriptOutcome(status, EvaluateReorgScript(
+                                status, fullText, status.ExitCode,
+                                timeoutKillRequested || status.WatchdogKillRequested, kbPath, reorgScriptRun));
                         }
                         else if (status.ExitCode == 0 && status.ErrorCount == 0)
                         {
@@ -5013,6 +5045,12 @@ public class GxMcpBuildNoReorg : ArtechTask {
                             status.FailureOrigin = (status.ErrorCount > 0) ? "errors" : (status.ExitCode.HasValue && status.ExitCode.Value != 0 ? "process_exit" : "failed");
                         }
                         status.ChildProcessState = ResolveChildProcessState(process, killRequested: timeoutKillRequested);
+                    }
+                    else if (isReorgScript && status.WatchdogTriggered == true && status.ReorgScript == null)
+                    {
+                        // A watchdog ended the task. What the run printed until then still says where it stalled:
+                        // report that, as a run that was cut short (which never hands over a script).
+                        status.ReorgScript = EvaluateReorgScript(status, fullText, null, true, kbPath, reorgScriptRun).Report;
                     }
                 }
                 // #830 item 3b: a build that did not succeed must not leave its MSBuild workers holding the KB. This runs
@@ -5027,7 +5065,7 @@ public class GxMcpBuildNoReorg : ArtechTask {
                 // Parse the raw output for >RO/>E0 markers so the agent gets a
                 // named phase_failure instead of "Failed: 0 errors, 0 warnings".
                 // A reorg_script task already carries its own verdict and explanation.
-                if (reorgScript == null && status.ErrorCount == 0 && status.ExitCode.HasValue && status.ExitCode.Value != 0)
+                if (!isReorgScript && status.ErrorCount == 0 && status.ExitCode.HasValue && status.ExitCode.Value != 0)
                 {
                     status.PhaseFailure = ExtractPhaseFailure(fullText);
                     if (status.ReorgRequired != true && DidGenerationAndCompilationSucceed(fullText))
@@ -5053,8 +5091,92 @@ public class GxMcpBuildNoReorg : ArtechTask {
             }
         }
 
+        // What a reorg_script run keeps from before its process started.
+        private sealed class ReorgScriptRun
+        {
+            public string GeneratorOutputPath;
+            public ReorgScriptBaseline Baseline;
+            public DateTime StartedUtc;
+            public readonly System.Threading.ManualResetEventSlim OutputEnded = new System.Threading.ManualResetEventSlim(false);
+            public readonly System.Threading.ManualResetEventSlim ErrorEnded = new System.Threading.ManualResetEventSlim(false);
+        }
+
+        // How long the verdict waits for the last lines of a finished run, and for a watchdog that stopped the
+        // run to write the task's ending.
+        internal static int ReorgScriptOutputDrainMs = 5000;
+        internal static int ReorgScriptWatchdogSettleMs = 5000;
+
+        private ReorgScriptRun BeginReorgScriptRun(Process process, string kbPath)
+        {
+            var run = new ReorgScriptRun();
+            try { run.GeneratorOutputPath = ResolveGeneratorOutputPath(); }
+            catch (Exception ex) { Logger.Warn("[REORG-SCRIPT] could not resolve the environment's output folder: " + ex.Message); }
+            run.Baseline = ReorgScriptExport.CaptureBaseline(kbPath, run.GeneratorOutputPath);
+            // A null line is how a redirected stream says it was read to its end.
+            process.OutputDataReceived += (s, e) => { if (e.Data == null) run.OutputEnded.Set(); };
+            process.ErrorDataReceived += (s, e) => { if (e.Data == null) run.ErrorEnded.Set(); };
+            // Only files written from here on can be this run's.
+            run.StartedUtc = DateTime.UtcNow;
+            return run;
+        }
+
+        private static void WaitForOutputEnd(ReorgScriptRun run)
+        {
+            var waited = Stopwatch.StartNew();
+            try
+            {
+                run.OutputEnded.Wait(ReorgScriptOutputDrainMs);
+                run.ErrorEnded.Wait(Math.Max(0, ReorgScriptOutputDrainMs - (int)waited.ElapsedMilliseconds));
+            }
+            catch (Exception) { /* the verdict then reads what arrived */ }
+        }
+
+        private static void WaitForTerminalStatus(BuildTaskStatus status, int millisecondsTimeout)
+        {
+            var waited = Stopwatch.StartNew();
+            while (!IsTerminalStatus(status.Status) && waited.ElapsedMilliseconds < millisecondsTimeout)
+                System.Threading.Thread.Sleep(25);
+        }
+
+        // lifecycle action=reorg_script: the run and this Worker's own deep impact analysis (reorg_preview,
+        // reorg_impact deep=true) write the same analysis files in the Knowledge Base folder. Started together,
+        // the MSBuild run loses a file to the other and stalls until a watchdog stops it. The run therefore
+        // holds the gate those analyses take. When one of them is under way the task ends at once, saying so:
+        // it has no process yet for a cancel to stop, so it does not wait here.
+        internal void RunReorgScriptPhase(BuildTaskStatus status, string action, List<string> targets, string kbPath, int timeoutSec, out string tempFile, out int reapPid, out DateTime reapStart)
+        {
+            tempFile = null;
+            reapPid = 0;
+            reapStart = DateTime.MinValue;
+            if (!ImpactAnalysisGate.TryEnter("reorg_script", 0))
+            {
+                EndReorgScriptWithoutRun(status, ReorgScriptExport.Busy(status.Environment));
+                return;
+            }
+            try { RunExternalMsBuildPhase(status, action, targets, kbPath, timeoutSec, out tempFile, out reapPid, out reapStart); }
+            finally { ImpactAnalysisGate.Exit(); }
+        }
+
+        // A reorg_script task that ends before its MSBuild process exists. Nothing ran, so no stage is confirmed.
+        private void EndReorgScriptWithoutRun(BuildTaskStatus status, ReorgScriptOutcome outcome)
+        {
+            lock (status._lock)
+            {
+                if (IsTerminalStatus(status.Status)) return;
+                status.ExitCode = null;
+                ApplyReorgScriptOutcome(status, outcome);
+                status.Phase = "Done";
+                status.ChildProcessState = "none";
+                status.EndTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                status.ElapsedSeconds = Math.Round((DateTime.UtcNow - status.StartedAt).TotalSeconds, 1);
+            }
+            EmitPhaseProgress("Done");
+            try { status.StateChangeSignal.Set(); } catch { }
+            Logger.Info("Background Build " + status.TaskId + " " + status.Status + " (" + outcome.Code + ")");
+        }
+
         private ReorgScriptOutcome EvaluateReorgScript(
-            BuildTaskStatus status, string output, int? exitCode, bool timedOut, string kbPath, DateTime runStartedUtc)
+            BuildTaskStatus status, string output, int? exitCode, bool timedOut, string kbPath, ReorgScriptRun run)
         {
             try
             {
@@ -5065,10 +5187,11 @@ public class GxMcpBuildNoReorg : ArtechTask {
                     TimedOut = timedOut,
                     KbPath = kbPath,
                     Environment = status.Environment,
-                    GeneratorOutputPath = ResolveGeneratorOutputPath(),
-                    RunStartedUtc = runStartedUtc,
+                    GeneratorOutputPath = run.GeneratorOutputPath,
+                    RunStartedUtc = run.StartedUtc,
                     NowLocal = DateTime.Now,
-                    Request = status.ReorgScriptRequest
+                    Request = status.ReorgScriptRequest,
+                    Baseline = run.Baseline
                 });
             }
             catch (Exception ex)
@@ -5272,7 +5395,9 @@ public class GxMcpBuildNoReorg : ArtechTask {
                 // Build phases (factored methods above): in-process first, external
                 // MSBuild.exe only when the in-process pipeline could not run.
                 bool handledInProcess = RunInProcessBuildPhase(status, action, targets);
-                if (!handledInProcess)
+                if (!handledInProcess && ReorgScriptExport.IsAction(action))
+                    RunReorgScriptPhase(status, action, targets, kbPath, timeoutSec, out tempFile, out reapPid, out reapStart);
+                else if (!handledInProcess)
                     RunExternalMsBuildPhase(status, action, targets, kbPath, timeoutSec, out tempFile, out reapPid, out reapStart);
             }
             catch (Exception ex)
