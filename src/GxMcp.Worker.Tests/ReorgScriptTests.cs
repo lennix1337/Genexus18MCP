@@ -2020,8 +2020,10 @@ namespace GxMcp.Worker.Tests
                 Assert.Equal("reorg_script", ImpactAnalysisGate.Holder);
                 Assert.False(ImpactAnalysisGate.TryEnter("another", 0));
                 bool ran = false;
-                var refused = Assert.Throws<InvalidOperationException>(() => ImpactAnalysisGate.Run("reorg_preview", () => ran = true));
+                // Its own exception: who asked tells an analysis that did not run from one that failed.
+                var refused = Assert.Throws<ImpactAnalysisBusyException>(() => ImpactAnalysisGate.Run("reorg_preview", () => ran = true));
                 Assert.False(ran);
+                Assert.Equal("reorg_script", refused.Holder);
                 Assert.Contains("(reorg_script)", refused.Message);
                 Assert.Contains("Run this one again when it ends", refused.Message);
                 // Being refused did not take the holder's place.
@@ -2043,6 +2045,59 @@ namespace GxMcp.Worker.Tests
 
             Assert.True(calls > 0, "the deep impact analysis is no longer in ReorgImpactService");
             Assert.Equal(calls, gated);
+        }
+
+        [Fact]
+        public void An_analysis_the_gate_turned_away_is_answered_as_a_retryable_error()
+        {
+            // An answer is kept by the Gateway and repeated to the same question; an error never is. Told inside
+            // an answer, "another analysis is running" would be repeated after that analysis had ended.
+            var envelope = JObject.Parse(ReorgImpactService.AnalysisBusy(new ImpactAnalysisBusyException("reorg_script"), "Customer"));
+
+            Assert.Equal("error", (string)envelope["status"]);
+            Assert.Null(envelope["result"]);
+            Assert.Equal("Customer", (string)envelope["target"]);
+            Assert.Equal("ImpactAnalysisBusy", (string)envelope["error"]["code"]);
+            Assert.Equal(ReorgImpactService.AnalysisBusyCode, (string)envelope["error"]["code"]);
+            Assert.True((bool)envelope["error"]["retryable"]);
+            Assert.Contains("(reorg_script)", (string)envelope["error"]["message"]);
+            Assert.Contains("Nothing was analysed", (string)envelope["error"]["hint"]);
+            Assert.Contains("lifecycle action=status", (string)envelope["error"]["hint"]);
+
+            // The analysis of the whole Knowledge Base has no target to name.
+            var whole = JObject.Parse(ReorgImpactService.AnalysisBusy(new ImpactAnalysisBusyException(null)));
+            Assert.Null(whole["target"]);
+            Assert.Contains("(unknown)", (string)whole["error"]["message"]);
+        }
+
+        [Fact]
+        public void Every_deep_impact_analysis_hands_over_the_gates_refusal_instead_of_reporting_a_failed_analysis()
+        {
+            string source = GxMcp.TestSupport.RepoSource.WithoutComments("src", "GxMcp.Worker", "Services", "ReorgImpactService.cs")
+                .Replace("\r\n", "\n");
+
+            // Right after each gated analysis, the first catch is the refusal's, and it returns the error.
+            var gatedCalls = Regex.Matches(source, @"ImpactAnalysisGate\.Run\(");
+            Assert.True(gatedCalls.Count > 0, "the deep impact analysis no longer goes through the gate");
+            foreach (Match call in gatedCalls)
+            {
+                int firstCatch = source.IndexOf("catch (", call.Index, StringComparison.Ordinal);
+                Assert.True(firstCatch > 0, "a gated analysis is no longer inside a try");
+                string handler = source.Substring(firstCatch, source.IndexOf('}', firstCatch) - firstCatch);
+                Assert.StartsWith("catch (ImpactAnalysisBusyException busy)", handler);
+                Assert.Matches(@"\{\s*return AnalysisBusy\(busy(, \w+)?\);\s*$", handler);
+                Assert.DoesNotContain("deepError", handler);
+            }
+            // The preview of one object names it; the analysis of the whole Knowledge Base has no target.
+            Assert.Equal(1, Regex.Matches(source, @"return AnalysisBusy\(busy, name\);").Count);
+            Assert.Equal(1, Regex.Matches(source, @"return AnalysisBusy\(busy\);").Count);
+            Assert.Equal(2, gatedCalls.Count);
+
+            // The analysis of the whole Knowledge Base runs in a helper: what it returns is the service's answer.
+            Assert.Matches(
+                @"string analysisBusy = ApplyDeepAnalysis\(model, result, deep\);\s*if \(analysisBusy != null\) return analysisBusy;",
+                source);
+            Assert.Equal(1, Regex.Matches(source, @"\bApplyDeepAnalysis\(model, result, deep\)").Count);
         }
     }
 }

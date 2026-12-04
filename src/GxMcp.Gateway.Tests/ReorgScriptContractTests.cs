@@ -184,7 +184,9 @@ namespace GxMcp.Gateway.Tests
                 "ReorgScriptGeneratorNotSupported", "ReorgScriptBusy", "ReorgScriptNotStarted", "ReorgScriptInterrupted",
                 "ReorgScriptNotGenerated", "ReorgScriptUnverified", "ReorgScriptTimedOut", "ReorgScriptExportFailed",
                 // What the report says about the run itself, beyond the script.
-                "sessionEnvironment", "reorganizationGenerator", "tablesIncomplete", "outputErrors", "deepError",
+                "sessionEnvironment", "reorganizationGenerator", "tablesIncomplete", "outputErrors",
+                // What the analyses answer while the script is being generated: an error, which is never repeated from cache.
+                "the retryable error `ImpactAnalysisBusy`",
                 "an absolute folder outside the Knowledge Base"
             })
                 Assert.Contains(term, help);
@@ -259,6 +261,8 @@ namespace GxMcp.Gateway.Tests
         [InlineData(@"  D:\Releases\2026-12\  ", @"d:\releases\2026-12")]
         [InlineData("D:/releases/2026-12//", @"d:\releases\2026-12")]
         [InlineData("\"D:\\releases\\2026-12\"", @"d:\releases\2026-12")]
+        // Blanks a caller left inside the quotes are not part of the folder either.
+        [InlineData("\"  D:\\releases\\2026-12  \"", @"d:\releases\2026-12")]
         [InlineData(@"\\FileServer\share\reorg\", @"\\fileserver\share\reorg")]
         // The separator that closes a drive root is the root's own.
         [InlineData(@"D:\", @"d:\")]

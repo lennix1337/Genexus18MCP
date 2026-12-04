@@ -483,7 +483,8 @@ namespace GxMcp.Worker.Tests
                 Assert.True(WaitFor(StandInStarted, 30000), "the stand-in did not start");
 
                 Assert.Equal("reorg_script", ImpactAnalysisGate.Holder);
-                var refused = Assert.Throws<InvalidOperationException>(() => ImpactAnalysisGate.Run("reorg_preview", () => 0));
+                var refused = Assert.Throws<ImpactAnalysisBusyException>(() => ImpactAnalysisGate.Run("reorg_preview", () => 0));
+                Assert.Equal("reorg_script", refused.Holder);
                 Assert.Contains("(reorg_script)", refused.Message);
                 // Being turned away took nothing from the run.
                 Assert.Equal("reorg_script", ImpactAnalysisGate.Holder);

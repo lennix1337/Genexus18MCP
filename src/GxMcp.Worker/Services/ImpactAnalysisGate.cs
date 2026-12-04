@@ -39,14 +39,26 @@ namespace GxMcp.Worker.Services
         /// </summary>
         internal static T Run<T>(string holder, Func<T> analysis)
         {
-            if (!TryEnter(holder, 0))
-            {
-                throw new InvalidOperationException(
-                    "Another database impact analysis of this Knowledge Base is running in this Worker ("
-                    + (_holder ?? "unknown") + "), and the two write the same analysis files. Run this one again when it ends.");
-            }
+            if (!TryEnter(holder, 0)) throw new ImpactAnalysisBusyException(_holder);
             try { return analysis(); }
             finally { Exit(); }
         }
+    }
+
+    /// <summary>
+    /// The analysis did not run: another one holds the gate. It is not a failed analysis, and whoever asked
+    /// can ask again when the other one ends, so callers answer it apart from the failures of an analysis.
+    /// </summary>
+    internal sealed class ImpactAnalysisBusyException : InvalidOperationException
+    {
+        internal ImpactAnalysisBusyException(string holder)
+            : base("Another database impact analysis of this Knowledge Base is running in this Worker ("
+                + (holder ?? "unknown") + "), and the two write the same analysis files. Run this one again when it ends.")
+        {
+            Holder = holder;
+        }
+
+        /// <summary>Who held the gate, when it could be read.</summary>
+        internal string Holder { get; }
     }
 }
