@@ -1630,6 +1630,7 @@ namespace GxMcp.Worker.Services
             if (refusal != null)
                 return McpResponse.Err(code: refusal.Code, message: refusal.Message, hint: refusal.Hint);
 
+            string namedEnvironment = string.IsNullOrWhiteSpace(environment) ? null : environment.Trim();
             if (dryRun)
             {
                 return McpResponse.Ok(
@@ -1638,7 +1639,7 @@ namespace GxMcp.Worker.Services
                     {
                         ["dryRun"] = true,
                         ["message"] = "Plan only: nothing was changed. Run again without dryRun to generate the script.",
-                        ["reorgScript"] = ReorgScriptExport.DescribePlan(exportDirectory)
+                        ["reorgScript"] = ReorgScriptExport.DescribePlan(exportDirectory, namedEnvironment)
                     });
             }
 
@@ -1649,7 +1650,7 @@ namespace GxMcp.Worker.Services
                 reorgScriptRequest: new ReorgScriptRequest
                 {
                     OutputDirectory = exportDirectory,
-                    Environment = string.IsNullOrWhiteSpace(environment) ? null : environment.Trim()
+                    Environment = namedEnvironment
                 });
         }
 

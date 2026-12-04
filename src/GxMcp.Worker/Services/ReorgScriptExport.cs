@@ -302,16 +302,19 @@ namespace GxMcp.Worker.Services
             sb.AppendLine("    <Message Importance=\"High\" Text=\"" + Marker + " phase=reorganize-succeeded\" />");
         }
 
-        /// <summary>What a run would do, for dryRun. Nothing is read or written to produce it.</summary>
-        internal static JObject DescribePlan(string outputDirectory)
+        /// <summary>What a run would do, for dryRun. Nothing is read or written to produce it.
+        /// <paramref name="environment"/> is the one the request names, if it names one.</summary>
+        internal static JObject DescribePlan(string outputDirectory, string environment = null)
         {
             return new JObject
             {
                 ["status"] = "Planned",
                 ["reorganizationExecuted"] = false,
                 ["outputDir"] = outputDirectory == null ? JValue.CreateNull() : (JToken)outputDirectory,
+                ["environment"] = environment == null ? JValue.CreateNull() : (JToken)environment,
                 ["steps"] = new JArray(
-                    "Open the Knowledge Base in a separate MSBuild process and read which environment is active in it.",
+                    "Open the Knowledge Base in a separate MSBuild process and read which environment is active in it."
+                        + (environment == null ? string.Empty : " This request names '" + environment + "': the run is refused when another one is active."),
                     "Read Deploy to cloud of the environment's default generator and of the generator that runs its reorganization, and stop unless both say No (a generator without that property is not known to stop before executing).",
                     "Run the SDK's Reorganize task with FailIfReorg and DoNotExecuteReorg: impact analysis, then generation and compilation of the reorganization programs and their script. The reorganization itself is not run.",
                     outputDirectory == null

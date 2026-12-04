@@ -1682,6 +1682,9 @@ namespace GxMcp.Worker.Tests
             // The plan says what the run checks before it does any work, and what it leaves behind.
             string steps = plan["steps"].ToString();
             Assert.Contains("which environment is active in it", steps);
+            // A request that names no environment is answered for whichever is active.
+            Assert.Equal(JTokenType.Null, plan["environment"].Type);
+            Assert.DoesNotContain("This request names", steps);
             Assert.Contains("the generator that runs its reorganization", steps);
             Assert.Contains("The database is not touched", (string)plan["effects"]);
         }
@@ -1729,6 +1732,27 @@ namespace GxMcp.Worker.Tests
             Assert.Equal("DryRun", (string)json["code"]);
             Assert.Equal(exportFolder, (string)json["result"]["reorgScript"]["outputDir"]);
             Assert.Empty(manager.Switched);
+            // The name the caller gave goes along with the command, as written: the run is what checks it
+            // against the environment that is active in the Knowledge Base on disk.
+            Assert.Equal("DEFAULT", (string)json["result"]["reorgScript"]["environment"]);
+            Assert.Contains(
+                "This request names 'DEFAULT': the run is refused when another one is active.",
+                (string)json["result"]["reorgScript"]["steps"].First);
+        }
+
+        [Theory]
+        [InlineData("  Prod  ", "Prod")]
+        [InlineData("Prod", "Prod")]
+        [InlineData("   ", null)]
+        [InlineData(null, null)]
+        public void The_plan_names_the_environment_the_request_names(string named, string expected)
+        {
+            var json = JObject.Parse(new BuildService().ReorgScript(
+                null, null, dryRun: true, queueLifecycle: true, evolution3: false, environment: named));
+
+            JObject plan = (JObject)json["result"]["reorgScript"];
+            Assert.Equal(expected, (string)plan["environment"]);
+            Assert.Equal(expected != null, ((string)plan["steps"].First).Contains("This request names '" + expected + "'"));
         }
 
         [Fact]
