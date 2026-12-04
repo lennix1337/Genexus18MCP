@@ -313,7 +313,7 @@ namespace GxMcp.Worker.Tests
 
         [Theory]
         // The marker inside another line (a quoted project line, a log excerpt) is not the marker.
-        [InlineData("  >LMessage text: [GXMCP-REORG-SCRIPT] phase=reorganize-start (echo)")]
+        [InlineData("  >LMessage text: [GXMCP-REORG-SCRIPT] phase=reorganize-start")]
         [InlineData("  [GXMCP-REORG-SCRIPT] phase=reorganize-started")]
         // A refusal is only what MSBuild reports as an error, not the text of the project.
         [InlineData("  Text=\"[GXMCP-REORG-SCRIPT] refused=deploy-to-cloud\"")]
@@ -324,6 +324,22 @@ namespace GxMcp.Worker.Tests
             var outcome = ReorgScriptExport.Evaluate(Run(Lines(line, SectionLine, FailIfReorgLine)));
 
             Assert.Equal(ReorgScriptCodes.NotStarted, outcome.Code);
+        }
+
+        [Theory]
+        // The task succeeded only when MSBuild printed the project's last Message as a line of its own:
+        // the same text inside another line (an echo of the project, a longer phase name) is not it.
+        [InlineData("  >LMessage text: [GXMCP-REORG-SCRIPT] phase=reorganize-succeeded")]
+        [InlineData("  [GXMCP-REORG-SCRIPT] phase=reorganize-succeeded-with-warnings")]
+        public void Only_the_exact_success_line_means_the_task_succeeded(string line)
+        {
+            // Neither a script nor an impact file: taken as success, this run would answer "nothing to reorganize".
+            var outcome = ReorgScriptExport.Evaluate(Run(Lines(StartLine, SectionLine, "  >E0Reorganize Task", line)));
+
+            Assert.False(outcome.Succeeded);
+            Assert.Equal(ReorgScriptStatus.Failed, outcome.Status);
+            Assert.Equal(ReorgScriptCodes.NotGenerated, outcome.Code);
+            Assert.Equal(JTokenType.Null, outcome.Report["reorganizationPending"].Type);
         }
 
         [Fact]
@@ -466,16 +482,31 @@ namespace GxMcp.Worker.Tests
             Assert.Equal(named, found);
         }
 
-        [Fact]
-        public void A_relative_path_in_the_output_is_read_from_the_Knowledge_Base_folder()
+        [Theory]
+        // The line the SDK prints: relative to the Knowledge Base folder, every backslash doubled.
+        [InlineData(@"  >L[13700] Generating to OtherModel\\web\\ReorganizationScript.txt")]
+        [InlineData(@"  >LWriting OtherModel\web\ReorganizationScript.txt")]
+        public void A_relative_path_in_the_output_is_read_from_the_Knowledge_Base_folder(string logged)
         {
             string named = WriteScript(Path.Combine(_kb, "OtherModel", "web"), writtenUtc: _started.AddSeconds(5));
             WriteScript(_webFolder, writtenUtc: _started.AddSeconds(40));
 
-            string found = ReorgScriptExport.FindFreshScript(
-                StoppedOutput(@"  >LWriting OtherModel\web\ReorganizationScript.txt"), _kb, _webFolder, _started);
+            string found = ReorgScriptExport.FindFreshScript(StoppedOutput(logged), _kb, _webFolder, _started);
 
             Assert.Equal(named, found);
+        }
+
+        [Theory]
+        [InlineData(@"  >L[13700] Generating to NetModel\\web\\ReorganizationScript.txt", @"NetModel\web\ReorganizationScript.txt")]
+        // A network path keeps the two backslashes that open it once the doubling is undone.
+        [InlineData(@"  >LGenerating reorganization script \\\\fileserver\\kbs\\Sample\\NetModel\\web\\ReorganizationScript.txt ...",
+            @"\\fileserver\kbs\Sample\NetModel\web\ReorganizationScript.txt")]
+        [InlineData(@"  >LSaved ""D:\\kbs\\Sample\\NetModel\\web\\ReorganizationScript.txt"".", @"D:\kbs\Sample\NetModel\web\ReorganizationScript.txt")]
+        public void The_script_path_is_taken_from_its_output_line_with_the_doubled_backslashes_undone(string line, string expected)
+        {
+            string output = Lines(SectionLine, "  >LCreating reorganization programs", line, "  >E0Reorganize Task");
+
+            Assert.Equal(new[] { expected }, ReorgScriptExport.ScriptPathsInOutput(output).ToArray());
         }
 
         [Fact]
@@ -571,6 +602,24 @@ namespace GxMcp.Worker.Tests
             Assert.Equal(firstBytes, File.ReadAllBytes(firstCopy));
             Assert.Contains("[Second]", File.ReadAllText(secondCopy));
             Assert.Equal(4, Directory.GetFiles(exportFolder).Length);
+        }
+
+        [Fact]
+        public void A_script_rewritten_while_it_is_exported_is_not_left_behind_as_the_reported_one()
+        {
+            string script = WriteScript(_webFolder, "CREATE TABLE [First] ([Id] INT NOT NULL)\r\n");
+            JObject described = ReorgScriptExport.DescribeScript(script);
+            // The file changes after the report described it and before the copy is made.
+            File.WriteAllText(script, "CREATE TABLE [Second] ([Id] INT NOT NULL)\r\n", new UTF8Encoding(false));
+            string exportFolder = Path.Combine(_root, "release");
+
+            var failure = Assert.Throws<IOException>(() => ReorgScriptExport.Export(
+                script, described, new JObject(), new List<ReorgScriptTable>(), Run(StoppedOutput(), outputDirectory: exportFolder)));
+
+            Assert.Contains("does not match the generated script", failure.Message);
+            Assert.Contains("the copy was removed", failure.Message);
+            // Neither the mismatched copy nor an impact report that would describe it stays in the folder.
+            Assert.Empty(Directory.GetFiles(exportFolder));
         }
 
         [Fact]

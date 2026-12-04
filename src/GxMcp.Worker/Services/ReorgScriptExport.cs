@@ -526,7 +526,11 @@ namespace GxMcp.Worker.Services
             catch (Exception) { return false; }
         }
 
-        /// <summary>Paths the generator output names for the script (the SDK doubles the backslashes).</summary>
+        /// <summary>
+        /// Paths the generator output names for the script. The SDK prints them with every backslash
+        /// doubled; the doubling is undone here because path resolution only forgives it inside a path,
+        /// not in the two backslashes that open a network path.
+        /// </summary>
         internal static IEnumerable<string> ScriptPathsInOutput(string output)
         {
             if (string.IsNullOrEmpty(output)) yield break;
@@ -816,9 +820,10 @@ namespace GxMcp.Worker.Services
 
         /// <summary>
         /// Write the complete impact report to the export folder and, when a script exists, its copy
-        /// next to it, byte for byte. Existing files are never overwritten.
+        /// next to it, byte for byte. Existing files are never overwritten, and a copy that is not the
+        /// script <paramref name="script"/> describes is not left behind.
         /// </summary>
-        private static JObject Export(
+        internal static JObject Export(
             string scriptPath, JObject script, JObject report, List<ReorgScriptTable> tables, ReorgScriptEvaluation run)
         {
             string directory = run.Request.OutputDirectory;
@@ -852,7 +857,16 @@ namespace GxMcp.Worker.Services
                 File.Copy(scriptPath, scriptCopy, overwrite: false);
                 string copiedHash = Sha256(File.ReadAllBytes(scriptCopy));
                 if (!string.Equals(copiedHash, script["sha256"]?.ToString(), StringComparison.Ordinal))
-                    throw new IOException("the exported copy does not match the generated script.");
+                {
+                    // The script was rewritten between its description and the copy. This call created the
+                    // copy (File.Copy never overwrites), so it is this call's to remove: a file that is not
+                    // the reported script must not stay where it could pass for it.
+                    bool removed = TryDelete(scriptCopy);
+                    throw new IOException("the exported copy does not match the generated script, which changed while it was being copied; "
+                        + (removed
+                            ? "the copy was removed."
+                            : "the copy at '" + scriptCopy + "' could not be removed and must not be used."));
+                }
                 scriptEntry = new JObject
                 {
                     ["file"] = Path.GetFileName(scriptCopy),
@@ -884,6 +898,16 @@ namespace GxMcp.Worker.Services
                 ["script"] = scriptCopy == null ? JValue.CreateNull() : (JToken)scriptCopy,
                 ["impact"] = impactPath
             };
+        }
+
+        private static bool TryDelete(string path)
+        {
+            try
+            {
+                File.Delete(path);
+                return !File.Exists(path);
+            }
+            catch (Exception) { return false; }
         }
 
         internal static string FileNamePart(string value, string fallback)
