@@ -83,7 +83,8 @@ namespace GxMcp.Worker.Services
 
             bool deep = args?["deep"]?.ToObject<bool?>() ?? false;
             DateTime impactStartedUtc = DateTime.UtcNow;
-            ApplyDeepAnalysis(model, result, deep);
+            string analysisBusy = ApplyDeepAnalysis(model, result, deep);
+            if (analysisBusy != null) return analysisBusy;
             if (preview)
                 AttachSqlPreview(result, deep, likely, impactStartedUtc, "preview", lastTbl, newestMigration);
 
@@ -229,7 +230,8 @@ namespace GxMcp.Worker.Services
                     try
                     {
                         var options = GenexusCommands.BuildOptions.ImpactAnalysis | GenexusCommands.BuildOptions.CreateAnalysis;
-                        var analysis = spec.ImpactDatabase(model, options);
+                        // Not while lifecycle action=reorg_script runs: the two write the same analysis files.
+                        var analysis = ImpactAnalysisGate.Run("reorg_preview", () => spec.ImpactDatabase(model, options));
                         deepBlock["deepAnalysis"] = analysis.ToString();
                         deepBlock["requiresReorganization"] =
                             string.Equals(analysis.ToString(), "ReorganizationNeeded", StringComparison.OrdinalIgnoreCase);
@@ -239,6 +241,10 @@ namespace GxMcp.Worker.Services
                         // multi-minute specification pass for a hung worker — the gateway's
                         // sync ceiling for deep=true calls is 10 minutes (600s).
                         deepBlock["runtimeNote"] = DeepImpactRuntimeNote;
+                    }
+                    catch (ImpactAnalysisBusyException busy)
+                    {
+                        return AnalysisBusy(busy, name);
                     }
                     catch (Exception ex)
                     {
@@ -734,21 +740,40 @@ namespace GxMcp.Worker.Services
             return "[" + (value ?? string.Empty).Replace("]", "]]") + "]";
         }
 
-        private void ApplyDeepAnalysis(KBModel model, JObject result, bool deep)
+        internal const string AnalysisBusyCode = "ImpactAnalysisBusy";
+
+        /// <summary>
+        /// The answer to a deep analysis that did not run because another one holds the gate. An error, not a
+        /// <c>deepError</c> inside an answer: nothing was analysed, and the Gateway keeps answers to repeat them
+        /// but never an error, so asking again when the other analysis has ended reaches the Worker.
+        /// </summary>
+        internal static string AnalysisBusy(ImpactAnalysisBusyException busy, string target = null)
         {
-            if (!deep) return;
+            return McpResponse.Err(
+                code: AnalysisBusyCode,
+                message: busy.Message,
+                hint: "Nothing was analysed. Call again when the other analysis ends: lifecycle action=status reports a running reorg_script. genexus_db reorg_impact and reorg_preview without deep=true answer without running an analysis.",
+                target: target,
+                retryable: true);
+        }
+
+        /// <returns>null, or the answer to give because another analysis is running.</returns>
+        private string ApplyDeepAnalysis(KBModel model, JObject result, bool deep)
+        {
+            if (!deep) return null;
             var spec = SdkServiceLocator.ConstructOrResolve<GenexusServices.ISpecifierService>(
                 () => new Artech.Packages.Specifier.Services.SpecifierService());
             if (spec == null)
             {
                 result["deepError"] = "ISpecifierService unavailable";
-                return;
+                return null;
             }
             try
             {
                 // ImpactAnalysis | CreateAnalysis: analyse the DB impact without executing a reorg.
                 var options = GenexusCommands.BuildOptions.ImpactAnalysis | GenexusCommands.BuildOptions.CreateAnalysis;
-                var analysis = spec.ImpactDatabase(model, options);
+                // Not while lifecycle action=reorg_script runs: the two write the same analysis files.
+                var analysis = ImpactAnalysisGate.Run("deep impact analysis", () => spec.ImpactDatabase(model, options));
                 result["deepAnalysis"] = analysis.ToString();
                 result["reorgNeeded"] = string.Equals(analysis.ToString(), "ReorganizationNeeded", StringComparison.OrdinalIgnoreCase);
                 result["deepNote"] = "Ran ISpecifierService.ImpactDatabase (specification). AnalysisResult enum reported.";
@@ -757,10 +782,15 @@ namespace GxMcp.Worker.Services
                 // sync ceiling for deep=true calls is 10 minutes (600s).
                 result["runtimeNote"] = DeepImpactRuntimeNote;
             }
+            catch (ImpactAnalysisBusyException busy)
+            {
+                return AnalysisBusy(busy);
+            }
             catch (Exception ex)
             {
                 result["deepError"] = ex.Message;
             }
+            return null;
         }
 
         private void AttachSqlPreview(JObject result, bool deep, bool likely, DateTime impactStartedUtc, string propertyName, DateTime lastModifiedTableUtc, DateTime? newestMigrationUtc)

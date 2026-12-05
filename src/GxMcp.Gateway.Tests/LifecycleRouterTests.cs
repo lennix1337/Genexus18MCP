@@ -166,7 +166,7 @@ namespace GxMcp.Gateway.Tests
             var lifecycle = Assert.Single(tools, t => t["name"]?.ToString() == "genexus_lifecycle");
             Assert.Contains("action=rebuild runs the forced Rebuild All for the entire selected KB", lifecycle["description"]?.ToString(), StringComparison.Ordinal);
             Assert.Contains("rejects target with TargetNotSupported", lifecycle["description"]?.ToString(), StringComparison.Ordinal);
-            Assert.Contains("build_all and rebuild reject target.", lifecycle["inputSchema"]?["properties"]?["target"]?["description"]?.ToString(), StringComparison.Ordinal);
+            Assert.Contains("build_all, rebuild and reorg_script reject target.", lifecycle["inputSchema"]?["properties"]?["target"]?["description"]?.ToString(), StringComparison.Ordinal);
         }
 
         [Fact]

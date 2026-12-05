@@ -73,6 +73,6 @@
   "homepage": "https://github.com/lennix1337/Genexus18MCP#readme",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.15.0"
+    "eslint": "^10.16.0"
   }
 }

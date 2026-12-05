@@ -111,6 +111,19 @@ namespace GxMcp.Gateway.Routers
                         case "reorg": return new { module = "Build", action = "Reorg", target = target, queueLifecycle = true };
                         // Item 43 (friction 2026-05-22) — DDL diff/preview pre-reorg.
                         case "reorg_preview": return new { module = "Build", action = "ReorgPreview", target = target };
+                        // reorg_script: generate the script of the pending reorganization and stop before
+                        // running it. Like specify_only, a real run is normally dispatched as a lifecycle
+                        // job by the Gateway; this case answers dryRun (the Worker returns the plan) and a
+                        // run the caller declared short. target is forwarded so the Worker can refuse it.
+                        case "reorg_script": return new {
+                            queueLifecycle = true,
+                            module = "Build",
+                            action = "ReorgScript",
+                            target = target,
+                            outputDir = args?["outputDir"]?.ToString(),
+                            environment = args?["environment"]?.ToString(),
+                            dryRun = args?["dryRun"]?.ToObject<bool?>() ?? false
+                        };
                         case "validate": return new { module = "Validation", action = "Check", target = target, payload = args?["code"]?.ToString(), part = args?["part"]?.ToString() };
                         case "validate-kb": return new { module = "KB", action = "ValidateConditions", limit = args?["limit"]?.ToObject<int?>() };
                         case "snapshots-list": return new { module = "KB", action = "ListPatternSnapshots", target = target };
@@ -301,7 +314,22 @@ namespace GxMcp.Gateway.Routers
                 case "genexus_validate":
                     return new { module = "Validation", action = "Check", target = target, payload = args?["code"]?.ToString(), part = args?["part"]?.ToString() };
                 case "genexus_build":
-                    return new { module = "Build", action = args?["action"]?.ToString(), target = target, queueLifecycle = true };
+                    // reorg_script reached through the legacy route keeps the arguments that decide what it
+                    // does: without them a dryRun would run for real and the export folder would be dropped.
+                    if (string.Equals(action, "ReorgScript", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(action, "reorg_script", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new {
+                            queueLifecycle = true,
+                            module = "Build",
+                            action = "ReorgScript",
+                            target = target,
+                            outputDir = args?["outputDir"]?.ToString(),
+                            environment = args?["environment"]?.ToString(),
+                            dryRun = args?["dryRun"]?.ToObject<bool?>() ?? false
+                        };
+                    }
+                    return new { module = "Build", action = action, target = target, queueLifecycle = true };
                 // genexus_history routing intentionally NOT handled here — the
                 // canonical handler lives in OperationsRouter.cs:177 which forwards
                 // the v2.6.6 Stream H fields (discard / part / snapshot). The old

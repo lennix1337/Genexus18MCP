@@ -56,6 +56,7 @@ namespace GxMcp.Gateway
             "genexus_lifecycle:rebuild",
             "genexus_lifecycle:reorg",
             "genexus_lifecycle:reorg_preview",
+            "genexus_lifecycle:reorg_script",
             "genexus_lifecycle:validate-kb",
             "genexus_module:install",
             "genexus_module:install_builtin",
