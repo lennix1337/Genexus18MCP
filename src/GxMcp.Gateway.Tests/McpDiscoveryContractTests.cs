@@ -1,4 +1,7 @@
 using System.Collections.Generic;
+using System.Linq;
+using GxMcp.TestSupport;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace GxMcp.Gateway.Tests
@@ -12,6 +15,21 @@ namespace GxMcp.Gateway.Tests
                 new object[] { "tools-list.request.json" },
                 new object[] { "resources-list.request.json" }
             };
+
+        [Fact]
+        public void WwpGridVariablePositionReachesWorkerValidationWithoutChangingOtherActions()
+        {
+            JToken schema = JArray.Parse(RepoSource.Read("src", "GxMcp.Gateway", "tool_definitions.json"))
+                .Single(tool => (string?)tool["name"] == "genexus_wwp")["inputSchema"]!;
+            JToken position = schema["properties"]!["position"]!;
+            Assert.Equal("integer", (string?)position["type"]);
+            Assert.DoesNotContain("position", schema["required"]!.Values<string>());
+            Assert.Contains("add_grid_variable: zero-based column index", (string?)position["description"]);
+            Assert.Null(position["minimum"]);
+            Assert.Equal("add_grid_variable", (string?)schema.SelectToken("if.properties.action.const"));
+            Assert.Null(schema["then"]);
+            Assert.Equal(0, (int?)schema.SelectToken("else.properties.position.minimum"));
+        }
 
         [Theory]
         [MemberData(nameof(DiscoveryCases))]

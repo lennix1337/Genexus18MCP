@@ -83,12 +83,51 @@ namespace GxMcp.Worker.Tests
         public void ABeforeAnchorInsertsAtTheAnchorsPositionAmongAllChildren()
         {
             GridPart part = NativeTree(out Element grid);
-            JObject args = Args("Added", ("before", "Second"));
+            JObject args = Args("Added", ("before", "Second"), ("position", -1));
 
             Assert.Null(WwpActionService.ApplyNativeAddGridVariable(part, XDocument.Parse(Xml), args, Plan(args))["error"]);
 
             Assert.Equal(new[] { "First", "Open", "Added", "Second" },
                 grid.Children.Items.Select(e => e.Attributes.GetPropertyValueString("name")));
+        }
+
+        [Theory]
+        [InlineData(0, 0)]
+        [InlineData(1, 2)]
+        [InlineData(2, 3)]
+        public void GridVariablePositionSelectsAColumnSlot(int position, int childIndex)
+        {
+            GridPart part = NativeTree(out Element grid);
+            var before = XDocument.Parse(Xml);
+            var after = XDocument.Parse(Xml);
+            JObject args = Args(extra: new[] { ("position", (object)position) });
+            var plan = Plan(args);
+
+            Assert.Null(WwpActionService.ApplyAddGridVariableXml(after, args)["error"]);
+            Assert.Equal("Added", (string)after.Descendants("grid").Single().Elements().ElementAt(childIndex).Attribute("name"));
+            Assert.Null(WwpActionService.ApplyNativeAddGridVariable(part, before, args, plan)["error"]);
+            Assert.Equal("Added", grid.Children.Items[childIndex].Attributes.GetPropertyValueString("name"));
+            Assert.True((bool)WwpActionService.VerifyAddGridVariable(before, after, args, plan)["confirmed"]);
+        }
+
+        [Theory]
+        [InlineData(-1)]
+        [InlineData(3)]
+        public void GridVariablePositionOutsideColumnRangeIsRefusedBeforeMutation(int position)
+        {
+            GridPart part = NativeTree(out _);
+            var xml = XDocument.Parse(Xml);
+            JObject args = Args(extra: new[] { ("position", (object)position) });
+            var plan = Plan(args);
+
+            JObject preview = WwpActionService.ApplyAddGridVariableXml(xml, args);
+            Assert.Equal("InvalidGridColumnPosition", (string)preview["code"]);
+            Assert.Contains("0 to 2", (string)preview["error"]);
+            Assert.True(XNode.DeepEquals(XDocument.Parse(Xml), xml));
+
+            JObject native = WwpActionService.ApplyNativeAddGridVariable(part, xml, args, plan);
+            Assert.Equal("InvalidGridColumnPosition", (string)native["code"]);
+            Assert.Equal(0, part.Updates);
         }
 
         [Fact]

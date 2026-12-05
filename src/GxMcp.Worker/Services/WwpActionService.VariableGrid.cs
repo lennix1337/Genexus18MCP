@@ -144,15 +144,7 @@ namespace GxMcp.Worker.Services
                 object grid = CreateNativeChild(container, "grid");
                 SetNativeAttribute(grid, "name", VariableGridName(args));
                 foreach (GridColumn column in columns)
-                {
-                    object variable = CreateNativeChild(grid, "gridVariable");
-                    foreach (XAttribute attribute in column.Variable.Attributes())
-                    {
-                        if (!PatternSemanticAttributeWriter.ApplySemanticAttributeObject(variable, attribute.Name.LocalName, ToNativeColumnValue(attribute, null)))
-                            throw new WwpTabException("WwpAttributeRejected", "WorkWithPlus rejected variable property '" + attribute.Name.LocalName + "'.");
-                    }
-                    ExecuteElementCommand(grid, variable, "AddElementCommand", null);
-                }
+                    WriteNativeGridVariableColumn(grid, column.Variable, null, null);
                 ExecuteElementCommand(container, grid, "AddElementCommand", null);
             };
             MethodInfo update = part.GetType().GetMethod("ExecuteUpdate", new[] { typeof(string), typeof(Action) });
