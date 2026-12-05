@@ -613,6 +613,9 @@ namespace GxMcp.Worker.Services
         private static string BuildWriteFailure(string target, string operation, object write,
             string message, bool rollbackOnFailure, JObject rollback)
         {
+            if (operation == "move_grid_column")
+                LogGridColumnWriteFailure(target, operation, write as JObject);
+
             return McpResponse.Err(code: "WwpActionWriteFailed", message: message, target: target,
                 extra: new JObject
                 {
@@ -622,6 +625,29 @@ namespace GxMcp.Worker.Services
                     ["rollbackOnFailure"] = rollbackOnFailure,
                     ["rollback"] = rollback
                 });
+        }
+
+        private static void LogGridColumnWriteFailure(string target, string operation, JObject write)
+        {
+            static string ReadText(JToken field) => field?.Type == JTokenType.String &&
+                !string.IsNullOrWhiteSpace((string)field) ? (string)field : null;
+            static string Sanitize(string text) => ReadDiagnosticSanitizer.SanitizeText(text, out _);
+
+            var error = write?["error"] as JObject;
+            string code = ReadText(error?["code"]) ?? ReadText(write?["code"]);
+            // A verification mismatch's details can contain column values from the XML diff.
+            // Use the SDK validator's message when present, without logging the diff or snippets.
+            string details = code == "PatternVerificationMismatch" ? null : ReadText(write?["details"]);
+            string cause = ReadText((error?["sdkSaveError"] as JObject)?["message"])
+                ?? details ?? ReadText(error?["message"]) ?? ReadText(write?["message"]);
+            var diagnostic = new JObject
+            {
+                ["target"] = Sanitize(target),
+                ["operation"] = operation,
+                ["causeCode"] = Sanitize(code ?? (write == null ? "InvalidWriteResponse" : "Unknown")),
+                ["cause"] = Sanitize(cause ?? (write == null ? "The writer did not return a JSON object." : "The writer did not report a cause."))
+            };
+            Logger.Warn("[WWP] PatternInstance write failed " + diagnostic.ToString(Newtonsoft.Json.Formatting.None));
         }
 
         internal static bool IsExpectedVersion(string expected, string current) =>
