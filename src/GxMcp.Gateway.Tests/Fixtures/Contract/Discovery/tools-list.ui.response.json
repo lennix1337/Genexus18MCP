@@ -2236,6 +2236,20 @@
         "required": [
           "action"
         ],
+        "if": {
+          "properties": {
+            "action": {
+              "const": "add_grid_variable"
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "position": {
+              "minimum": 0
+            }
+          }
+        },
         "properties": {
           "action": {
             "type": "string",
@@ -2367,8 +2381,7 @@
           },
           "position": {
             "type": "integer",
-            "minimum": 0,
-            "description": "Zero-based action or tab index.…"
+            "description": "add_grid_variable: zero-based column…"
           },
           "toGroup": {
             "type": "string",

@@ -6949,6 +6949,20 @@
       },
       "description": "Typed WorkWithPlus edits (actions, tabs, grids, tables, settings) with dryRun, concurrency checks, post-save reread and rollback. Full guidance: genexus://kb/tool-help/genexus_wwp",
       "inputSchema": {
+        "else": {
+          "properties": {
+            "position": {
+              "minimum": 0
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "action": {
+              "const": "add_grid_variable"
+            }
+          }
+        },
         "properties": {
           "action": {
             "description": "WorkWithPlus action-group, tab,…",
@@ -7247,8 +7261,7 @@
             "type": "boolean"
           },
           "position": {
-            "description": "Zero-based action or tab index.…",
-            "minimum": 0,
+            "description": "add_grid_variable: zero-based column…",
             "type": "integer"
           },
           "procedure": {

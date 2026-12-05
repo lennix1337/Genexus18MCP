@@ -261,35 +261,31 @@ namespace GxMcp.Worker.Services
             if (gridError != null) return gridError;
             object grid = ResolveNativeGrid(root, before, xmlGrid, out JObject resolveError);
             if (resolveError != null) return resolveError;
-            if (NativeChildren(grid).Any(c => IsNativeGridColumn(c) && NativeColumnIdentifies(c, plan.Name)))
+            List<object> children = NativeChildren(grid);
+            if (children.Any(c => IsNativeGridColumn(c) && NativeColumnIdentifies(c, plan.Name)))
                 return Error("GridVariableAlreadyExists", "Grid variable '" + plan.Name + "' already exists.");
 
-            int? index = null;
-            string beforeIdentity = args?["before"]?.ToString();
-            if (!string.IsNullOrWhiteSpace(beforeIdentity))
-            {
-                List<object> children = NativeChildren(grid);
-                object anchor = children.FirstOrDefault(c => IsNativeGridColumn(c) && NativeColumnIdentifies(c, beforeIdentity));
-                if (anchor == null) return Error("GridColumnBeforeNotFound", "Before-column '" + beforeIdentity + "' was not found.");
-                index = children.IndexOf(anchor);
-            }
+            JObject placementError = ResolveGridVariablePlacement(children, IsNativeGridColumn,
+                name => children.FirstOrDefault(c => IsNativeGridColumn(c) && NativeColumnIdentifies(c, name)), args, out int? index);
+            if (placementError != null) return placementError;
 
-            Action mutation = () =>
-            {
-                object variable = CreateNativeChild(grid, "gridVariable");
-                foreach (XAttribute attribute in plan.Column.Attributes())
-                {
-                    if (!PatternSemanticAttributeWriter.ApplySemanticAttributeObject(variable, attribute.Name.LocalName,
-                            ToNativeColumnValue(attribute, plan.BasedOnObject)))
-                        throw new WwpTabException("WwpAttributeRejected", "WorkWithPlus rejected variable property '" + attribute.Name.LocalName + "'.");
-                }
-                // AddElementCommand appends; a position is InsertElementCommand's (as in add_table and the form actions).
-                ExecuteElementCommand(grid, variable, index.HasValue ? "InsertElementCommand" : "AddElementCommand", index);
-            };
+            Action mutation = () => WriteNativeGridVariableColumn(grid, plan.Column, plan.BasedOnObject, index);
             MethodInfo update = part.GetType().GetMethod("ExecuteUpdate", new[] { typeof(string), typeof(Action) });
             if (update != null) update.Invoke(part, new object[] { "genexus_wwp add_grid_variable", mutation });
             else mutation();
             return new JObject { ["changed"] = true };
+        }
+
+        private static void WriteNativeGridVariableColumn(object grid, XElement column, KBObject basedOn, int? index)
+        {
+            object variable = CreateNativeChild(grid, "gridVariable");
+            foreach (XAttribute attribute in column.Attributes())
+            {
+                if (!PatternSemanticAttributeWriter.ApplySemanticAttributeObject(variable, attribute.Name.LocalName,
+                        ToNativeColumnValue(attribute, basedOn)))
+                    throw new WwpTabException("WwpAttributeRejected", "WorkWithPlus rejected variable property '" + attribute.Name.LocalName + "'.");
+            }
+            ExecuteElementCommand(grid, variable, index.HasValue ? "InsertElementCommand" : "AddElementCommand", index);
         }
 
         /// <summary>
@@ -325,13 +321,11 @@ namespace GxMcp.Worker.Services
             }
 
             List<XElement> beforeChildren = beforeGrid.Elements().ToList();
-            int expectedIndex = beforeChildren.Count;
-            string beforeIdentity = args?["before"]?.ToString();
-            if (!string.IsNullOrWhiteSpace(beforeIdentity))
-            {
-                XElement anchor = FindGridColumn(beforeGrid, beforeIdentity);
-                expectedIndex = anchor == null ? expectedIndex : beforeChildren.IndexOf(anchor);
-            }
+            JObject placementError = ResolveGridVariablePlacement(beforeChildren, IsXmlGridColumn,
+                name => FindGridColumn(beforeGrid, name), args, out int? index);
+            if (placementError != null)
+                return Error("WwpGridVariableNotPersisted", (string)placementError["error"]);
+            int expectedIndex = index ?? beforeChildren.Count;
             if (afterChildren.IndexOf(column) != expectedIndex)
                 return Error("WwpGridVariableNotPersisted", "The re-read column is at position " + afterChildren.IndexOf(column)
                     + " instead of " + expectedIndex + ".");

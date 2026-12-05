@@ -99,17 +99,43 @@ namespace GxMcp.Worker.Services
             if (FindGridColumn(grid, plan.Name) != null)
                 return Error("GridVariableAlreadyExists", "Grid variable '" + plan.Name + "' already exists.");
 
+            var children = grid.Elements().ToList();
+            JObject placementError = ResolveGridVariablePlacement(children, IsXmlGridColumn,
+                name => FindGridColumn(grid, name), args, out int? index);
+            if (placementError != null) return placementError;
+
             XElement element = plan.CreateElement(grid.GetDefaultNamespace());
-            string before = args?["before"]?.ToString();
-            if (!string.IsNullOrWhiteSpace(before))
-            {
-                var anchor = FindGridColumn(grid, before);
-                if (anchor == null) return Error("GridColumnBeforeNotFound", "Before-column '" + before + "' was not found.");
-                anchor.AddBeforeSelf(element);
-            }
+            if (index.HasValue) children[index.Value].AddBeforeSelf(element);
             else grid.Add(element);
 
             return plan.Describe();
+        }
+
+        private static bool IsXmlGridColumn(XElement element) => Is(element, "gridAttribute") || Is(element, "gridVariable");
+
+        // Position counts only columns; the SDK's insertion index counts every child.
+        private static JObject ResolveGridVariablePlacement<T>(List<T> children, Func<T, bool> isColumn,
+            Func<string, T> findColumn, JObject args, out int? index) where T : class
+        {
+            index = null;
+            string before = args?["before"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(before))
+            {
+                T anchor = findColumn(before);
+                if (anchor == null) return Error("GridColumnBeforeNotFound", "Before-column '" + before + "' was not found.");
+                index = children.IndexOf(anchor);
+                return null;
+            }
+
+            JToken position = args?["position"];
+            if (position == null) return null;
+            List<T> columns = children.Where(isColumn).ToList();
+            if (position.Type != JTokenType.Integer || !int.TryParse(position.ToString(), out int slot)
+                || slot < 0 || slot > columns.Count)
+                return Error("InvalidGridColumnPosition", "position must be a zero-based column index from 0 to " + columns.Count + ".");
+
+            if (slot < columns.Count) index = children.IndexOf(columns[slot]);
+            return null;
         }
 
         /// <summary>What <c>add_grid_variable</c> will write: the column and where its type came from.</summary>
