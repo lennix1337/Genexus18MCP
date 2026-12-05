@@ -16,6 +16,7 @@
 ### Internal
 
 - `ToolSchemaSizeTests` budgets for `genexus_lifecycle action=reorg_script` (the action value, the `outputDir` input and one sentence in the tool summary): token budget 40700 → 40800 (measured ~40763); profile bytes `all` 117700 → 118050 (117850), `core` 25850 → 26100 (25902), `standard` 41400 → 41650 (41468), `authoring` 70800 → 71050 (70887), `devops` 48750 → 49000 (48825), `ui` 49900 → 50200 (50003) and `db` 33850 → 34100 (33912). The published action count is 293 and the operation inventory has 316 rows.
+- The default hosted .NET CI lane now checks that environment variables read in C# are documented, without requiring the GeneXus SDK ([#1145](https://github.com/lennix1337/Genexus18MCP/issues/1145)).
 - Merged PRs that close an issue with `fixes/closes/resolves #N` now reopen it with `fixed-pending-release` (`.github/workflows/pr-merged-issue-comment.yml`), so only the release closes issues.
 - `build.ps1` runs `cargo clean --release` and retries once when a Rust build fails with `E0514` (crates compiled by another `rustc`, left in the shared build directory after a toolchain update).
 - Changelog promotion drops the `Next release` anchor comment from the promoted body, so published sections no longer carry a copy of it; the seven existing copies were removed.

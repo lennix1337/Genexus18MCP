@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 using GxMcp.TestSupport;
 using Xunit;
 
-namespace GxMcp.Worker.Tests
+namespace GxMcp.Gateway.Tests
 {
     /// <summary>
     /// Keeps <c>docs/environment_variables.md</c> equal to the set of environment
@@ -137,7 +137,7 @@ namespace GxMcp.Worker.Tests
         {
             HashSet<string> read = new HashSet<string>(ReadVariableNames(), StringComparer.Ordinal);
             string doc = RepoSource.Read("docs", "environment_variables.md");
-            string internalSection = SectionOf(doc, InternalHeading);
+            string? internalSection = SectionOf(doc, InternalHeading);
 
             Assert.NotNull(internalSection);
             Assert.NotEmpty(internalSection);
@@ -216,7 +216,7 @@ namespace GxMcp.Worker.Tests
         /// The text from <paramref name="heading"/> to the next level-2 heading,
         /// or null when the heading is absent.
         /// </summary>
-        private static string SectionOf(string doc, string heading)
+        private static string? SectionOf(string doc, string heading)
         {
             int start = doc.IndexOf(heading, StringComparison.Ordinal);
             if (start < 0) return null;
