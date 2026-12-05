@@ -15,7 +15,7 @@ this repository's own scripts and tests — do not set them in production), or
 **third-party passthrough** (consumed by an external tool; this server does not
 interpret the value). Sections that predate this labelling are operator-facing
 by default.
-`src/GxMcp.Worker.Tests/EnvironmentVariableDocCoverageTests.cs` fails the test
+`src/GxMcp.Gateway.Tests/EnvironmentVariableDocCoverageTests.cs` fails the test
 suite when a variable read under `src/` is missing from this page, so a new
 `GetEnvironmentVariable` call cannot land undocumented.
 
@@ -516,7 +516,7 @@ consumed by an external tool, and GxMcp neither validates nor logs them.
 
 > **Maintenance note:** a new `GetEnvironmentVariable` read under `src/` must
 > appear here. That rule is enforced, not aspirational:
-> `src/GxMcp.Worker.Tests/EnvironmentVariableDocCoverageTests.cs` enumerates
+> `src/GxMcp.Gateway.Tests/EnvironmentVariableDocCoverageTests.cs` enumerates
 > every literal `GetEnvironmentVariable("<NAME>")` under `src/`, restricts the
 > set to the `GXMCP_` / `GENEXUS_MCP_` / `GX_MCP_` / `GX_` prefixes, and fails
 > when a name is missing from this page. A deliberately internal name goes on

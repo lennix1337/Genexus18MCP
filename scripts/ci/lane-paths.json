@@ -34,7 +34,7 @@
       "patterns": ["src/gx-engine/scripts/artifact_diff.py"]
     },
     {
-      "reason": "gx-engine crate; EngineBackendTests also scans its *.rs and VALIDATION.md, and Worker tests scan src/**/*.cs",
+      "reason": "gx-engine crate; EngineBackendTests also scans its *.rs and VALIDATION.md, and the Gateway environment variable guard scans src/**/*.cs",
       "lanes": ["rust-engine", "dotnet"],
       "patterns": ["src/gx-engine/*"]
     },
@@ -42,6 +42,11 @@
       "reason": "gxwire crate; scripts/coverage/collect.ps1 builds it for the Gateway integration tests",
       "lanes": ["rust", "dotnet"],
       "patterns": ["src/gxwire/*"]
+    },
+    {
+      "reason": "C# under Nexus IDE is also scanned by the Gateway environment variable guard",
+      "lanes": ["dotnet", "toolchain"],
+      "patterns": ["src/nexus-ide/*.cs"]
     },
     {
       "reason": "Nexus IDE extension: compiled, linted, tested and packaged by the toolchain lane",
