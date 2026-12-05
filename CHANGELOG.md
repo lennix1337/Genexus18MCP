@@ -11,6 +11,8 @@
 
 ### Fixed
 
+- `genexus_transfer action=export` now answers `OutputDirectoryNotFound` ("Output directory does not exist or is not accessible: <dir>") when the directory of `outputFile` is missing or inaccessible, instead of an unexplained `TransferExportDeclined` ([#1146](https://github.com/lennix1337/Genexus18MCP/issues/1146), item 6).
+
 ### Internal
 
 - The default hosted .NET CI lane now checks that environment variables read in C# are documented, without requiring the GeneXus SDK ([#1145](https://github.com/lennix1337/Genexus18MCP/issues/1145)).
