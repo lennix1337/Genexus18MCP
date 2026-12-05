@@ -104,6 +104,7 @@ Only the audited bundles are eligible (`evidence.auditedBundles` lists their ids
 | `18.0.16.189595+wwp16.2.0.8386` | The complete-bundle manifest `config/events-u16-wwp16.2-audit.json` (452 files). | A synthetic WebPanel with a persisted WorkWithPlus host in a test Knowledge Base, 2026-10-14 ([Events canonical snapshot](events-canonical-snapshot.md)). |
 | `18.0.16.189647+wwp16.2.0.8386` | The complete-bundle manifest `config/events-u16-wwp16.2-189647-audit.json` (452 files): the same WorkWithPlus bytes on the later SDK build that GeneXus 18 U16 shipped; 426 of the 452 files differ from the 189595 manifest, among them the five Artech critical assemblies. | See [GeneXus 18 U16 build 189647](#genexus-18-u16-build-189647). |
 | `18.0.16.189647+wwp16.2.1.8463` | The complete-bundle manifest `config/events-u16-wwp16.2.1-189647-audit.json` (452 files): build 189647 with the later WorkWithPlus release that replaced 16.2.0.8386 on it; the 444 files of the SDK and the other packages are those of the 189647 manifest, the 8 files of the WorkWithPlus package are the new release. | See [Build 189647 with WorkWithPlus 16.2.1.8463](#genexus-18-u16-build-189647-with-workwithplus-16218463). |
+| `18.0.16.189647+wwp16.2.2.8473` | The complete-bundle manifest `config/events-u16-wwp16.2.2-189647-audit.json` (452 files): build 189647 with the WorkWithPlus release that replaced 16.2.1.8463 on it; again the 444 files of the SDK and the other packages are those of the 189647 manifest and the 8 files of the WorkWithPlus package are the new release. | See [Build 189647 with WorkWithPlus 16.2.2.8473](#genexus-18-u16-build-189647-with-workwithplus-16228473). |
 | `18.0.11.54344+wwp16.1.2.8167` | The complete-bundle manifest `config/events-u11-wwp16.1-audit.json` (459 files). | A synthetic WebPanel in a Knowledge Base without pattern instances, 2026-10-28; scoped, see [Scope of a native proof](#scope-of-a-native-proof). |
 | `18.0.10.184260` (no WorkWithPlus) | The complete-bundle manifest `config/events-u10-audit.json` (372 files), selected by the hash of `Artech.Architecture.Common` because the installation has no WorkWithPlus package. | A synthetic WebPanel in a Knowledge Base without pattern instances, 2026-11-06; scoped, see [Scope of a native proof](#scope-of-a-native-proof). |
 
@@ -317,7 +318,9 @@ and the audit says what differs rather than calling it identical (`runtimeInspec
 - Six save-related methods exist under a name in only one of the two releases and have no body twin: the pattern-instance `BeforeSaveObjects` and
   `AfterSaveObjects` callbacks of WorkWithPlus (two in each release, rewritten under new obfuscated names with differently flattened control flow,
   so their equality cannot be established statically) and the WWPPackages document hooks (IDE only, excluded from native object saves by
-  `eventSubscribers`). The native proof is what covers the behavior of the first four.
+  `eventSubscribers`). The first four run when a pattern instance is applied, which the isolated save does not do, so the native proof does not run
+  them: the audit of the next release established it (below), and the `runtimeInspection` of this manifest, which says the proof covers them, was
+  left as audited.
 - 51 more paired methods differ in IL (52 in all with the handler above), all in WorkWithPlus code: constructors and static constructors (one of
   them, in `EventsBlocksElement`, counts as a hook by the audit's definition but is not a handler), HTML preview builders, template initializers
   and the `AfterDeleteKBObject` and `BeforeDeleteKBObject` handlers of the same subscriber class. None of them is subscribed to a Save topic.
@@ -336,6 +339,53 @@ to the current contract and the second run passed all 88.
 Not covered: a saved object that is itself a persisted WorkWithPlus host (the disposable Knowledge Base has no Design System), and the save of a
 WorkWithPlus template or of a persisted WorkWithPlus instance object, which the changed WorkWithPlus save code acts on; the manifest says so in
 `nativeVerification.notCovered`. The first protected save of such an object on this release is worth a preview and a look at the receipt.
+
+### GeneXus 18 U16 build 189647 with WorkWithPlus 16.2.2.8473
+
+WorkWithPlus 16.2.2.8473 replaced 16.2.1.8463 on an installation of build 189647: again the 8 files of the WorkWithPlus package changed and the
+other 444 files of the audited bundle did not, so no manifest described that installation and the isolated Events save was refused with
+`SdkBundleNotAudited` until this bundle was audited. A control with a Worker built before the manifest existed confirmed it on that installation:
+the preview of an Events patch on an existing WebPanel reported `SdkBundleNotAudited` as its only blocker and wrote nothing. The new manifest
+`config/events-u16-wwp16.2.2-189647-audit.json` (452 files, the same nine critical assemblies) is the third one of that SDK build. The registry
+tells the three apart by the exact bytes of `DVelop.Patterns.WorkWithPlus`, and a mixture of any two releases is never matched as an audited build.
+
+What was compared, without opening a Knowledge Base: the same 26 assemblies, read again from the installed bundle with the same reader and compared
+with the reading of the bundle with 16.2.1.8463, the latest audited one. The 22 Artech and GeneXus assemblies among them are identical method by
+method (80,472 methods, none left unpaired). For the four WorkWithPlus assemblies, `runtimeInspection` of the manifest says what differs:
+
+- Every method that a Save topic subscribes is identical in IL to the one of the earlier release: the 16 subscribers of the 26 assemblies, five of
+  them in WorkWithPlus (`AutoLinkGeneratorEventSubscriptions.BeforeSaveKBObject`, `AfterSaveKBObject`, `BeforeSaveModel`, `AfterSaveKBModel` and
+  `UIDocumentEvents_BeforeSaveDocument`). Release 16.2.1.8463 had changed `BeforeSaveKBObject`; this one changed no save handler. The 65
+  `EventSubscription` attributes of the 26 assemblies are the same on the same 36 topics (the handler names of seven of them, on lock, commit and open
+  topics, are obfuscated names that changed), and the 524 subscriptions of the 223 code assemblies are the same, assembly by assembly.
+- Of the 84 save-related methods found under the same name in both releases, 83 are identical in IL; the other is the static constructor of
+  `EventsBlocksElement`, which assigns the same seven literals to the same seven static fields in another order. Six exist under a name in only one
+  release: the pattern-instance `BeforeSaveObjects` and `AfterSaveObjects` callbacks of WorkWithPlus (two in each release) and the WWPPackages document
+  hook (one in each; IDE only, excluded from native object saves by `eventSubscribers`). Each of them refers to exactly what its counterpart refers to
+  (the same calls, fields, types and literals) with another control-flow shape, so their equality instruction by instruction cannot be established
+  statically. Across the 452 files of the bundle only the pattern engine calls the two callbacks (the other files that name them are the pattern
+  packages that override them), from `PatternEngine.SaveInstanceObjects`, which only `PatternEngine.ApplyPattern` reaches: they run when a pattern
+  instance is applied, which the isolated save does not do.
+- 53 methods paired by name differ in IL, all in WorkWithPlus code. 41 of them refer to exactly the same things in both releases: the obfuscator
+  flattened them differently. The other 12 are what the release changed in named code: the report text measurement (`LayoutHelper.GetTextHeight`,
+  `GetTextWidth` and three more, and `GetItemHeight` of three print-block elements, now take the WorkWithPlus settings) and two new settings
+  (`ReportTextMeasurement` in `SettingsTemplateElement`, `GxAppKit` in `SettingsSGTemplateElement`). None of the 53 is subscribed to an event topic.
+- 10,072 methods of the earlier release and 10,119 of this one exist under a name the other does not have, because obfuscated private names change with
+  every release. All but 72 and 119 of them pair by an identical body or by what they refer to. Followed statically from the save handlers (an upper
+  bound that ignores their early returns by object type), `BeforeSaveKBObject` reaches 864 WorkWithPlus methods, 7 of them with no counterpart (the
+  settings model), and `AfterSaveKBObject` reaches 7,364, 51 of them with no counterpart (report text measurement, creation of standard and user
+  actions, the settings model): code that acts on WorkWithPlus templates and pattern instances.
+
+The proof (2026-12-04) is the same 88-check scenario, run against the installed bundle itself (the Worker verified all 452 files of the manifest and
+the 112 SDK and package assemblies it had loaded) with the manifest `pending` and two synthetic WebPanels removed at the end, in the disposable
+Knowledge Base that has pattern instances: no check failed, in two consecutive runs. The sanitized result of the first run is
+[`evidence/events-u16-wwp16.2.2-189647-native-proof.json`](evidence/events-u16-wwp16.2.2-189647-native-proof.json); its SHA-256 is the
+`proofEvidenceSha256` of the manifest.
+
+Not covered, as for 16.2.1.8463: a saved object that is itself a persisted WorkWithPlus host (the disposable Knowledge Base has no Design System),
+the save of a WorkWithPlus template or of a persisted WorkWithPlus instance object, and the pattern-instance callbacks, which the proof does not run;
+the manifest says so in `nativeVerification.notCovered`. The first protected save of such an object on this release is worth a preview and a look at
+the receipt.
 
 ## Applied versus pending configuration
 

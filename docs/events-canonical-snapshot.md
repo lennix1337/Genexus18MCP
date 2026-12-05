@@ -191,6 +191,38 @@ coberto: salvar um host WorkWithPlus persistido, um modelo do WorkWithPlus ou um
 alterado de Save do WorkWithPlus trata. Detalhes em
 [Required Events save isolation](events-object-save-isolation.md#genexus-18-u16-build-189647-with-workwithplus-16218463).
 
+## Build 189647 com WorkWithPlus 16.2.2.8473
+
+O WorkWithPlus 16.2.2.8473 substituiu o 16.2.1.8463 numa instalação da build 189647: de novo mudaram os 8 arquivos do
+pacote do WorkWithPlus e os outros 444 arquivos do bundle auditado não mudaram. Nenhum manifesto descrevia a instalação
+e o Save protegido de Events recusava com `SdkBundleNotAudited`; um controle com um Worker anterior ao manifesto
+confirmou isso na própria instalação (a prévia de um patch de Events num WebPanel existente trouxe `SdkBundleNotAudited`
+como único bloqueio e nada foi gravado). O manifesto novo `config/events-u16-wwp16.2.2-189647-audit.json` (452 arquivos,
+as mesmas nove DLLs centrais) é o terceiro dessa build do SDK: o registro separa os três pelos bytes exatos de
+`DVelop.Patterns.WorkWithPlus` e uma mistura de duas releases nunca é reconhecida como build auditada.
+
+A auditoria sem KB releu as mesmas 26 assemblies da própria instalação e as comparou com a leitura do bundle com o
+16.2.1.8463, o último auditado. As 22 do Artech e do GeneXus são idênticas, método a método. Nas quatro do WorkWithPlus,
+todo método assinado a um tópico de Save é idêntico em IL ao da release anterior (os 16 assinantes das 26 assemblies,
+cinco deles do WorkWithPlus): a 16.2.1.8463 tinha mudado o `BeforeSaveKBObject`, esta não mudou nenhum manipulador de
+Save. Dos 84 métodos relacionados a Save pareados pelo nome, 83 são idênticos em IL (o outro é um construtor estático que
+atribui os mesmos sete literais em outra ordem). Seis existem sob um nome em só uma das releases, os retornos de chamada
+`BeforeSaveObjects` e `AfterSaveObjects` da instância de padrão e o gancho de documento da interface, e cada um refere
+exatamente o que o seu par refere, com outro formato de fluxo de controle. Os dois retornos de chamada só são alcançados
+por `PatternEngine.SaveInstanceObjects`, quando uma instância de padrão é aplicada, o que o Save isolado não faz. Outros
+53 métodos pareados mudaram de IL, nenhum assinado a tópico de evento: 41 referem as mesmas coisas (a ofuscação os
+achatou de outro jeito) e 12 são o que a release mudou em código com nome, a medição de texto dos relatórios e duas
+configurações novas. As 65 assinaturas `EventSubscription` das 26 assemblies e as 524 das 223 de código são as mesmas,
+assembly a assembly.
+
+A prova nativa de 04/12/2026 foi o mesmo cenário de 88 verificações, rodado contra a própria instalação (o Worker
+conferiu os 452 arquivos do manifesto e as 112 assemblies do SDK e dos pacotes que tinha carregado) com o manifesto
+`pending`: nenhuma falhou, em duas rodadas seguidas. O resultado sanitizado da primeira está em
+`docs/evidence/events-u16-wwp16.2.2-189647-native-proof.json` e seu SHA-256 é o `proofEvidenceSha256` do manifesto. Não
+coberto, como no 16.2.1.8463: salvar um host WorkWithPlus persistido, um modelo do WorkWithPlus ou uma instância
+persistida, e os retornos de chamada da instância de padrão, que a prova não executa. Detalhes em
+[Required Events save isolation](events-object-save-isolation.md#genexus-18-u16-build-189647-with-workwithplus-16228473).
+
 ## Bundle U11 com WorkWithPlus 16.1
 
 O bundle `18.0.11.54344+wwp16.1.2.8167` segue o mesmo mecanismo, com o manifesto
