@@ -11,8 +11,11 @@
 
 ### Fixed
 
+- `genexus_transfer action=export` now answers `OutputDirectoryNotFound` ("Output directory does not exist or is not accessible: <dir>") when the directory of `outputFile` is missing or inaccessible, instead of an unexplained `TransferExportDeclined` ([#1146](https://github.com/lennix1337/Genexus18MCP/issues/1146), item 6).
+
 ### Internal
 
+- The default hosted .NET CI lane now checks that environment variables read in C# are documented, without requiring the GeneXus SDK ([#1145](https://github.com/lennix1337/Genexus18MCP/issues/1145)).
 - Merged PRs that close an issue with `fixes/closes/resolves #N` now reopen it with `fixed-pending-release` (`.github/workflows/pr-merged-issue-comment.yml`), so only the release closes issues.
 - `build.ps1` runs `cargo clean --release` and retries once when a Rust build fails with `E0514` (crates compiled by another `rustc`, left in the shared build directory after a toolchain update).
 - Changelog promotion drops the `Next release` anchor comment from the promoted body, so published sections no longer carry a copy of it; the seven existing copies were removed.
