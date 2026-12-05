@@ -16,6 +16,7 @@
 ### Internal
 
 - Events bundle audit tests: a third WorkWithPlus release audited on one SDK build. New tests pin that release independently of its manifest, check that each of the three releases of build 189647 selects its own manifest and that a mixture of any two is refused, and require the new manifest's `runtimeInspection` to report every Save-topic subscriber as identical to the earlier release and to account for every save hook that is not. `scripts/tests/test_events_audit_manifests.py` and the hard-reload swap list cover the new manifest. The comparison with the earlier release is in `docs/events-object-save-isolation.md`.
+- The default hosted .NET CI lane now checks that environment variables read in C# are documented, without requiring the GeneXus SDK ([#1145](https://github.com/lennix1337/Genexus18MCP/issues/1145)).
 - Merged PRs that close an issue with `fixes/closes/resolves #N` now reopen it with `fixed-pending-release` (`.github/workflows/pr-merged-issue-comment.yml`), so only the release closes issues.
 - `build.ps1` runs `cargo clean --release` and retries once when a Rust build fails with `E0514` (crates compiled by another `rustc`, left in the shared build directory after a toolchain update).
 - Changelog promotion drops the `Next release` anchor comment from the promoted body, so published sections no longer carry a copy of it; the seven existing copies were removed.
