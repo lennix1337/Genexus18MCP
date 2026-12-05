@@ -206,6 +206,29 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void PatternInstanceReleaseFailureLogsTheRefusalAndLeavesTheGatewaysLockIntact()
+        {
+            const string part = "PatternInstance";
+            const string owner = "gateway:writer";
+            IDisposable lease = TryAcquireOperationLock(_kbPath, _target, part, owner, false, out string error);
+            Assert.Null(error);
+            Assert.NotNull(lease);
+
+            // On Windows this reader permits inspection, but prevents deletion at operation cleanup.
+            string path = LockPath(_target, part);
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                lease.Dispose();
+            }
+
+            JObject conflict = WritePipeline.AdvisoryLockCheck(_kbPath, _target, part, "gateway:retry", false);
+            Assert.Equal("TargetLockedByOtherAgent", (string)conflict?["code"]);
+            Assert.Equal(owner, (string)ParseNoDates(File.ReadAllText(path))["ownerId"]);
+            Assert.Contains(Captured(), entry => entry.Key == "WARN" && entry.Value ==
+                $"[WritePipeline] operation lock release declined: LockOperationFailed (target '{_target}', part '{part}')");
+        }
+
+        [Fact]
         public void WriteObject_TakesEveryConflictCheckBeforeTheSave_AndReleasesTheOperationLockInFinally()
         {
             string body = WriteObjectBody();

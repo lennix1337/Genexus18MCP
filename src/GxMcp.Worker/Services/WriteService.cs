@@ -1508,7 +1508,12 @@ namespace GxMcp.Worker.Services
                 _disposed = true;
                 try
                 {
-                    MultiAgentLockService.DispatchCore(_kbPath, "release", _target, _part, _ownerId, 300);
+                    var release = JObject.Parse(MultiAgentLockService.DispatchCore(_kbPath, "release", _target, _part, _ownerId, 300));
+                    if (!string.Equals((string)release["code"], "LockReleased", StringComparison.Ordinal))
+                    {
+                        string code = (string)release["error"]?["code"] ?? "Unknown";
+                        Logger.Warn($"[WritePipeline] operation lock release declined: {code} (target '{_target}', part '{_part}')");
+                    }
                 }
                 catch (Exception ex)
                 {
