@@ -19,6 +19,7 @@
 
 ### Internal
 
+- The Worker logs the underlying PatternInstance write error for `move_grid_column` when it returns `WwpActionWriteFailed` ([#1146 item 2](https://github.com/lennix1337/Genexus18MCP/issues/1146)).
 - The Worker now logs rejected operation-lock releases without clearing the lock ([#1146 item 5](https://github.com/lennix1337/Genexus18MCP/issues/1146)).
 - Events bundle audit tests: a third WorkWithPlus release audited on one SDK build. New tests pin that release independently of its manifest, check that each of the three releases of build 189647 selects its own manifest and that a mixture of any two is refused, and require the new manifest's `runtimeInspection` to report every Save-topic subscriber as identical to the earlier release and to account for every save hook that is not. `scripts/tests/test_events_audit_manifests.py` and the hard-reload swap list cover the new manifest. The comparison with the earlier release is in `docs/events-object-save-isolation.md`.
 - `ToolSchemaSizeTests` budgets for `genexus_lifecycle action=reorg_script` (the action value, the `outputDir` input and one sentence in the tool summary): token budget 40700 → 40800 (measured ~40763); profile bytes `all` 117700 → 118050 (117850), `core` 25850 → 26100 (25902), `standard` 41400 → 41650 (41468), `authoring` 70800 → 71050 (70887), `devops` 48750 → 49000 (48825), `ui` 49900 → 50200 (50003) and `db` 33850 → 34100 (33912). The published action count is 293 and the operation inventory has 316 rows.
