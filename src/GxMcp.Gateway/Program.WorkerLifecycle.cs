@@ -1632,6 +1632,7 @@ namespace GxMcp.Gateway
                 "specify" => "Specify accepted;",
                 "specify_only" => "Specify-only accepted;",
                 "reorg" => "Reorganization accepted;",
+                "reorg_script" => "Reorganization script accepted;",
                 "index" => "Index refresh accepted;",
                 "build_all" => "Build All accepted;",
                 "rebuild" => "Rebuild accepted;",

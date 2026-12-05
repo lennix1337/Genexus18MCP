@@ -250,6 +250,8 @@ namespace GxMcp.Gateway.Tests
         [InlineData("genexus_lifecycle", "{\"action\":\"rebuild\",\"dryRun\":true}", new[] { "read" })]
         [InlineData("genexus_lifecycle", "{\"action\":\"reorg\"}", new[] { "write", "expensive", "destructive" })]
         [InlineData("genexus_lifecycle", "{\"action\":\"reorg\",\"dryRun\":true}", new[] { "write", "expensive", "destructive" })]
+        [InlineData("genexus_lifecycle", "{\"action\":\"reorg_script\"}", new[] { "write", "expensive" })]
+        [InlineData("genexus_lifecycle", "{\"action\":\"reorg_script\",\"dryRun\":true}", new[] { "read" })]
         [InlineData("genexus_lifecycle", "{\"action\":\"index\"}", new[] { "write" })]
         [InlineData("genexus_lifecycle", "{\"action\":\"index\",\"force\":true}", new[] { "write", "expensive" })]
         // genexus_browser: buildFirst, updateBaseline, capture=screenshot change otherwise read-only preview

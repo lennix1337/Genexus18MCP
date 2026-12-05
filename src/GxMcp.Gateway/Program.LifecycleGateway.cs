@@ -31,6 +31,9 @@ namespace GxMcp.Gateway
         internal static bool IsLifecycleSpecifyOnly(string? lifecycleAction)
             => string.Equals(lifecycleAction, "specify_only", StringComparison.OrdinalIgnoreCase);
 
+        internal static bool IsLifecycleReorgScript(string? lifecycleAction)
+            => string.Equals(lifecycleAction, "reorg_script", StringComparison.OrdinalIgnoreCase);
+
         internal static bool ShouldDispatchLifecycleBuildAsync(
             string? toolName, string? lifecycleAction, JObject? args)
         {
@@ -42,6 +45,11 @@ namespace GxMcp.Gateway
             // the Gateway's job (operation id, queue position, wait_until_done, status/result/cancel) is what
             // waits for it off the SDK thread. dryRun was excluded above: a plan is answered by the Worker at once.
             if (IsLifecycleSpecifyOnly(lifecycleAction))
+                return true;
+
+            // reorg_script runs the impact analysis and generates the reorganization programs in a separate
+            // MSBuild process: a Worker lifecycle task whose report (reorgScript) belongs to the finished task.
+            if (IsLifecycleReorgScript(lifecycleAction))
                 return true;
 
             if (string.Equals(lifecycleAction, "build", StringComparison.OrdinalIgnoreCase)
@@ -97,7 +105,27 @@ namespace GxMcp.Gateway
             string expectedVersion = (args?["expectedVersion"]?.ToString() ?? string.Empty).Trim();
             if (expectedVersion.Length > 0)
                 normalized["expectedVersion"] = expectedVersion;
+            // reorg_script exports to the folder the caller names: a request for another folder is other work
+            // and must not be answered with the operation of the first. Only this action reads the folder,
+            // and it is added only when present, so the identity of every other action is unchanged.
+            string outputDir = NormalizeLifecycleOutputDir(args?["outputDir"]?.ToString());
+            if (outputDir.Length > 0 && IsLifecycleReorgScript(normalizedAction))
+                normalized["outputDir"] = outputDir;
             return normalized.ToString(Formatting.None);
+        }
+
+        /// <summary>
+        /// One spelling for a folder named in a lifecycle request, so the same folder written with another
+        /// case, with forward slashes, in quotes or with a trailing separator is the same work. Only the
+        /// text is normalized: the Worker is what resolves and validates the folder.
+        /// </summary>
+        internal static string NormalizeLifecycleOutputDir(string? outputDir)
+        {
+            string folder = (outputDir ?? string.Empty).Trim().Trim('"').Trim().Replace('/', '\\');
+            // The separator that closes a drive root ("D:\") is part of the root, not a trailing one.
+            while (folder.Length > 3 && folder.EndsWith("\\", StringComparison.Ordinal))
+                folder = folder.Substring(0, folder.Length - 1);
+            return folder.ToLowerInvariant();
         }
 
         internal static string[] NormalizeLifecycleTargets(string? target)
@@ -202,6 +230,10 @@ namespace GxMcp.Gateway
             {
                 workerAction = "Reorg";
             }
+            else if (IsLifecycleReorgScript(action))
+            {
+                workerAction = "ReorgScript";
+            }
             else if (action == "validate-kb")
             {
                 module = "KB";
@@ -265,6 +297,11 @@ namespace GxMcp.Gateway
                 // The object is identified by GUID; the Worker enforces the version and plans/refuses on its own.
                 command["targetGuid"] = args?["targetGuid"]?.ToString();
                 command["expectedVersion"] = args?["expectedVersion"]?.ToString();
+            }
+            if (IsLifecycleReorgScript(action))
+            {
+                // Where the script and the impact report are copied to; the Worker validates the folder.
+                command["outputDir"] = args?["outputDir"]?.ToString();
             }
             return command;
         }

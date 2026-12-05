@@ -29,7 +29,8 @@ class ValidateToolContractsTests(unittest.TestCase):
         # the typed genexus_wwp add_layout adds one public action
         # genexus_lifecycle specify_only adds one more
         # genexus_structure get_item_property and set_item_property add two more
-        self.assertEqual(292, counts["actions"])
+        # genexus_lifecycle reorg_script adds one more
+        self.assertEqual(293, counts["actions"])
         capabilities = MODULE.validate_capabilities_inventory(document)
         self.assertEqual(counts["actions"], capabilities["actions"])
 

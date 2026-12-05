@@ -3921,6 +3921,10 @@
               "read",
               "expensive"
             ],
+            "reorg_script": [
+              "write",
+              "expensive"
+            ],
             "result": [
               "read"
             ],
@@ -3970,6 +3974,7 @@
                 "build_all",
                 "specify_only",
                 "rebuild",
+                "reorg_script",
                 "index"
               ],
               "param": "dryRun",
@@ -4022,6 +4027,7 @@
               "rebuild",
               "reorg",
               "reorg_preview",
+              "reorg_script",
               "validate",
               "validate-kb",
               "sync",
@@ -4167,6 +4173,10 @@
             "description": "inspect/reconcile: canonical mutating…",
             "type": "string"
           },
+          "outputDir": {
+            "description": "reorg_script: absolute folder outside…",
+            "type": "string"
+          },
           "page": {
             "description": "status/result: 1-based page number for…",
             "type": "integer"
@@ -4224,7 +4234,7 @@
             "type": "integer"
           },
           "wait_until_done": {
-            "description": "Build/build_all/rebuild/specify_only:…",
+            "description": "Build/build_all/rebuild/specify_only/re…",
             "type": "boolean"
           }
         },

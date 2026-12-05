@@ -7,6 +7,8 @@
 
 ### Added
 
+- **`genexus_lifecycle action=reorg_script`** generates the script of the pending database reorganization without running it, so the statements can be reviewed or attached to a change request before anything touches the database; the reorganization stays pending. The finished task carries a `reorgScript` report: whether a script was generated (`ScriptGenerated`, `NoReorganizationNeeded` or `ImpactWithoutReorganization`), its path, size, SHA-256 and statement counts, the environment that was analysed, and the affected tables, naming those GeneXus converts through a generated program rather than plain DDL. `outputDir` (an absolute folder outside the Knowledge Base) receives a copy of the script and the complete per-table impact report, never overwriting an existing file, and `dryRun: true` returns the plan only. The action answers for the environment active in the Knowledge Base; it is refused on GeneXus X Evolution 3, when Deploy to cloud is enabled for that environment, and when the generator that runs its reorganization does not stop before executing it (RPG, COBOL). It does not run alongside `genexus_db action=reorg_preview` or a deep `reorg_impact` in the same Worker, because they write the same analysis files: an analysis asked for while the script is being generated answers at once with the retryable error `ImpactAnalysisBusy`, and a script whose run would start while such an analysis is still working ends with `ReorgScriptBusy` instead of starting.
+
 ### Changed
 
 ### Fixed
@@ -15,6 +17,7 @@
 
 ### Internal
 
+- `ToolSchemaSizeTests` budgets for `genexus_lifecycle action=reorg_script` (the action value, the `outputDir` input and one sentence in the tool summary): token budget 40700 → 40800 (measured ~40763); profile bytes `all` 117700 → 118050 (117850), `core` 25850 → 26100 (25902), `standard` 41400 → 41650 (41468), `authoring` 70800 → 71050 (70887), `devops` 48750 → 49000 (48825), `ui` 49900 → 50200 (50003) and `db` 33850 → 34100 (33912). The published action count is 293 and the operation inventory has 316 rows.
 - The default hosted .NET CI lane now checks that environment variables read in C# are documented, without requiring the GeneXus SDK ([#1145](https://github.com/lennix1337/Genexus18MCP/issues/1145)).
 - Merged PRs that close an issue with `fixes/closes/resolves #N` now reopen it with `fixed-pending-release` (`.github/workflows/pr-merged-issue-comment.yml`), so only the release closes issues.
 - `build.ps1` runs `cargo clean --release` and retries once when a Rust build fails with `E0514` (crates compiled by another `rustc`, left in the shared build directory after a toolchain update).
