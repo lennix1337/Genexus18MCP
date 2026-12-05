@@ -78,11 +78,24 @@ namespace GxMcp.Worker.Services
             }
         }
 
+        internal static string DescribeMissingExportDirectory(string outputFile)
+        {
+            string dir;
+            try { dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(outputFile)); }
+            catch (Exception) { return null; }
+            if (string.IsNullOrEmpty(dir) || System.IO.Directory.Exists(dir)) return null;
+            return "Output directory does not exist or is not accessible: " + dir;
+        }
+
         private string Export(IKnowledgeManagerService svc, KBModel model, JObject args)
         {
             string outputFile = args?["outputFile"]?.ToString();
             if (string.IsNullOrWhiteSpace(outputFile))
                 return McpResponse.Err(code: "BadArgs", message: "action=export requires outputFile.", hint: "Pass outputFile=<absolute .xpz path>.");
+
+            var outputDirError = DescribeMissingExportDirectory(outputFile);
+            if (outputDirError != null)
+                return McpResponse.Err(code: "OutputDirectoryNotFound", message: outputDirError, hint: "Create the directory, check the worker account can access it, or pass an outputFile inside an existing one.");
 
             var targets = args?["targets"] as JArray;
             if (targets == null || targets.Count == 0)
