@@ -244,6 +244,19 @@ namespace GxMcp.Worker.Tests
                     JObject.Parse("{\"classConflicts\":\"IgnoreEverything\"}")));
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void DescribeMissingExportDirectory_ReportsOnlyUnavailableDirectories(bool directoryExists)
+        {
+            string dir = Path.GetTempPath();
+            if (!directoryExists)
+                dir = Path.Combine(dir, Guid.NewGuid().ToString("N"));
+
+            string expected = directoryExists ? null : $"Output directory does not exist or is not accessible: {dir}";
+            Assert.Equal(expected, TransferService.DescribeMissingExportDirectory(Path.Combine(dir, "out.xpz")));
+        }
+
         [Fact]
         public void ReadExportWebForms_UsesRawSourceFromXpz()
         {
