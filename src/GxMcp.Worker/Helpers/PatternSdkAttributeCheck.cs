@@ -122,6 +122,17 @@ namespace GxMcp.Worker.Helpers
             return row[b.Length];
         }
 
+        /// <summary>
+        /// The hint for a refused <c>visibleCondition</c>/<c>condition</c> on a <c>userAction</c>: the typed
+        /// <c>genexus_wwp update_action</c> sets them (<c>visibleWhen</c>/<c>enabledWhen</c>) without raw XML.
+        /// Null when the refusal is about something else.
+        /// </summary>
+        internal static string ActionConditionHint(IReadOnlyList<DiscardedAttribute> discarded) =>
+            discarded.Any(d => string.Equals(d.Element, "userAction", StringComparison.OrdinalIgnoreCase)
+                && (d.Attribute == "visibleCondition" || d.Attribute == "condition"))
+                ? "A userAction's visibleCondition and condition are set by genexus_wwp action=update_action with visibleWhen and enabledWhen (dryRun first), not by raw PatternInstance XML."
+                : null;
+
         /// <summary>The refusal text and the first element's <c>verifyDiff</c>, in the shape a failed verification uses.</summary>
         internal static JObject Describe(IReadOnlyList<DiscardedAttribute> discarded, string patternName)
         {
