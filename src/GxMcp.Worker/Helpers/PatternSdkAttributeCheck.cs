@@ -128,8 +128,9 @@ namespace GxMcp.Worker.Helpers
         /// Null when the refusal is about something else.
         /// </summary>
         internal static string ActionConditionHint(IReadOnlyList<DiscardedAttribute> discarded) =>
-            discarded.Any(d => string.Equals(d.Element, "userAction", StringComparison.OrdinalIgnoreCase)
-                && (d.Attribute == "visibleCondition" || d.Attribute == "condition"))
+            discarded != null && discarded.Any(d => string.Equals(d.Element, "userAction", StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(d.Attribute, "visibleCondition", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(d.Attribute, "condition", StringComparison.OrdinalIgnoreCase)))
                 ? "A userAction's visibleCondition and condition are set by genexus_wwp action=update_action with visibleWhen and enabledWhen (dryRun first), not by raw PatternInstance XML."
                 : null;
 

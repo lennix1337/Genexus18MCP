@@ -157,6 +157,8 @@ namespace GxMcp.Worker.Tests
             Assert.Contains("update_action", PatternSdkAttributeCheck.ActionConditionHint(new[] { other, action }));
             Assert.Contains("visibleWhen", PatternSdkAttributeCheck.ActionConditionHint(new[] { action }));
             Assert.Null(PatternSdkAttributeCheck.ActionConditionHint(new[] { other }));
+            Assert.Null(PatternSdkAttributeCheck.ActionConditionHint(null));
+            Assert.NotNull(PatternSdkAttributeCheck.ActionConditionHint(new[] { new DiscardedAttribute { Element = "UserAction", Attribute = "Condition" } }));
         }
 
         [Fact]
