@@ -11,6 +11,8 @@
 
 ### Changed
 
+- A `Pattern edit rejected` refusal of `visibleCondition` or `condition` on a `userAction` now points to `genexus_wwp action=update_action` with `visibleWhen`/`enabledWhen` (dryRun first), instead of raw PatternInstance XML ([#1146 item 4](https://github.com/lennix1337/Genexus18MCP/issues/1146); the hint only guides, the refusal itself is unchanged).
+
 ### Fixed
 
 - `genexus_wwp action=add_grid_variable` accepts an optional zero-based `position` among existing grid columns. Omitting it still appends; `before` takes precedence. An index outside `0..columnCount` returns `InvalidGridColumnPosition` ([#1146](https://github.com/lennix1337/Genexus18MCP/issues/1146), item 3).
