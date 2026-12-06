@@ -219,7 +219,7 @@ The JSON is compact and has exactly these properties in this order. `overridingO
 2. **Tool-specific payload goes under `result`.** Never spread payload at the top level. `{"part":"Source"}` becomes `{"result":{"part":"Source"}}`.
 3. **No `details: string` for errors.** That information goes into `hint` (one-line fix) or, when long, into structured fields inside `error` (e.g., `error.verifyDiff`, `error.sdkSaveError`). Free-form prose is dead.
 4. **`nextSteps[]` on every error path.** At least one concrete `{tool, args, why}` entry. If you genuinely can't suggest one, write a comment explaining why.
-5. **Use a stable `code` enum.** Codes are `PascalCase`, machine-readable, never change wording across releases. Catalogue in `docs/error_codes.md` (to be created as codes accumulate).
+5. **Use a stable `code` enum.** Codes are `PascalCase`, machine-readable, never change wording across releases. Document each code in the tool-help of its tool (`genexus://kb/tool-help/<tool>`) and in the tool row of `docs/mcp_capabilities_inventory.md`; there is no central catalogue.
 6. **Make retry decisions explicit.** Transient failures should set `error.retryable:true` and usually `retryAfterMs`; ambiguous commit state must set `error.reconciliationRequired:true` and `retryable:false` until reconciliation completes.
 7. **No legacy field aliases.** No `noChange:true`, no top-level `details`, no `action`, no `status:"Success"` etc. Clients targeting v2.8.0+ read only the canonical shape.
 
