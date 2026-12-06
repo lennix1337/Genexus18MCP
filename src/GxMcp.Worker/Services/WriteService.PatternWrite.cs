@@ -533,6 +533,8 @@ namespace GxMcp.Worker.Services
                     + (workWithPlus && found.Any(f => WwpComboProperties.Suggest(f.Attribute) != null)
                         ? " genexus_wwp action=set_combo_properties configures the DVelop combo properties (Parameters, LoadDataDynamically, ConditionsDynamicAttsOrVars) under the SDK names controlInputDPParameters, controlLoadDynamically and conditionDynAtts, with a dry-run, a fresh re-read and a verified rollback."
                         : string.Empty);
+                string actionHint = PatternSdkAttributeCheck.ActionConditionHint(found);
+                if (actionHint != null) hint += " " + actionHint;
                 return CreateWriteError("Pattern edit rejected", target, partName, (string)description["message"], obj,
                     new XmlEquivalenceDiff
                     {

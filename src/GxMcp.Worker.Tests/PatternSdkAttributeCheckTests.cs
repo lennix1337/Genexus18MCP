@@ -149,6 +149,17 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void ARefusedActionCondition_PointsToUpdateAction_AndOtherRefusalsDoNot()
+        {
+            var action = new DiscardedAttribute { Element = "userAction", Attribute = "visibleCondition" };
+            var other = new DiscardedAttribute { Element = "attribute", Attribute = "controlLoadDataDynamically" };
+
+            Assert.Contains("update_action", PatternSdkAttributeCheck.ActionConditionHint(new[] { other, action }));
+            Assert.Contains("visibleWhen", PatternSdkAttributeCheck.ActionConditionHint(new[] { action }));
+            Assert.Null(PatternSdkAttributeCheck.ActionConditionHint(new[] { other }));
+        }
+
+        [Fact]
         public void Describe_GivesTheRefusalTextAndTheFirstElementsVerifyDiff()
         {
             var found = PatternSdkAttributeCheck.Find(
