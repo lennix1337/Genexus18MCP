@@ -257,8 +257,11 @@ namespace GxMcp.Worker.Services
             if (packageObjects == 0 && !incomplete) return;
             result["packageObjectCount"] = packageObjects;
             result["wouldImport"] = false;
-            result["warning"] = "The SDK listed 0 objects, but the package XML holds " + (incomplete ? "at least " : "") + packageObjects
-                + " Object element(s)" + (incomplete ? " (some XML entries could not be read, so the count may be incomplete)" : "")
+            // No readable XML entry yields a count of 0: say the count is undetermined rather than "at least 0".
+            string found = packageObjects == 0
+                ? "an undetermined number of Object elements (no XML entry could be read)"
+                : (incomplete ? "at least " : "") + packageObjects + " Object element(s)" + (incomplete ? " (some XML entries could not be read, so the count may be incomplete)" : "");
+            result["warning"] = "The SDK listed 0 objects, but the package XML holds " + found
                 + ". The SDK listing is empty, so this preview does not confirm that an import would bring them in. Check that the KB has the types and patterns they need (for example WorkWithPlus for a PatternInstance).";
         }
 
