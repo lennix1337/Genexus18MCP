@@ -4,7 +4,7 @@ $scriptPath = Join-Path $PSScriptRoot '../live-build-all.ps1'
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw $errors[0] }
-foreach ($name in @('Get-JsonProperty', 'Convert-McpToolPayload', 'Find-BuildAllUnavailableReason', 'Resolve-BuildAllPayload', 'Get-BuildAllField', 'Test-BuildAllTerminal', 'Get-BuildAllEvidence', 'Get-BuildAllTimeoutResult')) {
+foreach ($name in @('Get-JsonProperty', 'Test-BuildAllPortBindable', 'Get-FreeBuildAllPort', 'Convert-McpToolPayload', 'Find-BuildAllUnavailableReason', 'Resolve-BuildAllPayload', 'Get-BuildAllField', 'Test-BuildAllTerminal', 'Get-BuildAllEvidence', 'Get-BuildAllTimeoutResult')) {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $definition) { throw "Missing production function: $name" }
     . ([scriptblock]::Create($definition.Extent.Text))
@@ -72,4 +72,8 @@ $buildAllSource = Get-Content $scriptPath -Raw
 if ($buildAllSource -notmatch "notifications/initialized.*-Notification") {
     throw 'Build All handshake must encode notifications/initialized without a JSON-RPC id.'
 }
+Assert-Equal (Get-FreeBuildAllPort { param($Port) $Port -eq 55250 }) 55250 'port chooser must return the first bindable port'
+$noPort = try { Get-FreeBuildAllPort { param($Port) $false }; $null } catch { $_.Exception.Message }
+if ($noPort -notmatch 'excludedportrange') { throw "No bindable port must fail with the netsh hint, got '$noPort'." }
+
 Write-Host 'live-build-all: evidence, unavailable, reorg, missing completion and timeout checks passed' -ForegroundColor Green

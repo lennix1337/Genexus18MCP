@@ -186,13 +186,13 @@ function Test-HttpPortBindable([int]$Port) {
     finally { $listener.Stop() }
 }
 
-function Get-FreeHttpPort {
+function Get-FreeHttpPort([scriptblock]$IsBindable = { param($Port) Test-HttpPortBindable $Port }) {
     foreach ($candidate in 55100..55199) {
-        if (Test-HttpPortBindable $candidate) {
+        if (& $IsBindable $candidate) {
             return $candidate
         }
     }
-    Fail-Live 'No free isolated HTTP port was found in 55100..55199.'
+    return $null
 }
 
 function Get-OwnedDescendants([int]$ParentId, [datetime]$ParentStarted, [object[]]$Snapshot) {
@@ -284,7 +284,12 @@ foreach ($key in $engineEnvironmentKeys) { [Environment]::SetEnvironmentVariable
 $env:GXMCP_TEST_KB = $KbPath
 $env:GX_PATH = $GxPath
 $env:GX_PROGRAM_DIR = $GxPath
-$HttpPort = if ($HttpPort -gt 0) { $HttpPort } else { Get-FreeHttpPort }
+if ($HttpPort -le 0) {
+    $HttpPort = Get-FreeHttpPort
+    if ($null -eq $HttpPort) {
+        Fail-Live 'No bindable isolated HTTP port was found in 55100..55199 (netsh int ipv4 show excludedportrange protocol=tcp).' 2
+    }
+}
 if (-not (Test-HttpPortBindable $HttpPort)) {
     Fail-Live "Selected port $HttpPort is already in use or reserved (netsh int ipv4 show excludedportrange protocol=tcp)."
 }

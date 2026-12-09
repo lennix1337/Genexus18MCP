@@ -218,6 +218,14 @@ try {
     if (Test-HttpPortBindable $firstFree) { throw 'Test-HttpPortBindable must report a bound port as unusable.' }
 } finally { $holder.Dispose() }
 
+# No bindable port in the range is an environment limit: the chooser reports it with $null (no exit), and the
+# entry point classifies it as unavailable (exit 2), not as a code failure.
+if ($null -ne (Get-FreeHttpPort { param($Port) $false })) { throw 'Get-FreeHttpPort must return $null when no port is bindable.' }
+if ((Get-FreeHttpPort { param($Port) $Port -eq 55150 }) -ne 55150) { throw 'Get-FreeHttpPort must return the first bindable port.' }
+if ($productionSource -notmatch '(?s)Get-FreeHttpPort\s+if \(\$null -eq \$HttpPort\).*?Fail-Live ''[^'']*55100\.\.55199[^'']*'' 2') {
+    throw 'A missing bindable port must be reported as unavailable (exit 2).'
+}
+
 Write-Host 'PASS: fixture rejection, provenance hashes, master/proxy log guard, benchmark alias contract, owned process selection and bindable port choice.'
 
 # test-live.ps1 runs both test projects with --no-build. A checkout where only the publish artifact was built has no
