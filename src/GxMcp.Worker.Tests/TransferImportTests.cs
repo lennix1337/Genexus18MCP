@@ -278,6 +278,28 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void EmptySdkListing_WithUnreadableEntry_KeepsFoundObjectsAndFlagsIncompleteCount()
+        {
+            string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".xpz");
+            try
+            {
+                using (var archive = ZipFile.Open(path, ZipArchiveMode.Create))
+                {
+                    using (var good = new StreamWriter(archive.CreateEntry("a.xml").Open()))
+                        good.Write(Objects($"<Object name='A' type='{ProcedureType}'/>"));
+                    using (var bad = new StreamWriter(archive.CreateEntry("b.xml").Open()))
+                        bad.Write("<ExportFile><Objects><Object");
+                }
+                var result = new JObject { ["wouldImport"] = true };
+                TransferService.AddEmptyListingWarning(result, 0, path);
+                Assert.Equal(1, result.Value<int>("packageObjectCount"));
+                Assert.False(result.Value<bool>("wouldImport"));
+                Assert.Contains("incomplete", result.Value<string>("warning"));
+            }
+            finally { File.Delete(path); }
+        }
+
+        [Fact]
         public void ReadExportWebForms_UsesRawSourceFromXpz()
         {
             string path = Path.Combine(Path.GetTempPath(), "gxmcp-transfer-" + Guid.NewGuid().ToString("N") + ".xpz");
