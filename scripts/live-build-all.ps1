@@ -20,11 +20,19 @@ $root = Split-Path -Parent $PSScriptRoot
 $gxCatalog = Get-GxVersionCatalog -Root $root
 if ([string]::IsNullOrWhiteSpace($GxPath)) { $GxPath = Get-GxPrimaryInstallPath -Catalog $gxCatalog }
 
-function Get-FreeBuildAllPort {
+# A port can be unusable with nothing listening on it: Windows reserves dynamic ranges, so the chooser binds.
+function Test-BuildAllPortBindable([int]$Port) {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+    try { $listener.Start(); return $true }
+    catch { return $false }
+    finally { $listener.Stop() }
+}
+
+function Get-FreeBuildAllPort([scriptblock]$IsBindable = { param($Port) Test-BuildAllPortBindable $Port }) {
     foreach ($candidate in 55200..55299) {
-        if (-not (Get-NetTCPConnection -LocalPort $candidate -State Listen -ErrorAction SilentlyContinue)) { return $candidate }
+        if (& $IsBindable $candidate) { return $candidate }
     }
-    throw 'No free isolated HTTP port was found in 55200..55299.'
+    throw 'No bindable isolated HTTP port was found in 55200..55299 (netsh int ipv4 show excludedportrange protocol=tcp).'
 }
 
 function Get-JsonProperty {
@@ -253,6 +261,9 @@ if (-not (Test-Path -LiteralPath $GatewayExe -PathType Leaf)) { throw "Gateway e
 $GatewayExe = (Resolve-Path -LiteralPath $GatewayExe).Path
 if (-not (Test-Path -LiteralPath (Join-Path $GxPath 'Artech.Architecture.Common.dll') -PathType Leaf)) { throw "GeneXus SDK not found under '$GxPath'." }
 if ($HttpPort -le 0) { $HttpPort = Get-FreeBuildAllPort }
+elseif (-not (Test-BuildAllPortBindable $HttpPort)) {
+    throw "Selected port $HttpPort is already in use or reserved (netsh int ipv4 show excludedportrange protocol=tcp)."
+}
 $runDirectory = Join-Path $root ('scratchpad\live-build-all-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $runDirectory -Force | Out-Null
 $gatewayLogDirectory = Join-Path $runDirectory 'gateway-log'
@@ -290,7 +301,7 @@ try {
         if (Get-NetTCPConnection -LocalPort $HttpPort -State Listen -ErrorAction SilentlyContinue) { $ready = $true; break }
         Start-Sleep -Milliseconds 500
     }
-    if (-not $ready) { throw "Gateway did not bind port $HttpPort within 30 seconds." }
+    if (-not $ready) { throw "Gateway did not bind port $HttpPort within 30 seconds (log: $gatewayLogPath; reserved ports: netsh int ipv4 show excludedportrange protocol=tcp)." }
     Assert-LiveGatewayMaster -LogPath $gatewayLogPath
     $baseUrl = "http://127.0.0.1:$HttpPort/mcp"
     $init = Invoke-BuildAllRpc -BaseUrl $baseUrl -SessionId '' -Method 'initialize' -Params @{
