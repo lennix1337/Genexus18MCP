@@ -258,6 +258,26 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void EmptySdkListing_WithObjectsInThePackage_WarnsAndDoesNotPromiseAnImport()
+        {
+            string path = RawPackage(Objects($"<Object name='A' type='{ProcedureType}'/><Object name='B' type='{PanelType}'/>"));
+            try
+            {
+                var result = new JObject { ["wouldImport"] = true };
+                TransferService.AddEmptyListingWarning(result, 0, path);
+                Assert.Equal(2, result.Value<int>("packageObjectCount"));
+                Assert.False(result.Value<bool>("wouldImport"));
+                Assert.Contains("SDK listed 0 objects", result.Value<string>("warning"));
+
+                var listed = new JObject { ["wouldImport"] = true };
+                TransferService.AddEmptyListingWarning(listed, 2, path);
+                Assert.True(listed.Value<bool>("wouldImport"));
+                Assert.Null(listed["warning"]);
+            }
+            finally { File.Delete(path); }
+        }
+
+        [Fact]
         public void ReadExportWebForms_UsesRawSourceFromXpz()
         {
             string path = Path.Combine(Path.GetTempPath(), "gxmcp-transfer-" + Guid.NewGuid().ToString("N") + ".xpz");

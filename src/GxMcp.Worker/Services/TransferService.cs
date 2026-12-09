@@ -236,10 +236,48 @@ namespace GxMcp.Worker.Services
                 ["source"] = "sdk:IKnowledgeManagerService.ExploreExport"
             };
             if (isDryRunImport) AddImportPreviewGuidance(result, args);
+            AddEmptyListingWarning(result, exportItems.Count, file);
 
             return McpResponse.Ok(
                 code: isDryRunImport ? "TransferImportPreview" : "TransferInspected",
                 result: result);
+        }
+
+        /// <summary>
+        /// The SDK listed no objects, but the package XML carries some (issue #1146: a 2-object XPZ
+        /// previewed as objectCount 0 with wouldImport true). Say so instead of promising an import.
+        /// </summary>
+        internal static void AddEmptyListingWarning(JObject result, int sdkObjectCount, string file)
+        {
+            if (sdkObjectCount > 0) return;
+            int packageObjects;
+            try { packageObjects = CountPackageObjects(file); }
+            catch (Exception ex) when (ex is InvalidDataException || ex is XmlException || ex is IOException) { return; }
+            if (packageObjects == 0) return;
+            result["packageObjectCount"] = packageObjects;
+            result["wouldImport"] = false;
+            result["warning"] = "The SDK listed 0 objects, but the package XML holds " + packageObjects
+                + " Object element(s): a real import would not bring them in. Check that the KB has the types and patterns they need (for example WorkWithPlus for a PatternInstance).";
+        }
+
+        internal static int CountPackageObjects(string file)
+        {
+            int count = 0;
+            using (var archive = ZipFile.OpenRead(file))
+            {
+                foreach (var entry in archive.Entries.Where(e => e.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (entry.Length > 8L * 1024 * 1024) throw new InvalidDataException("XPZ XML entry too large to count.");
+                    using (var stream = entry.Open())
+                    using (var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
+                    {
+                        var document = XDocument.Load(reader);
+                        count += document.Descendants().Count(e => string.Equals(e.Name.LocalName, "Object", StringComparison.OrdinalIgnoreCase)
+                            && e.Parent != null && string.Equals(e.Parent.Name.LocalName, "Objects", StringComparison.OrdinalIgnoreCase));
+                    }
+                }
+            }
+            return count;
         }
 
         /// <summary>
