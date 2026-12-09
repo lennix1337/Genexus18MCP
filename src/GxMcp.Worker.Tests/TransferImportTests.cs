@@ -258,6 +258,87 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void EmptySdkListing_WithObjectsInThePackage_WarnsAndDoesNotPromiseAnImport()
+        {
+            string path = RawPackage(Objects($"<Object name='A' type='{ProcedureType}'/><Object name='B' type='{PanelType}'/>"));
+            try
+            {
+                var result = new JObject { ["wouldImport"] = true };
+                TransferService.AddEmptyListingWarning(result, 0, path);
+                Assert.Equal(2, result.Value<int>("packageObjectCount"));
+                Assert.False(result.Value<bool>("wouldImport"));
+                Assert.Contains("SDK listed 0 objects", result.Value<string>("warning"));
+
+                var listed = new JObject { ["wouldImport"] = true };
+                TransferService.AddEmptyListingWarning(listed, 2, path);
+                Assert.True(listed.Value<bool>("wouldImport"));
+                Assert.Null(listed["warning"]);
+            }
+            finally { File.Delete(path); }
+        }
+
+        [Fact]
+        public void EmptySdkListing_WithUnreadableEntry_KeepsFoundObjectsAndFlagsIncompleteCount()
+        {
+            string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".xpz");
+            try
+            {
+                using (var archive = ZipFile.Open(path, ZipArchiveMode.Create))
+                {
+                    using (var good = new StreamWriter(archive.CreateEntry("a.xml").Open()))
+                        good.Write(Objects($"<Object name='A' type='{ProcedureType}'/>"));
+                    using (var bad = new StreamWriter(archive.CreateEntry("b.xml").Open()))
+                        bad.Write("<ExportFile><Objects><Object");
+                }
+                var result = new JObject { ["wouldImport"] = true };
+                TransferService.AddEmptyListingWarning(result, 0, path);
+                Assert.Equal(1, result.Value<int>("packageObjectCount"));
+                Assert.False(result.Value<bool>("wouldImport"));
+                Assert.Contains("incomplete", result.Value<string>("warning"));
+            }
+            finally { File.Delete(path); }
+        }
+
+        [Fact]
+        public void EmptySdkListing_WithCorruptCompressedEntry_KeepsFoundObjectsAndFlagsIncompleteCount()
+        {
+            string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".xpz");
+            try
+            {
+                const string marker = "<ExportFile><Objects><Object name='BAD'/></Objects></ExportFile>";
+                using (var archive = ZipFile.Open(path, ZipArchiveMode.Create))
+                {
+                    using (var good = new StreamWriter(archive.CreateEntry("a.xml").Open()))
+                        good.Write(Objects($"<Object name='A' type='{ProcedureType}'/>"));
+                    using (var bad = new StreamWriter(archive.CreateEntry("b.xml", CompressionLevel.NoCompression).Open()))
+                        bad.Write(marker);
+                }
+                var bytes = File.ReadAllBytes(path);
+                int at = IndexOf(bytes, System.Text.Encoding.ASCII.GetBytes(marker));
+                Assert.True(at > 1, "marker not stored raw");
+                bytes[at - 1] ^= 0xFF; // NLEN of the stored deflate block: the entry now throws InvalidDataException
+                File.WriteAllBytes(path, bytes);
+                var result = new JObject { ["wouldImport"] = true };
+                TransferService.AddEmptyListingWarning(result, 0, path);
+                Assert.Equal(1, result.Value<int>("packageObjectCount"));
+                Assert.False(result.Value<bool>("wouldImport"));
+                Assert.Contains("incomplete", result.Value<string>("warning"));
+            }
+            finally { File.Delete(path); }
+        }
+
+        private static int IndexOf(byte[] haystack, byte[] needle)
+        {
+            for (int i = 0; i <= haystack.Length - needle.Length; i++)
+            {
+                int j = 0;
+                while (j < needle.Length && haystack[i + j] == needle[j]) j++;
+                if (j == needle.Length) return i;
+            }
+            return -1;
+        }
+
+        [Fact]
         public void ReadExportWebForms_UsesRawSourceFromXpz()
         {
             string path = Path.Combine(Path.GetTempPath(), "gxmcp-transfer-" + Guid.NewGuid().ToString("N") + ".xpz");

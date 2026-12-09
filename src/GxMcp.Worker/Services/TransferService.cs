@@ -236,10 +236,58 @@ namespace GxMcp.Worker.Services
                 ["source"] = "sdk:IKnowledgeManagerService.ExploreExport"
             };
             if (isDryRunImport) AddImportPreviewGuidance(result, args);
+            AddEmptyListingWarning(result, exportItems.Count, file);
 
             return McpResponse.Ok(
                 code: isDryRunImport ? "TransferImportPreview" : "TransferInspected",
                 result: result);
+        }
+
+        /// <summary>
+        /// The SDK listed no objects, but the package XML carries some (issue #1146: a 2-object XPZ
+        /// previewed as objectCount 0 with wouldImport true). Say so instead of promising an import.
+        /// </summary>
+        internal static void AddEmptyListingWarning(JObject result, int sdkObjectCount, string file)
+        {
+            if (sdkObjectCount > 0) return;
+            int packageObjects;
+            bool incomplete;
+            try { packageObjects = CountPackageObjects(file, out incomplete); }
+            catch (Exception ex) when (ex is InvalidDataException || ex is IOException) { return; }
+            if (packageObjects == 0 && !incomplete) return;
+            result["packageObjectCount"] = packageObjects;
+            result["wouldImport"] = false;
+            // No readable XML entry yields a count of 0: say the count is undetermined rather than "at least 0".
+            string found = packageObjects == 0
+                ? "an undetermined number of Object elements (no XML entry could be read)"
+                : (incomplete ? "at least " : "") + packageObjects + " Object element(s)" + (incomplete ? " (some XML entries could not be read, so the count may be incomplete)" : "");
+            result["warning"] = "The SDK listed 0 objects, but the package XML holds " + found
+                + ". The SDK listing is empty, so this preview does not confirm that an import would bring them in. Check that the KB has the types and patterns they need (for example WorkWithPlus for a PatternInstance).";
+        }
+
+        internal static int CountPackageObjects(string file, out bool incomplete)
+        {
+            int count = 0;
+            incomplete = false;
+            using (var archive = ZipFile.OpenRead(file))
+            {
+                foreach (var entry in archive.Entries.Where(e => e.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (entry.Length > 8L * 1024 * 1024) { incomplete = true; continue; }
+                    try
+                    {
+                        using (var stream = entry.Open())
+                        using (var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
+                        {
+                            var document = XDocument.Load(reader);
+                            count += document.Descendants().Count(e => string.Equals(e.Name.LocalName, "Object", StringComparison.OrdinalIgnoreCase)
+                                && e.Parent != null && string.Equals(e.Parent.Name.LocalName, "Objects", StringComparison.OrdinalIgnoreCase));
+                        }
+                    }
+                    catch (Exception ex) when (ex is XmlException || ex is InvalidDataException || ex is IOException) { incomplete = true; }
+                }
+            }
+            return count;
         }
 
         /// <summary>
