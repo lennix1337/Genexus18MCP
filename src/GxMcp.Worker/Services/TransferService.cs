@@ -281,7 +281,7 @@ namespace GxMcp.Worker.Services
                                 && e.Parent != null && string.Equals(e.Parent.Name.LocalName, "Objects", StringComparison.OrdinalIgnoreCase));
                         }
                     }
-                    catch (XmlException) { incomplete = true; }
+                    catch (Exception ex) when (ex is XmlException || ex is InvalidDataException || ex is IOException) { incomplete = true; }
                 }
             }
             return count;
