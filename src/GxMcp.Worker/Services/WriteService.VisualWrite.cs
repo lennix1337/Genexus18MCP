@@ -379,7 +379,10 @@ namespace GxMcp.Worker.Services
                 currentXml = WebFormXmlHelper.ReadEditableXml(obj);
                 currentFormType = TryExtractFormType(currentXml);
                 incomingFormType = TryExtractFormType(normalizedInput);
-                if (XmlEquivalence.AreEquivalent(currentXml, normalizedInput, out _))
+                // Issue #1171: a binding the request names is "no change" only when the name resolves to the key
+                // already stored; "&Other" against "var:5" is a rebinding, not the same variable.
+                if (XmlEquivalence.AreEquivalent(currentXml, normalizedInput,
+                        XmlEquivalenceOptions.Strict.WithBindingKeys(LayoutBindingKeys.For(obj)), out _))
                 {
                     WebFormPreSaveValidator.ValidationReport noChangeValidation = null;
                     if (dryRun)
@@ -615,7 +618,10 @@ namespace GxMcp.Worker.Services
                     {
                         var refreshedObj = _objectService.FindObject(target);
                         string persistedXml = WebFormXmlHelper.ReadEditableXml(refreshedObj ?? obj);
-                        if (!XmlEquivalence.AreEquivalent(persistedXml, normalizedInput, XmlEquivalenceOptions.Layout, out var visualDiff, out var visualStructured))
+                        // Issue #1171: a binding written by name persists as its key; compare the two by
+                        // the key the name resolves to in this object and its Knowledge Base.
+                        var persistedComparison = XmlEquivalenceOptions.Layout.WithBindingKeys(LayoutBindingKeys.For(refreshedObj ?? obj));
+                        if (!XmlEquivalence.AreEquivalent(persistedXml, normalizedInput, persistedComparison, out var visualDiff, out var visualStructured))
                         {
                             if (webFormPartSaveError != null)
                                 Logger.Info("[VisualWrite] webFormPart.Save() error captured during verification failure: " + webFormPartSaveError.ToString(Newtonsoft.Json.Formatting.None));

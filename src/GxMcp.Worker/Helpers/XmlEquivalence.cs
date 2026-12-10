@@ -26,6 +26,14 @@ namespace GxMcp.Worker.Helpers
         public string[] AddedChildren { get; set; }
     }
 
+    /// <summary>
+    /// Issue #1171: the key the SDK stores for a binding a layout names. An attribute name ("AttrA") resolves to
+    /// "att:&lt;id&gt;" and a variable of the object ("&amp;SomeVar") to "var:&lt;id&gt;". Returns false when the lookup could
+    /// not run, so the comparison keeps its rule by shape; returns true with a null key when the Knowledge Base has no
+    /// attribute or variable of that name.
+    /// </summary>
+    public delegate bool BindingKeyLookup(string name, out string key);
+
     public sealed class XmlEquivalenceOptions
     {
         public static readonly XmlEquivalenceOptions Strict = new XmlEquivalenceOptions(ignoreControlIds: false, allowIdsOnlyInSecondDocument: false, allowResolvedReferencesInSecondDocument: false);
@@ -34,7 +42,7 @@ namespace GxMcp.Worker.Helpers
         // control ids and regenerates the rest on persist, so `id` carries no
         // requested content there. Pattern instances and no-change detection keep
         // `id` significant.
-        public static readonly XmlEquivalenceOptions Layout = new XmlEquivalenceOptions(ignoreControlIds: true, allowIdsOnlyInSecondDocument: false, allowResolvedReferencesInSecondDocument: false);
+        public static readonly XmlEquivalenceOptions Layout = new XmlEquivalenceOptions(ignoreControlIds: true, allowIdsOnlyInSecondDocument: false, allowResolvedReferencesInSecondDocument: false, matchBindingNameByShape: true);
 
         // XPZ import fidelity, called as (the package's form, the form the KB holds after the import): the SECOND document is
         // the one the SDK stored. The SDK exports a form without the ids of its layout containers and with the references to
@@ -46,12 +54,25 @@ namespace GxMcp.Worker.Helpers
         // Panel is exported this way, which made every import of one look unfaithful.
         public static readonly XmlEquivalenceOptions ImportedForm = new XmlEquivalenceOptions(ignoreControlIds: false, allowIdsOnlyInSecondDocument: true, allowResolvedReferencesInSecondDocument: true);
 
-        private XmlEquivalenceOptions(bool ignoreControlIds, bool allowIdsOnlyInSecondDocument, bool allowResolvedReferencesInSecondDocument)
+        private XmlEquivalenceOptions(bool ignoreControlIds, bool allowIdsOnlyInSecondDocument, bool allowResolvedReferencesInSecondDocument,
+            bool matchBindingNameByShape = false, BindingKeyLookup bindingKeys = null)
         {
             IgnoreControlIds = ignoreControlIds;
             AllowIdsOnlyInSecondDocument = allowIdsOnlyInSecondDocument;
             AllowResolvedReferencesInSecondDocument = allowResolvedReferencesInSecondDocument;
+            MatchBindingNameByShape = matchBindingNameByShape;
+            BindingKeys = bindingKeys;
         }
+
+        /// <summary>
+        /// These options, comparing a named binding with a stored key by the key <paramref name="bindingKeys"/> resolves
+        /// for the name. Null keeps the options as they are.
+        /// </summary>
+        public XmlEquivalenceOptions WithBindingKeys(BindingKeyLookup bindingKeys)
+            => bindingKeys == null
+                ? this
+                : new XmlEquivalenceOptions(IgnoreControlIds, AllowIdsOnlyInSecondDocument, AllowResolvedReferencesInSecondDocument,
+                    MatchBindingNameByShape, bindingKeys);
 
         public bool IgnoreControlIds { get; }
 
@@ -61,6 +82,16 @@ namespace GxMcp.Worker.Helpers
         // The SECOND document may hold, as the local key, a reference the first document names: an image attribute
         // ("<guid>-<Module.Name>" against "<guid>-<int>") and a variable in a custom property ("&name" against "var:N").
         public bool AllowResolvedReferencesInSecondDocument { get; }
+
+        // Issue #1171: with no BindingKeys, or when they cannot run, a Layout comparison (a requested form against the form
+        // the SDK stored) accepts an attribute name against an attribute key ("AttrA" against "att:101") by shape alone, as
+        // every comparison already accepts "&name" against "var:N". Strict and ImportedForm do not: a no-change check or a
+        // pattern instance that took a name for any key would skip or hide a real rebinding.
+        public bool MatchBindingNameByShape { get; }
+
+        // Issue #1171: resolves a named binding to the key the SDK stores for it, so a name and a key compare by what they
+        // point at. A name the lookup resolves to another key, or does not resolve, is a difference.
+        public BindingKeyLookup BindingKeys { get; }
     }
 
     public static class XmlEquivalence
@@ -332,11 +363,11 @@ namespace GxMcp.Worker.Helpers
                     // on variable references: a requested attribute="&Choice"
                     // is persisted as attribute="var:5" because the SDK looks
                     // up the variable by name and stores its numeric ID. Both
-                    // point at the same variable. Same shape: tolerate when
-                    // the attribute name is in the variable-ref family AND
-                    // sides are "&Name" vs "var:N" / "att:N".
+                    // point at the same variable. Issue #1171: an attribute
+                    // bound by name (AttID="AttrA") is stored the same way
+                    // (AttID="att:101"). See IsSameBinding.
                     if (IsVariableRefAttribute(ax[i].Name.LocalName) &&
-                        IsAmpersandVsVarRefPair(ax[i].Value, ay[i].Value))
+                        IsSameBinding(ax[i].Value, ay[i].Value, options))
                     {
                         continue;
                     }
@@ -357,7 +388,8 @@ namespace GxMcp.Worker.Helpers
                     // payloads with the same properties and values are the same payload. Raw
                     // string comparison read that reordering as a lost write.
                     if (string.Equals(ax[i].Name.LocalName, CustomPropertiesPayload.AttributeName, StringComparison.Ordinal) &&
-                        CustomPropertiesPayload.SemanticallyEqual(ax[i].Value, ay[i].Value, options.AllowResolvedReferencesInSecondDocument))
+                        CustomPropertiesPayload.SemanticallyEqual(ax[i].Value, ay[i].Value, options.AllowResolvedReferencesInSecondDocument,
+                            CustomPropertyBindingRule(options)))
                     {
                         continue;
                     }
@@ -534,10 +566,14 @@ namespace GxMcp.Worker.Helpers
 
         // Friction 2026-05-25 — attributes whose values are variable/attribute
         // references the SDK may auto-resolve from ampersand-name → numeric ID.
+        // Issue #1171: the WebForm control properties typed as an attribute/variable
+        // reference in the SDK's control definitions are AttID, ColAttId (grid column),
+        // ControlItemValues and ControlItemDescription (dynamic combo/list values).
         private static readonly System.Collections.Generic.HashSet<string> VariableRefAttrs =
             new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
-                "attribute", "AttID", "domain", "defaultDomain"
+                "attribute", "AttID", "domain", "defaultDomain",
+                "ColAttId", "ControlItemValues", "ControlItemDescription"
             };
 
         private static bool IsVariableRefAttribute(string localName)
@@ -555,20 +591,56 @@ namespace GxMcp.Worker.Helpers
             new System.Text.RegularExpressions.Regex(@"^(?:var|att):\d+$",
                 System.Text.RegularExpressions.RegexOptions.Compiled);
 
+        // An attribute named in a binding: letters, digits and underscore, not starting with a digit.
+        private static readonly System.Text.RegularExpressions.Regex AttributeNameRx =
+            new System.Text.RegularExpressions.Regex(@"^[A-Za-z_][A-Za-z0-9_]*$",
+                System.Text.RegularExpressions.RegexOptions.Compiled);
+
         /// <summary>
-        /// True when one side of a variable-ref attribute diff is an ampersand-
-        /// name reference (e.g. "&Choice") and the other is the SDK-resolved
-        /// numeric form (e.g. "var:5", "att:15664"). Both point at the same
-        /// variable/attribute — the verifier should not flag this.
+        /// True when one value of a reference attribute names a binding ("&amp;Choice", "AttrA") and the other holds the
+        /// key the SDK stored for it ("var:5", "att:101"). Issue #1171: with <see cref="XmlEquivalenceOptions.BindingKeys"/>
+        /// the name must resolve to exactly that key, as the WebForm save resolves it; a name that resolves to another key,
+        /// or to none, is a difference. Without them, or when they cannot run, the shape decides as before: "&amp;name"
+        /// against "var:N" or "att:N" in every comparison, and an attribute name against "att:N" only where
+        /// <see cref="XmlEquivalenceOptions.MatchBindingNameByShape"/> allows it. An attribute name never matches a
+        /// variable key. <paramref name="variableNameByShape"/> false drops the "&amp;name" shape rule too.
         /// </summary>
-        private static bool IsAmpersandVsVarRefPair(string left, string right)
+        private static bool IsSameBinding(string left, string right, XmlEquivalenceOptions options, bool variableNameByShape = true)
         {
             if (string.IsNullOrEmpty(left) || string.IsNullOrEmpty(right)) return false;
-            bool leftAmp = AmpVarRefRx.IsMatch(left);
-            bool rightAmp = AmpVarRefRx.IsMatch(right);
-            bool leftNum = VarNumericRefRx.IsMatch(left);
-            bool rightNum = VarNumericRefRx.IsMatch(right);
-            return (leftAmp && rightNum) || (leftNum && rightAmp);
+            string name, key;
+            if (VarNumericRefRx.IsMatch(left)) { key = left; name = right; }
+            else if (VarNumericRefRx.IsMatch(right)) { key = right; name = left; }
+            else return false;
+
+            bool variableName = AmpVarRefRx.IsMatch(name);
+            if (!variableName && !AttributeNameRx.IsMatch(name)) return false;
+
+            if (options.BindingKeys != null && TryResolveBindingKey(options.BindingKeys, name, out string resolved))
+                return resolved != null && string.Equals(resolved, key, StringComparison.OrdinalIgnoreCase);
+
+            if (variableName) return variableNameByShape;
+            return options.MatchBindingNameByShape && key.StartsWith("att:", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Issue #1171: the binding rule for the values of a layout control's custom properties. A responsive layout keeps
+        /// a dynamic combo's <c>ControlItemValues</c> and <c>ControlItemDescription</c> in that payload, not as XML
+        /// attributes, and the SDK stores the key of the attribute a request names there too. The rule is the one
+        /// <see cref="IsSameBinding"/> applies to a reference attribute, for the same property names, with the shape
+        /// fallback only where <see cref="XmlEquivalenceOptions.MatchBindingNameByShape"/> allows it: a strict comparison
+        /// never compared these values by shape, and a lookup that cannot run does not make it start.
+        /// </summary>
+        private static Func<string, string, string, bool> CustomPropertyBindingRule(XmlEquivalenceOptions options)
+            => (property, left, right) => IsVariableRefAttribute(property)
+                && IsSameBinding(left, right, options, variableNameByShape: options.MatchBindingNameByShape);
+
+        // A lookup that throws could not run: the comparison falls back to the shape, as with no lookup at all.
+        private static bool TryResolveBindingKey(BindingKeyLookup lookup, string name, out string key)
+        {
+            key = null;
+            try { return lookup(name, out key); }
+            catch (Exception) { key = null; return false; }
         }
 
         /// <summary>

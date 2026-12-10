@@ -2053,7 +2053,12 @@ namespace GxMcp.Worker.Services
                 _sourceCache.TryRemove(verifyKey, out _);
                 string readResponse = _objectService.ReadObjectSourceForVerification(target, partName, typeFilter);
                 if (!TryReadCompleteSource(readResponse, out _, out persistedSource, out error)) return null;
-                return TextPersistenceVerifier.Evaluate(expectedSource, persistedSource, verifyMode, partName);
+                // Issue #1171: this re-read supersedes WriteService's verdict, so it must compare a binding the patch
+                // names by the key the name resolves to, not by shape.
+                BindingKeyLookup bindingKeys = WebFormXmlHelper.IsVisualPart(partName)
+                    ? LayoutBindingKeys.Deferred(() => _objectService.FindObject(target, typeFilter))
+                    : null;
+                return TextPersistenceVerifier.Evaluate(expectedSource, persistedSource, verifyMode, partName, bindingKeys);
             }
             catch (Exception ex)
             {

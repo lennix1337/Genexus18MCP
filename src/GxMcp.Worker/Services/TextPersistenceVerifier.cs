@@ -58,7 +58,10 @@ namespace GxMcp.Worker.Services
             return mode;
         }
 
-        internal static Result Evaluate(string requested, string persisted, string requestedMode, string partName)
+        /// <param name="bindingKeys">Issue #1171: for a visual part, resolves a binding the request names to the key the
+        /// SDK stored for it, so a name and its key compare by what they point at. Null keeps the rule by shape.</param>
+        internal static Result Evaluate(string requested, string persisted, string requestedMode, string partName,
+            BindingKeyLookup bindingKeys = null)
         {
             requested = requested ?? string.Empty;
             persisted = persisted ?? string.Empty;
@@ -74,7 +77,7 @@ namespace GxMcp.Worker.Services
                 // Text cannot tell that from lost content; the XML layout equivalence that
                 // WriteVisualPart verifies with can, and keeps every other value strict.
                 matches = xmlLayoutEquivalent = XmlEquivalence.AreEquivalent(
-                    persisted, requested, XmlEquivalenceOptions.Layout, out _);
+                    persisted, requested, XmlEquivalenceOptions.Layout.WithBindingKeys(bindingKeys), out _);
             }
             else if (mode == "exact")
                 matches = string.Equals(

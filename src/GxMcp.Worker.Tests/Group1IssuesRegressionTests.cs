@@ -143,6 +143,37 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void Issue1171_AttributeBoundByName_PersistedAsAttributeKey_IsEquivalent()
+        {
+            string requested = "<gxAttribute GxObjClass=\"0\" AttID=\"AttrA\" ControlType=\"Dynamic Combo Box\" ControlItemValues=\"AttrA\" ControlItemDescription=\"AttrB\" />";
+            string persisted = "<gxAttribute GxObjClass=\"0\" AttID=\"att:101\" ControlType=\"Dynamic Combo Box\" ControlItemValues=\"att:101\" ControlItemDescription=\"att:102\" />";
+
+            bool equal = XmlEquivalence.AreEquivalent(persisted, requested, XmlEquivalenceOptions.Layout, out string diff);
+            Assert.True(equal, diff);
+        }
+
+        [Fact]
+        public void Issue1171_VariableBoundByAmpersandName_InAttID_IsEquivalent()
+        {
+            string requested = "<gxAttribute GxObjClass=\"0\" AttID=\"&amp;SomeVar\" />";
+            string persisted = "<gxAttribute GxObjClass=\"0\" AttID=\"var:7\" />";
+
+            bool equal = XmlEquivalence.AreEquivalent(persisted, requested, XmlEquivalenceOptions.Layout, out string diff);
+            Assert.True(equal, diff);
+        }
+
+        [Fact]
+        public void Issue1171_BareNameDoesNotMatchVariableKey_AndStructuralDiffsStillReported()
+        {
+            Assert.False(XmlEquivalence.AreEquivalent(
+                "<gxAttribute AttID=\"var:7\" />", "<gxAttribute AttID=\"AttrA\" />", XmlEquivalenceOptions.Layout, out _));
+            Assert.False(XmlEquivalence.AreEquivalent(
+                "<gxAttribute AttID=\"att:101\" ControlType=\"Edit\" />", "<gxAttribute AttID=\"AttrA\" ControlType=\"Dynamic Combo Box\" />",
+                XmlEquivalenceOptions.Layout, out string diff));
+            Assert.Contains("ControlType", diff);
+        }
+
+        [Fact]
         public void Issue544_WebFormLayout_CaptionDifference_IsStillReported()
         {
             string persisted = Issue544WebFormPersisted.Replace("Teste MCP", "Outro");

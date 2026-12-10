@@ -329,10 +329,15 @@ namespace GxMcp.Worker.Services
             if (requestedContent != null)
                 requestedContent = CanonicalizeStructureDomainTypes(requestedContent, finalSource, target, partName, typeFilter);
 
+            // Issue #1171: a visual part may bind an attribute or variable by name, which the SDK stores as its key.
+            BindingKeyLookup bindingKeys = WebFormXmlHelper.IsVisualPart(partName) && _objectService != null
+                ? LayoutBindingKeys.Deferred(() => _objectService.FindObject(target, typeFilter))
+                : null;
+
             if (requestedContent != null)
                 parsed = ApplyTextVerificationReceipt(parsed, target, partName, priorSource,
                     requestedContent, finalSource, finalVersionToken, verificationReadTruncated,
-                    verificationReadFailure, verifyMode, isDryRun, requireObjectSave);
+                    verificationReadFailure, verifyMode, isDryRun, requireObjectSave, bindingKeys);
 
             // issue #31.2: when the write left the persisted content byte-identical to the
             // prior content, this was a no-op — surface WriteNoChange instead of WriteApplied
@@ -355,7 +360,7 @@ namespace GxMcp.Worker.Services
                     // false-alarm); absence of the flag means "verify via persistedSnippet".
                     bool? requestedApplied = null;
                     if (requestedContent != null)
-                        requestedApplied = EvaluatePersistedVerification(requestedContent, finalSource, verificationReadTruncated, verificationReadFailure, verifyMode, partName).Matches;
+                        requestedApplied = EvaluatePersistedVerification(requestedContent, finalSource, verificationReadTruncated, verificationReadFailure, verifyMode, partName, bindingKeys).Matches;
 
                     if (requestedApplied == true)
                     {
@@ -402,7 +407,8 @@ namespace GxMcp.Worker.Services
         // comparison and lets synchronous and asynchronous callers share evidence.
         internal static JObject ApplyTextVerificationReceipt(JObject response, string target,
             string part, string before, string requested, string actual, string versionToken,
-            bool truncated, string readFailure, string verifyMode, bool dryRun = false, bool requireObjectSave = false)
+            bool truncated, string readFailure, string verifyMode, bool dryRun = false, bool requireObjectSave = false,
+            BindingKeyLookup bindingKeys = null)
         {
             string code = response["code"]?.ToString();
             bool successful = string.Equals(response["status"]?.ToString(), "ok", StringComparison.OrdinalIgnoreCase)
@@ -429,7 +435,7 @@ namespace GxMcp.Worker.Services
             // (and the caller) find them whatever the verification outcome.
             if (response[CreatedGlobalsField] == null && response["result"]?[CreatedGlobalsField] != null)
                 response[CreatedGlobalsField] = response["result"][CreatedGlobalsField].DeepClone();
-            var verification = EvaluatePersistedVerification(requested, actual, truncated, readFailure, verifyMode, part);
+            var verification = EvaluatePersistedVerification(requested, actual, truncated, readFailure, verifyMode, part, bindingKeys);
             bool known = !verification.IsIndeterminate;
             bool unchanged = known && before != null && string.Equals(before, actual, StringComparison.Ordinal);
             var diff = BuildPersistenceDiff(requested, actual, verification, known);
@@ -921,7 +927,8 @@ namespace GxMcp.Worker.Services
             string requested,
             string persisted,
             bool readTruncated,
-            string readFailure, string verifyMode = null, string partName = "Source")
+            string readFailure, string verifyMode = null, string partName = "Source",
+            BindingKeyLookup bindingKeys = null)
         {
             if (readTruncated)
             {
@@ -977,13 +984,13 @@ namespace GxMcp.Worker.Services
                 };
             }
 
-            bool matches = !exact && (TextPersistenceVerifier.Evaluate(requested, persisted, mode, partName).Matches
+            bool matches = !exact && (TextPersistenceVerifier.Evaluate(requested, persisted, mode, partName, bindingKeys).Matches
                 || WhitespaceInsensitiveEquals(persisted, requested)
                 // Scoped to Variables, where line order is not content. See the note on
                 // the comparator: a set comparison is unsound for an ordered part.
                 || (DeclarationOrderIsNotContent(partName)
                     && VariablesDeclarationSetEquals(requested, persisted))
-                || XmlEquivalentWhenApplicable(persisted, requested));
+                || XmlEquivalentWhenApplicable(persisted, requested, bindingKeys));
             string reason = ModuleQualificationEquals(persisted, requested) ? "moduleQualification"
                 : matches ? "normalization" : "contentMismatch";
             return new PersistedVerificationResult { State = matches ? "verified" : "mismatch", Reason = reason, Matches = matches };
@@ -1057,12 +1064,12 @@ namespace GxMcp.Worker.Services
         private static bool DeclarationOrderIsNotContent(string partName)
             => string.Equals(partName, "Variables", StringComparison.OrdinalIgnoreCase);
 
-        private static bool XmlEquivalentWhenApplicable(string a, string b)
+        private static bool XmlEquivalentWhenApplicable(string a, string b, BindingKeyLookup bindingKeys = null)
         {
             if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
             if (!a.TrimStart().StartsWith("<", StringComparison.Ordinal)
                 || !b.TrimStart().StartsWith("<", StringComparison.Ordinal)) return false;
-            return XmlEquivalence.AreEquivalent(a, b, out _);
+            return XmlEquivalence.AreEquivalent(a, b, XmlEquivalenceOptions.Strict.WithBindingKeys(bindingKeys), out _);
         }
 
         // issue #36.6 — compare two content blobs ignoring all whitespace differences, so a
