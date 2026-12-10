@@ -90,7 +90,7 @@ namespace GxMcp.Worker.Services
                 // action=build) compiles the object but does NOT publish the generated .aspx
                 // to that vroot, so the page opened here may not reflect a recent MCP edit.
                 const string deploymentNote =
-                    "This URL is served by the IIS virtual directory (its own vroot), which reflects the last FULL deploy — not necessarily your most recent MCP build. Fast-path builds (genexus_lifecycle action=build) compile+targeted-deploy but skip publishing the .aspx to the vroot. If the page looks stale, run genexus_lifecycle action=build with deploy=true (or action=rebuild), or publish from the GeneXus IDE (F5 / Run).";
+                    "This URL is served by the IIS virtual directory (its own vroot), which reflects the last FULL deploy — not necessarily your most recent MCP build. Fast-path builds (genexus_lifecycle action=build) compile+targeted-deploy but skip publishing the .aspx to the vroot. If the page looks stale, run a targeted genexus_lifecycle action=build target=<Type>:<Name> deploy=true includeCallees=none, or publish from the GeneXus IDE (F5 / Run). Do not use action=rebuild: it ignores the target and regenerates the whole KB.";
 
                 // dryRun: return the resolved URL without performing GAM login.
                 if (dryRun)
