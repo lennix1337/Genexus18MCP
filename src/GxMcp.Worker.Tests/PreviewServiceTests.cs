@@ -196,6 +196,20 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void PreviewSync_DeploymentNote_RecommendsTargetedBuildNeverRebuild()
+        {
+            var dir = TempDir();
+            var runner = new FakeRunner { WhichResult = null };
+            var svc = new PreviewService(null, null, runner, Path.Combine(dir, "preview.config.json"), dir);
+
+            var note = svc.PreviewSync("AnyPanel", null, "auto", false, 0, new[] { "html" }, false, false)["deploymentNote"]?.ToString();
+            Assert.Contains("target=<Type>:<Name>", note);
+            Assert.Contains("includeCallees=none", note);
+            Assert.Contains("Do not use action=rebuild", note);
+            Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(note, "action=rebuild").Count);
+        }
+
+        [Fact]
         public void PreviewSync_ReturnsAuthRequiredWhenSnapshotShowsLogin()
         {
             var dir = TempDir();

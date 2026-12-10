@@ -33,7 +33,8 @@ namespace GxMcp.Worker.Tests
             string note = DryRunPreview(MakeSvc())["deploymentNote"]?.ToString();
             Assert.Contains("target=<Type>:<Name>", note);
             Assert.Contains("includeCallees=none", note);
-            Assert.DoesNotContain("or action=rebuild", note);
+            Assert.Contains("Do not use action=rebuild", note);
+            Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(note, "action=rebuild").Count);
         }
 
         [Fact]
