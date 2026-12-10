@@ -107,7 +107,9 @@ namespace GxMcp.Gateway
                 if (existing != null && IsLiveGateway(existing))
                 {
                     throw new InvalidOperationException(
-                        $"Worker ownership is already held by gateway PID {existing.GatewayPid} for this checkout and KB.");
+                        $"Worker ownership is already held by gateway PID {existing.GatewayPid} for this checkout and KB. "
+                        + "If that gateway is a leftover of a closed client, end process "
+                        + existing.GatewayPid + " and retry.");
                 }
 
                 if (existing != null)
