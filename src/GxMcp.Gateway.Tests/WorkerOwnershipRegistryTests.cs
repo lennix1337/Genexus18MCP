@@ -70,6 +70,21 @@ namespace GxMcp.Gateway.Tests
         }
 
         [Fact]
+        public void HeldReservation_RefusalNamesTheGatewayAndHowToRecover()
+        {
+            string identity = Guid.NewGuid().ToString("N");
+            string worker = Path.Combine(Path.GetTempPath(), identity, "worker.exe");
+            string kb = Path.Combine(Path.GetTempPath(), identity, "kb");
+            using var lease = WorkerOwnershipRegistry.Acquire(worker, kb);
+
+            var ex = Assert.Throws<InvalidOperationException>(() => WorkerOwnershipRegistry.Acquire(worker, kb));
+
+            string pid = Environment.ProcessId.ToString();
+            Assert.Contains("gateway PID " + pid, ex.Message);
+            Assert.Contains("end process " + pid, ex.Message);
+        }
+
+        [Fact]
         public void ProcessIdentity_RejectsPidReuseOrDifferentStartTime()
         {
             using (var process = Process.GetCurrentProcess())
