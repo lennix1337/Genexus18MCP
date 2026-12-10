@@ -1744,7 +1744,8 @@ namespace GxMcp.Gateway
             string? outerStatus = workerEnvelope["status"]?.ToString();
             if (string.Equals(outerStatus, "Error", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(outerStatus, "Running", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(outerStatus, "Cancelled", StringComparison.OrdinalIgnoreCase))
+                || string.Equals(outerStatus, "Cancelled", StringComparison.OrdinalIgnoreCase)
+                || IsRefusedBuildPlan(outerStatus, workerEnvelope["code"]?.ToString()))
             {
                 return false;
             }
@@ -1774,12 +1775,27 @@ namespace GxMcp.Gateway
             if (string.Equals(innerStatus, "Error", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(innerStatus, "Running", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(innerStatus, "Cancelled", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(innerStatus, "Failed", StringComparison.OrdinalIgnoreCase))
+                || string.Equals(innerStatus, "Failed", StringComparison.OrdinalIgnoreCase)
+                || IsRefusedBuildPlan(innerStatus, resultObj["code"]?.ToString()))
             {
                 return false;
             }
 
             return true;
+        }
+
+        // The worker refuses these build plans before any task starts; the job must not read as succeeded.
+        private static bool IsRefusedBuildPlan(string? status, string? code)
+        {
+            foreach (string refusal in new[] { "BuildTargetUnresolved", "BuildTargetAmbiguous", "BuildPlanTooLarge" })
+            {
+                if (string.Equals(status, refusal, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(code, refusal, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }
