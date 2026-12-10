@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- **`genexus_variable action=add` now warns when `basedOn=<Name>` binds a Domain that shadows a differently shaped Attribute of the same name.** The result of `VariableAdded` (and each added item of the batch `variables` form) carries `warnings[]` with `DomainShadowsAttribute`, both shapes (for example `Numeric(4)` against `Numeric(10)`) and the `basedOnAttribute=<Name>` alternative that binds the Attribute; the add itself is not blocked, because a variable that follows a narrower Domain can cut values taken from the Attribute without any notice ([#1174](https://github.com/lennix1337/Genexus18MCP/issues/1174)).
 - **`genexus_run_object` and `genexus_preview` no longer suggest `action=rebuild` in `deploymentNote`.** That action ignores the target and regenerates the whole KB, which takes hours on a large one; the note now recommends a targeted `action=build target=<Type>:<Name> deploy=true includeCallees=none` and warns against `rebuild`.
 - **A build refused for its targets no longer ends the background job as `succeeded` (#1173).** When the worker answers `BuildTargetUnresolved`, `BuildTargetAmbiguous` or `BuildPlanTooLarge`, nothing was built; the job now ends `failed` instead of reporting success.
 - `genexus_wwp action=add_grid_variable` accepts an optional zero-based `position` among existing grid columns. Omitting it still appends; `before` takes precedence. An index outside `0..columnCount` returns `InvalidGridColumnPosition` ([#1146](https://github.com/lennix1337/Genexus18MCP/issues/1146), item 3).

@@ -444,6 +444,27 @@ namespace GxMcp.Worker.Services
             public int Decimals { get; set; }
         }
 
+        // issue #1174: compares the bound Domain with a same-named Attribute (module qualifier
+        // stripped). Null when there is no such Attribute, the shapes agree, or the lookup fails.
+        private static JObject DomainShadowWarning(global::Artech.Architecture.Common.Objects.KBModel model, ExpectedDomainBinding binding)
+        {
+            try
+            {
+                string name = (binding.DomainName ?? string.Empty).Trim();
+                int dot = name.LastIndexOf('.');
+                if (dot >= 0) name = name.Substring(dot + 1);
+                var attr = VariableInjector.FindAttribute(model, name);
+                if (attr == null) return null;
+                return DomainAttributeShadow.Warning(name, binding.EffectiveType.ToString(), binding.Length, binding.Decimals,
+                    attr.Type.ToString(), (int)attr.Length, (int)attr.Decimals);
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug("[DOMAIN-SHADOW] Attribute lookup failed for " + binding.DomainName + ": " + ex.Message);
+                return null;
+            }
+        }
+
         internal sealed class ExpectedAttributeBinding
         {
             public string VarName { get; set; }
@@ -858,6 +879,11 @@ namespace GxMcp.Worker.Services
                             var verifiedObjectBinding = objectBindingEvidence.OfType<JObject>().FirstOrDefault(e =>
                                 string.Equals(e["name"]?.ToString()?.TrimStart('&'), persistedName, StringComparison.OrdinalIgnoreCase));
                             if (verifiedObjectBinding != null) outcome["objectBinding"] = verifiedObjectBinding.DeepClone();
+                            // issue #1174: same non-blocking Domain-vs-Attribute shape warning as the single add.
+                            var domainBinding = domainBound.FirstOrDefault(b =>
+                                string.Equals(b.VarName?.TrimStart('&'), persistedName, StringComparison.OrdinalIgnoreCase));
+                            var shadowWarning = domainBinding == null ? null : DomainShadowWarning(varPart.Model, domainBinding);
+                            if (shadowWarning != null) outcome["warnings"] = new JArray(shadowWarning);
                         }
                     }
                     var dimensionErr = VerifyBatchVariableDimensionsPersisted(target, variables, addedNames);
@@ -1510,6 +1536,20 @@ namespace GxMcp.Worker.Services
                 {
                     addedResult["dimensions"] = dimensions;
                     addedResult["dimensionSizes"] = dimensionSizes?.DeepClone();
+                }
+                // issue #1174: a Domain bound by basedOn that shadows a differently shaped
+                // Attribute of the same name truncates values at runtime. Warn, never block.
+                if (string.IsNullOrWhiteSpace(basedOnAttribute) && domainBound.Count > 0)
+                {
+                    var singleBinding = domainBound.FirstOrDefault(b =>
+                        string.Equals(b.VarName?.TrimStart('&'), varName.TrimStart('&'), StringComparison.OrdinalIgnoreCase));
+                    var shadowWarning = singleBinding == null ? null : DomainShadowWarning(varPart.Model, singleBinding);
+                    if (shadowWarning != null)
+                    {
+                        var warnings = addedResult["warnings"] as JArray ?? new JArray();
+                        warnings.Add(shadowWarning);
+                        addedResult["warnings"] = warnings;
+                    }
                 }
                 return McpResponse.Ok(target: target, code: "VariableAdded", result: addedResult);
             }
