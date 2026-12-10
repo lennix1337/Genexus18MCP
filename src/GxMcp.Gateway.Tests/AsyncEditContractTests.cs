@@ -195,6 +195,19 @@ namespace GxMcp.Gateway.Tests
             Assert.False(Program.IsSuccessfulBackgroundToolCompletion(workerEnvelope));
         }
 
+        [Theory]
+        [InlineData("BuildTargetUnresolved", false)]
+        [InlineData("BuildTargetUnresolved", true)]
+        [InlineData("BuildTargetAmbiguous", false)]
+        [InlineData("BuildPlanTooLarge", true)]
+        public void IsSuccessfulBackgroundToolCompletion_RejectsRefusedBuildPlan(string status, bool nested)
+        {
+            var refusal = new JObject { ["status"] = status, ["code"] = status };
+            var workerEnvelope = nested ? new JObject { ["status"] = "ok", ["result"] = refusal } : refusal;
+
+            Assert.False(Program.IsSuccessfulBackgroundToolCompletion(workerEnvelope));
+        }
+
         [Fact]
         public void IsSuccessfulBackgroundToolCompletion_RejectsCancelledObjectTextResult()
         {
