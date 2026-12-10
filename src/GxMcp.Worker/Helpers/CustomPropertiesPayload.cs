@@ -92,7 +92,11 @@ namespace GxMcp.Worker.Helpers
         /// variable ("&amp;name") in one payload equals the key the SDK resolved it to ("var:5") in the other: an XPZ names the
         /// variables of a custom property and the SDK stores their keys when it imports the form.
         /// </summary>
-        internal static bool SemanticallyEqual(string left, string right, bool variableMayBeResolved)
+        /// <param name="sameBinding">Issue #1171: given a property name and its two values (trimmed), true when the values
+        /// are the same binding, one named and one stored as its key. A layout names the attributes of a dynamic combo
+        /// (<c>ControlItemValues</c>, <c>ControlItemDescription</c>) in this payload and the SDK stores their keys. Null adds no rule.</param>
+        internal static bool SemanticallyEqual(string left, string right, bool variableMayBeResolved,
+            Func<string, string, string, bool> sameBinding = null)
         {
             if (string.Equals(left, right, StringComparison.Ordinal)) return true;
             if (!TryParse(left, out var l) || !TryParse(right, out var r) || l == null || r == null) return false;
@@ -104,7 +108,10 @@ namespace GxMcp.Worker.Helpers
             foreach (var property in l.Properties)
             {
                 if (!rightByName.TryGetValue(property.Key, out string other)) return false;
-                if (!ValuesEqual(property.Value, other, variableMayBeResolved)) return false;
+                if (ValuesEqual(property.Value, other, variableMayBeResolved)) continue;
+                if (sameBinding != null
+                    && sameBinding(property.Key, CanonicalXmlOrText(property.Value), CanonicalXmlOrText(other))) continue;
+                return false;
             }
             return true;
         }
