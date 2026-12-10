@@ -28,6 +28,15 @@ namespace GxMcp.Worker.Tests
             => (JObject)JObject.Parse(svc.Resolve("Home", null, null, dryRun: true))["result"]["preview"];
 
         [Fact]
+        public void Resolve_DeploymentNote_RecommendsTargetedBuildNeverRebuild()
+        {
+            string note = DryRunPreview(MakeSvc())["deploymentNote"]?.ToString();
+            Assert.Contains("target=<Type>:<Name>", note);
+            Assert.Contains("includeCallees=none", note);
+            Assert.DoesNotContain("or action=rebuild", note);
+        }
+
+        [Fact]
         public void Resolve_NoUserBaseUrl_UsesEnvironmentWebRoot()
         {
             var p = DryRunPreview(MakeSvc());
