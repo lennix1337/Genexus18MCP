@@ -460,7 +460,8 @@ namespace GxMcp.Worker.Helpers
             {
                 if (n is XText t)
                 {
-                    if (string.IsNullOrWhiteSpace(t.Value)) continue;
+                    // A non-breaking space (&#160;) between controls renders as spacing: it is content, not layout whitespace.
+                    if (string.IsNullOrWhiteSpace(t.Value) && t.Value.IndexOf('\u00A0') < 0) continue;
                     yield return t;
                 }
                 else if (n is XComment) continue;
