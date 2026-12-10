@@ -123,16 +123,25 @@ namespace GxMcp.Worker.Helpers
         }
 
         /// <summary>
-        /// The hint for a refused <c>visibleCondition</c>/<c>condition</c> on a <c>userAction</c>: the typed
-        /// <c>genexus_wwp update_action</c> sets them (<c>visibleWhen</c>/<c>enabledWhen</c>) without raw XML.
-        /// Null when the refusal is about something else.
+        /// The hint for a refused <c>visibleCondition</c>/<c>condition</c> on a WorkWithPlus action. Issue #1146
+        /// item 4: the WorkWithPlus specification declares no <c>visibleCondition</c> for actions (releases
+        /// 16.1.2 to 16.2.2 checked), only <c>condition</c>, which enables the action, and the responsive
+        /// <c>cellVisible_*</c> flags, so the hint must not send the caller to a typed action that stores the
+        /// same attribute. Null when the refusal is about something else.
         /// </summary>
-        internal static string ActionConditionHint(IReadOnlyList<DiscardedAttribute> discarded) =>
-            discarded != null && discarded.Any(d => string.Equals(d.Element, "userAction", StringComparison.OrdinalIgnoreCase)
-                && (string.Equals(d.Attribute, "visibleCondition", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(d.Attribute, "condition", StringComparison.OrdinalIgnoreCase)))
-                ? "A userAction's visibleCondition and condition are set by genexus_wwp action=update_action with visibleWhen and enabledWhen (dryRun first), not by raw PatternInstance XML."
-                : null;
+        internal static string ActionConditionHint(IReadOnlyList<DiscardedAttribute> discarded)
+        {
+            if (discarded == null) return null;
+            if (discarded.Any(d => IsAction(d.Element) && string.Equals(d.Attribute, "visibleCondition", StringComparison.OrdinalIgnoreCase)))
+                return "A WorkWithPlus action has no visibility condition: its specification declares condition, which enables the action (per row in a grid) and is set by genexus_wwp action=update_action with enabledWhen (dryRun first), and the responsive cellVisible_* flags. To show or hide the action by a condition, set the Visible property of its control in the host's events.";
+            if (discarded.Any(d => IsAction(d.Element) && string.Equals(d.Attribute, "condition", StringComparison.OrdinalIgnoreCase)))
+                return "A userAction's condition is set by genexus_wwp action=update_action with enabledWhen (dryRun first), not by raw PatternInstance XML.";
+            return null;
+        }
+
+        private static bool IsAction(string element) =>
+            string.Equals(element, "userAction", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(element, "standardAction", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>The refusal text and the first element's <c>verifyDiff</c>, in the shape a failed verification uses.</summary>
         internal static JObject Describe(IReadOnlyList<DiscardedAttribute> discarded, string patternName)
