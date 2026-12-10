@@ -174,7 +174,7 @@
           },
           "visibleWhen": {
             "type": "string",
-            "description": "Condition expression for action…"
+            "description": "Not supported by WWP actions; refused."
           },
           "icon": {
             "type": "string",

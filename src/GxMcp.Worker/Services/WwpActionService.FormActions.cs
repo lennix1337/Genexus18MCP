@@ -38,6 +38,9 @@ namespace GxMcp.Worker.Services
             if (previewMutation["error"] != null)
                 return McpResponse.Err(code: previewMutation["code"]?.ToString() ?? "WwpFormActionInvalid",
                     message: previewMutation["error"].ToString(), target: target, extra: previewMutation);
+            // Issue #1146 item 4: the native save below would hand an undeclared attribute (visibleWhen) to the SDK.
+            string undeclared = RefuseUndeclaredAttributes(target, "add_user_action", instance, beforeDocument, previewDocument);
+            if (undeclared != null) return undeclared;
 
             JObject before = Project(beforeDocument);
             JObject after = Project(previewDocument);

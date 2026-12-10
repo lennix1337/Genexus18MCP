@@ -437,7 +437,7 @@
             "type": "boolean"
           },
           "visibleWhen": {
-            "description": "Condition expression for action…",
+            "description": "Not supported by WWP actions; refused.",
             "type": "string"
           }
         },

@@ -155,10 +155,32 @@ namespace GxMcp.Worker.Tests
             var other = new DiscardedAttribute { Element = "attribute", Attribute = "controlLoadDataDynamically" };
 
             Assert.Contains("update_action", PatternSdkAttributeCheck.ActionConditionHint(new[] { other, action }));
-            Assert.Contains("visibleWhen", PatternSdkAttributeCheck.ActionConditionHint(new[] { action }));
             Assert.Null(PatternSdkAttributeCheck.ActionConditionHint(new[] { other }));
             Assert.Null(PatternSdkAttributeCheck.ActionConditionHint(null));
             Assert.NotNull(PatternSdkAttributeCheck.ActionConditionHint(new[] { new DiscardedAttribute { Element = "UserAction", Attribute = "Condition" } }));
+        }
+
+        // Issue #1146 item 4: no WorkWithPlus release declares visibleCondition for an action, so visibleWhen (which
+        // update_action stores as that attribute) cannot be the way out of this refusal. The hint names what exists.
+        [Fact]
+        public void ARefusedActionVisibleCondition_ExplainsThatActionsHaveNone_InsteadOfPointingBackToVisibleWhen()
+        {
+            foreach (string element in new[] { "userAction", "standardAction" })
+            {
+                string hint = PatternSdkAttributeCheck.ActionConditionHint(new[] { new DiscardedAttribute { Element = element, Attribute = "visibleCondition" } });
+
+                Assert.NotNull(hint);
+                Assert.DoesNotContain("visibleWhen", hint);
+                Assert.Contains("no visibility condition", hint);
+                Assert.Contains("enabledWhen", hint);
+                Assert.Contains("cellVisible_", hint);
+                Assert.Contains("Visible property", hint);
+            }
+
+            string condition = PatternSdkAttributeCheck.ActionConditionHint(new[] { new DiscardedAttribute { Element = "userAction", Attribute = "condition" } });
+            Assert.Contains("enabledWhen", condition);
+            Assert.DoesNotContain("visibleWhen", condition);
+            Assert.DoesNotContain("no visibility condition", condition);
         }
 
         [Fact]

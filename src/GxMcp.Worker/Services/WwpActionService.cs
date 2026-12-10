@@ -384,6 +384,8 @@ namespace GxMcp.Worker.Services
                             ["operation"] = operation,
                             ["saved"] = false
                         });
+                string undeclared = RefuseUndeclaredAttributes(target, operation, instance, beforeDocument, afterDocument);
+                if (undeclared != null) return undeclared;
 
                 if (dryRun)
                     return McpResponse.Ok(target: target, code: "DryRun", result: new JObject
@@ -626,6 +628,65 @@ namespace GxMcp.Worker.Services
                     ["rollback"] = rollback
                 });
         }
+
+        /// <summary>
+        /// Issue #1146 item 4: refuses, in the preview as in the write, an operation that would give the instance an
+        /// attribute the installed WorkWithPlus specification does not declare. The pattern deserializer keeps only
+        /// declared attributes: the generic write refused such an edit (PatternAttributeNotInSdkSpecification) after a
+        /// dry run that accepted it, and the native route left it to the SDK. visibleWhen was the case: it is stored as
+        /// an action's visibleCondition, which no WorkWithPlus release declares. Same code and text as the write-time
+        /// refusal. Null when the operation introduces no such attribute or the specification cannot be read (the
+        /// write-time check then decides, as before).
+        /// </summary>
+        private string RefuseUndeclaredAttributes(string target, string operation, KBObject instance,
+            XDocument before, XDocument after)
+        {
+            List<DiscardedAttribute> introduced = IntroducedUndeclaredAttributes(before, after,
+                _patterns.TryGetSpecView(instance, "PatternInstance"));
+            if (introduced.Count == 0) return null;
+            JObject description = PatternSdkAttributeCheck.Describe(introduced, "WorkWithPlus");
+            return McpResponse.Err(code: "PatternAttributeNotInSdkSpecification",
+                message: (string)description["message"],
+                hint: PatternSdkAttributeCheck.ActionConditionHint(introduced)
+                    ?? "Use the attribute names the pattern specification declares.",
+                target: target,
+                extra: new JObject
+                {
+                    ["operation"] = operation,
+                    ["saved"] = false,
+                    ["verifyDiff"] = description["verifyDiff"]
+                });
+        }
+
+        /// <summary>
+        /// The undeclared attributes <paramref name="after"/> holds that <paramref name="before"/> did not: what this
+        /// operation would introduce. An attribute the instance already carried is not refused here (counted per
+        /// element name, attribute and value, so an insertion that shifts element positions does not make it new).
+        /// </summary>
+        internal static List<DiscardedAttribute> IntroducedUndeclaredAttributes(XDocument before, XDocument after,
+            IPatternSpecView spec)
+        {
+            Func<string, string> suggest = name => WwpComboProperties.Suggest(name)?.SdkName;
+            List<DiscardedAttribute> found = PatternSdkAttributeCheck.Find(after, spec, suggest);
+            if (found.Count == 0) return found;
+            var carried = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (DiscardedAttribute held in PatternSdkAttributeCheck.Find(before, spec, suggest))
+            {
+                carried.TryGetValue(UndeclaredKey(held), out int count);
+                carried[UndeclaredKey(held)] = count + 1;
+            }
+            var introduced = new List<DiscardedAttribute>();
+            foreach (DiscardedAttribute candidate in found)
+            {
+                string key = UndeclaredKey(candidate);
+                if (carried.TryGetValue(key, out int left) && left > 0) { carried[key] = left - 1; continue; }
+                introduced.Add(candidate);
+            }
+            return introduced;
+        }
+
+        private static string UndeclaredKey(DiscardedAttribute attribute)
+            => attribute.Element + "\u0001" + attribute.Attribute + "\u0001" + attribute.Value;
 
         private static void LogGridColumnWriteFailure(string target, string operation, JObject write)
         {
@@ -960,11 +1021,14 @@ namespace GxMcp.Worker.Services
                 ["caption"] = Attr(action, "caption"),
                 ["procedure"] = Attr(action, "gxobject"),
                 ["condition"] = Attr(action, "condition"),
-                ["visibleCondition"] = Attr(action, "visibleCondition"),
                 ["icon"] = Attr(action, "image"),
                 ["confirmation"] = Attr(action, "confirmMessage"),
                 ["multipleSelection"] = Attr(action, "multiRowSelection")
             };
+            // Issue #1146 item 4: no WorkWithPlus release declares visibleCondition for an action. Listing it,
+            // empty, on every action advertised a property the pattern cannot store; show it only where one is held.
+            string visibleCondition = Attr(action, "visibleCondition");
+            if (!string.IsNullOrEmpty(visibleCondition)) result["visibleCondition"] = visibleCondition;
             if (deriveEvent && Is(action, "userAction"))
             {
                 if (string.IsNullOrEmpty(Attr(action, "gxobject"))) result["event"] = "Do" + name;
