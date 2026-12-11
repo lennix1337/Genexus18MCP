@@ -132,6 +132,32 @@ function Test-RustLanesFailClosed([string]$Workflow) {
 
 Assert-Policy (@(Test-RustLanesFailClosed $ci).Count -eq 0) ('Rust lanes: ' + (@(Test-RustLanesFailClosed $ci) -join '; '))
 
+# cargo-audit comes from one composite action that pins the version and verifies its SHA-256; both Rust lanes must use it.
+$cargoAuditAction = Get-Content -LiteralPath (Join-Path $root '.github/actions/install-cargo-audit/action.yml') -Raw
+
+function Test-CargoAuditInstall([string]$Workflow, [string]$Action) {
+    $errors = @()
+    foreach ($job in @('rust', 'rust-engine')) {
+        $block = Get-JobBlock $Workflow $job
+        if ($null -eq $block) { $errors += "job $job is missing"; continue }
+        if ($block -notmatch '(?m)^\s*uses:\s*\./\.github/actions/install-cargo-audit\s*$') { $errors += "$job does not use the install-cargo-audit action" }
+        if ($block -match 'cargo-audit@|tool:\s*cargo-audit') { $errors += "$job installs cargo-audit outside the pinned action" }
+    }
+    if ($Action -notmatch "(?m)^\s*\`$version = '\d+\.\d+\.\d+'") { $errors += 'the action does not pin a cargo-audit version' }
+    if ($Action -notmatch "(?m)^\s*\`$sha256 = '[0-9a-f]{64}'") { $errors += 'the action does not pin a SHA-256' }
+    if ($Action -notmatch 'Get-FileHash -Algorithm SHA256 \$zip[\s\S]*throw') { $errors += 'the action does not fail on a SHA-256 mismatch' }
+    if ($Action -notmatch 'GITHUB_PATH') { $errors += 'the action does not add cargo-audit to PATH' }
+    return $errors
+}
+
+Assert-Policy (@(Test-CargoAuditInstall $ci $cargoAuditAction).Count -eq 0) ('cargo-audit install: ' + (@(Test-CargoAuditInstall $ci $cargoAuditAction) -join '; '))
+$inlineInstall = $ci -replace 'uses: \./\.github/actions/install-cargo-audit', 'uses: taiki-e/install-action@0000000000000000000000000000000000000000'
+Assert-Policy (@(Test-CargoAuditInstall $inlineInstall $cargoAuditAction | Where-Object { $_ -like '*does not use the install-cargo-audit action*' }).Count -eq 2) 'a Rust lane that bypasses the cargo-audit action was not detected.'
+$noThrow = $cargoAuditAction -replace "if \(\(Get-FileHash[^\r\n]*\r?\n", ''
+Assert-Policy (@(Test-CargoAuditInstall $ci $noThrow) -contains 'the action does not fail on a SHA-256 mismatch') 'a cargo-audit action without a checksum check was not detected.'
+$unpinned = $cargoAuditAction -replace "\`$sha256 = '[0-9a-f]{64}'", "`$sha256 = ''"
+Assert-Policy (@(Test-CargoAuditInstall $ci $unpinned) -contains 'the action does not pin a SHA-256') 'an unpinned cargo-audit SHA-256 was not detected.'
+
 # Mutations: the Rust-lane checks above must be able to fail. The first is the workflow as it was before the fix.
 $legacyRustEngineJob = @'
   rust-engine:
