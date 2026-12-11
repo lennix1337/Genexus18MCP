@@ -314,7 +314,9 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$version/cargo-audit-x86_64-pc-windows-msvc-v$version.zip" -OutFile $zip
           if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() -ne $sha256) { throw 'cargo-audit checksum mismatch.' }
           Expand-Archive -Path $zip -DestinationPath $dir -Force
-          (Join-Path $dir "cargo-audit-x86_64-pc-windows-msvc-v$version") >> $env:GITHUB_PATH
+          $bin = Join-Path $dir "cargo-audit-x86_64-pc-windows-msvc-v$version"
+          if (-not (Test-Path (Join-Path $bin 'cargo-audit.exe'))) { throw 'cargo-audit.exe not found in the archive.' }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - name: Audit gxwire dependencies
         shell: pwsh
@@ -391,7 +393,9 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$version/cargo-audit-x86_64-pc-windows-msvc-v$version.zip" -OutFile $zip
           if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() -ne $sha256) { throw 'cargo-audit checksum mismatch.' }
           Expand-Archive -Path $zip -DestinationPath $dir -Force
-          (Join-Path $dir "cargo-audit-x86_64-pc-windows-msvc-v$version") >> $env:GITHUB_PATH
+          $bin = Join-Path $dir "cargo-audit-x86_64-pc-windows-msvc-v$version"
+          if (-not (Test-Path (Join-Path $bin 'cargo-audit.exe'))) { throw 'cargo-audit.exe not found in the archive.' }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - name: Audit gx-engine dependencies
         shell: pwsh
