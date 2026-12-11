@@ -301,7 +301,8 @@ jobs:
         run: cargo test --manifest-path src/gxwire/Cargo.toml --locked
 
       # Advisory audit of the locked dependency graph (RustSec); the install is checksum-pinned.
-      - uses: ./.github/actions/install-cargo-audit
+      - name: Install cargo-audit
+        uses: ./.github/actions/install-cargo-audit
 
       - name: Audit gxwire dependencies
         shell: pwsh
@@ -365,7 +366,8 @@ jobs:
         run: cargo test --doc --manifest-path src/gx-engine/Cargo.toml --locked
 
       # Advisory audit of the locked dependency graph (RustSec); the install is checksum-pinned.
-      - uses: ./.github/actions/install-cargo-audit
+      - name: Install cargo-audit
+        uses: ./.github/actions/install-cargo-audit
 
       - name: Audit gx-engine dependencies
         shell: pwsh

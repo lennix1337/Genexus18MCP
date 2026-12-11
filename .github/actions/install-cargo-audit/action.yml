@@ -1,7 +1,8 @@
 name: Install cargo-audit
 description: >-
-  Installs cargo-audit from a checksum-pinned RustSec release (Windows x64), so nothing is
-  compiled per run. The install action fails on the Windows runner for this zip (no unzip).
+  Windows x64 runners only. Downloads the prebuilt cargo-audit zip from a RustSec release and
+  verifies its SHA-256, so nothing is compiled per run. A manual download is used because
+  taiki-e/install-action needs unzip for this archive, which the Windows runner lacks.
 runs:
   using: composite
   steps:
