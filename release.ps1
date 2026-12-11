@@ -1042,6 +1042,16 @@ $CloseIssues = @($releaseIssueRecords | ForEach-Object { [int]$_.number } | Sele
 $statusState.issues.validated = @($releaseIssueRecords | ForEach-Object { [int]$_.number })
 Write-ReleaseStatus -Phase 'release-issues-validated' -State 'running'
 
+# Build once before any version bump, commit or tag: a broken toolchain or build cache
+# then stops the release here, with nothing to undo. A dry run rehearses the flow with
+# stubs and never builds.
+if (-not $SkipBuild -and -not $DryRun) {
+    Step "Build preflight (build.ps1, before any release change)"
+    & pwsh -NoProfile -File (Join-Path $root 'build.ps1') -RequireEngineBinaries
+    if ($LASTEXITCODE -ne 0) { Fail "Build preflight failed (build.ps1 exit $LASTEXITCODE); nothing was bumped, committed or tagged." }
+    Ok 'Build preflight passed.'
+}
+
 # Keep release-facing version, SDK-major, and documentation metadata in sync
 # before the dirty-tree gate. A clean release can therefore repair generated
 # metadata and include it in the release commit automatically.
