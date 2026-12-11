@@ -1,4 +1,4 @@
-# GeneXus MCP - Build & Deploy Script
+﻿# GeneXus MCP - Build & Deploy Script
 # ==========================================
 
 [CmdletBinding()]
@@ -316,6 +316,12 @@ function Resolve-CargoExecutable {
             if ($rustupCmd) {
                 $realCargo = (& $rustupCmd.Source which cargo 2>$null | Select-Object -First 1)
                 if ($realCargo -and (Test-Path -LiteralPath $realCargo.Trim() -PathType Leaf)) {
+                    # The real cargo.exe runs `rustc` from PATH (the rustup proxy), which can pick
+                    # another toolchain than this cargo and fail with E0514; pin the matching rustc.
+                    $realRustc = (& $rustupCmd.Source which rustc 2>$null | Select-Object -First 1)
+                    if ($realRustc -and (Test-Path -LiteralPath $realRustc.Trim() -PathType Leaf)) {
+                        $env:RUSTC = $realRustc.Trim()
+                    }
                     return $realCargo.Trim()
                 }
             }
