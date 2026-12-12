@@ -975,7 +975,7 @@ This repo ships a set of **agent skills** under `.gemini/skills/` that any MCP-c
 | `frontend/design-system-builder` | Authoring custom design systems |
 | `frontend/ui-creator` | Panel/screen generation templates |
 
-Third-party skills are Apache 2.0 (see [`.gemini/skills/NOTICE.md`](.gemini/skills/NOTICE.md)). To refresh against upstream, follow the steps in `NOTICE.md`.
+Third-party skills are Apache 2.0 (see [`.gemini/skills/NOTICE.md`](.gemini/skills/NOTICE.md)). The upstream repository is no longer public; `NOTICE.md` explains the status of these copies.
 
 ### Nexus-IDE (VS Code extension — optional, not auto-installed)
 
