@@ -16,8 +16,8 @@ This Genexus18MCP repository itself remains MIT-licensed (see top-level [`LICENS
 
 ## Upstream status
 
-The `genexuslabs/genexus-skills` repository cited above no longer answers publicly (HTTP 404 checked on 2026-12-13). The bundled copies are therefore frozen snapshots: `nexa/` has not been refreshed from upstream since the September 2026 import, and no public source or license is available for newer releases.
+The `genexuslabs/genexus-skills` repository cited above no longer answers publicly (HTTP 404 checked on 2026-12-13). The bundled copies are therefore frozen snapshots: `nexa/` has not been refreshed from upstream since the import in commit `04d91f4c` (2026-09-09), and no public source or license is available for newer releases.
 
-The **GeneXus for Agents** installer ships a newer `nexa` (1.4.1 at the time of writing) and copies it into the skill folders of the user's agents. This repository does not redistribute that newer version because its license is not declared. Until GeneXus confirms redistribution terms, prefer the skill installed locally by GeneXus for Agents when it exists; the copy here is the fallback served by the Gateway as `genexus://kb/skills/nexa`.
+The **GeneXus for Agents** installer ships a newer `nexa` (1.4.1, per issue #1181) and copies it into the skill folders of the user's agents. This repository does not redistribute that newer version because its license is not declared. Until GeneXus confirms redistribution terms, prefer the skill installed locally by GeneXus for Agents when it exists; the copy here is the fallback served by the Gateway as `genexus://kb/skills/nexa`.
 
 The former manual refresh procedure (clone upstream, copy `nexa/` and `frontend/`) was removed because its source is gone. See issue #1181.
