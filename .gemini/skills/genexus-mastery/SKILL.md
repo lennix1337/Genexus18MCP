@@ -9,7 +9,7 @@ Use this skill to interact with the GeneXus KB through the MCP server in this re
 
 ## Coordination with Specialized Skills
 
-When working on complex GeneXus tasks, coordinate this "Transport" skill with "Knowledge" skills (imported from [`genexuslabs/genexus-skills`](https://github.com/genexuslabs/genexus-skills) — see [`.gemini/skills/NOTICE.md`](../NOTICE.md)):
+When working on complex GeneXus tasks, coordinate this "Transport" skill with "Knowledge" skills (imported from `genexuslabs/genexus-skills`, whose public source is gone — see [`.gemini/skills/NOTICE.md`](../NOTICE.md)):
 
 - **[Nexa](../nexa/SKILL.md)**: Authoritative reference set for GeneXus 18 objects, commands, types, properties, and modeling rules (`object-*.md`, `common-*.md`, `properties-*.md`, `global-*.md`). Load on demand — keep context minimal.
 - **[GeneXus 18 Guidelines](../genexus18-guidelines/SKILL.md)**: Local conventions and engineering rules layered on top of Nexa.
