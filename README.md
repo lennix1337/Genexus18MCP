@@ -969,7 +969,7 @@ This repo ships a set of **agent skills** under `.gemini/skills/` that any MCP-c
 |---|---|
 | `genexus-mastery` | This repository's preferred MCP workflow + multi-KB usage |
 | `genexus18-guidelines` | Local engineering rules layered on top of Nexa |
-| `nexa` | Full reference set for the primary GeneXus SDK: every object type, command, type, property — imported from the official [`genexuslabs/genexus-skills`](https://github.com/genexuslabs/genexus-skills) |
+| `nexa` | Full reference set for the primary GeneXus SDK: every object type, command, type, property — imported from the official `genexuslabs/genexus-skills` (public source no longer available, see [`.gemini/skills/NOTICE.md`](.gemini/skills/NOTICE.md)) |
 | `frontend/chameleon-controls-library` | 58 Chameleon UI component specs |
 | `frontend/mercury-design-system` | Mercury tokens, bundles, theming |
 | `frontend/design-system-builder` | Authoring custom design systems |
