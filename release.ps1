@@ -1736,7 +1736,7 @@ if ($resumeRelease) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     $pubPath = Convert-Path $publishDir
-    Get-ChildItem -Path $pubPath -Recurse | Where-Object { -not $_.PSIsContainer } | ForEach-Object {
+    Get-ChildItem -Path $pubPath -Recurse | Where-Object { -not $_.PSIsContainer -and $_.Extension -ne '.log' } | ForEach-Object {
         $relPath = $_.FullName.Substring($pubPath.Length + 1).Replace('\', '/')
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $relPath) | Out-Null
     }
