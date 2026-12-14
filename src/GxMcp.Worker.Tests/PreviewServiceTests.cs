@@ -206,7 +206,7 @@ namespace GxMcp.Worker.Tests
             Assert.Contains("target=<Type>:<Name>", note);
             Assert.Contains("includeCallees=none", note);
             Assert.Contains("Do not use action=rebuild", note);
-            Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(note, "action=rebuild").Count);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(note, "action=rebuild"));
         }
 
         [Fact]
