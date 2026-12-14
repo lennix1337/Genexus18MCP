@@ -175,7 +175,9 @@ class ReleaseManifestTests(unittest.TestCase):
             with zipfile.ZipFile(archive_path, "w") as archive:
                 for path in sorted(p for p in root.rglob("*") if p.is_file()):
                     archive.write(path, path.relative_to(root).as_posix())
-            (root / "gateway_debug.log").write_text("runtime", encoding="utf-8")
+            (root / "worker").mkdir(exist_ok=True)
+            for name in ("gateway_debug.log", "worker/DataTracing.log", "Upper.LOG"):
+                (root / name).write_text("runtime", encoding="utf-8")
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), str(root), "--version", "3.0.0-rc.1", "--archive", str(archive_path)],
                 capture_output=True,
