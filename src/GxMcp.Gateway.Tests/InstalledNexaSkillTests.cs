@@ -272,6 +272,23 @@ namespace GxMcp.Gateway.Tests
             Assert.Same(NexaSkillPack.Embedded, NexaSkillPack.Select(_profile, null));
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void EmptyReferences_RespectTreeBudgets(bool longPaths)
+        {
+            WriteSkill("version: 2.0.0");
+            string references = Path.Combine(SkillRoot, "references");
+            string namePrefix = longPaths ? new string('a', 160) : "";
+            string folder = longPaths ? Directory.CreateDirectory(Path.Combine(references, new string('b', 180))).FullName : references;
+            // Short names exhaust the entry count. Long names exhaust the cumulative encoded path size first.
+            int count = longPaths ? 1_600 : 2_049;
+            for (int i = 0; i < count; i++)
+                File.WriteAllText(Path.Combine(folder, $"{namePrefix}{i}.md"), "");
+
+            Assert.Same(NexaSkillPack.Embedded, NexaSkillPack.Select(_profile, null));
+        }
+
         [Fact]
         public void UnreadableReference_FallsBack()
         {

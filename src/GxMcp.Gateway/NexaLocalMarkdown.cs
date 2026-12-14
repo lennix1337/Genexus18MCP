@@ -8,6 +8,8 @@ namespace GxMcp.Gateway
     {
         internal const int MaxFileBytes = 1024 * 1024;
         internal const int MaxSnapshotBytes = 8 * MaxFileBytes;
+        private const int MaxReferenceEntries = 2_048;
+        private const int MaxReferencePathBytes = 512 * 1024;
         private const string DevicePrefix = @"\\?\";
         private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
@@ -107,6 +109,8 @@ namespace GxMcp.Gateway
 
             // Visit directories individually so we can reject junctions before enumerating them.
             var pending = new Stack<(string Directory, string Prefix)>();
+            int entriesRemaining = MaxReferenceEntries;
+            int pathBytesRemaining = MaxReferencePathBytes;
             pending.Push((references, prefix));
             while (pending.TryPop(out var current))
             {
@@ -115,6 +119,9 @@ namespace GxMcp.Gateway
                 {
                     string name = Path.GetFileName(entry);
                     string key = current.Prefix + Uri.EscapeDataString(name);
+                    // Bound work and manifest metadata even when files contain no bytes.
+                    if (--entriesRemaining < 0 || (pathBytesRemaining -= key.Length) < 0)
+                        throw new IOException("Nexa references exceed the local tree size limit.");
                     if ((File.GetAttributes(entry) & FileAttributes.Directory) != 0)
                         pending.Push((entry, key + "/"));
                     else if (name.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
