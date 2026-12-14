@@ -176,7 +176,7 @@ class ReleaseManifestTests(unittest.TestCase):
                 for path in sorted(p for p in root.rglob("*") if p.is_file()):
                     archive.write(path, path.relative_to(root).as_posix())
             (root / "worker").mkdir(exist_ok=True)
-            for name in ("gateway_debug.log", "worker/DataTracing.log", "Upper.LOG"):
+            for name in ("gateway_debug.log", "worker/DataTracing.log", "Upper.LOG", ".log"):
                 (root / name).write_text("runtime", encoding="utf-8")
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), str(root), "--version", "3.0.0-rc.1", "--archive", str(archive_path)],
@@ -185,6 +185,28 @@ class ReleaseManifestTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(0, result.returncode, result.stderr)
+        finally:
+            archive_path.unlink(missing_ok=True)
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_archive_with_extra_log_file_is_rejected(self):
+        root = self._fixture()
+        archive_fd, archive_name = tempfile.mkstemp(prefix="gxmcp-manifest-archive-", suffix=".zip")
+        os.close(archive_fd)
+        archive_path = Path(archive_name)
+        try:
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                for path in sorted(p for p in root.rglob("*") if p.is_file()):
+                    archive.write(path, path.relative_to(root).as_posix())
+                archive.writestr("gateway_debug.log", "runtime")
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), str(root), "--version", "3.0.0-rc.1", "--archive", str(archive_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("extra", result.stderr)
         finally:
             archive_path.unlink(missing_ok=True)
             shutil.rmtree(root, ignore_errors=True)

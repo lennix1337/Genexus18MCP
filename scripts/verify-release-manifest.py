@@ -181,7 +181,7 @@ def main() -> int:
         expected_files = sorted(
             path.relative_to(root).as_posix()
             for path in root.rglob("*")
-            if path.is_file() and path.suffix.lower() != ".log"
+            if path.is_file() and not path.name.lower().endswith(".log")
         )
         try:
             with zipfile.ZipFile(archive_path, "r") as archive:
