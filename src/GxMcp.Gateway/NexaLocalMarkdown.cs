@@ -11,25 +11,56 @@ namespace GxMcp.Gateway
         private const int MaxReferenceEntries = 2_048;
         private const int MaxReferencePathBytes = 512 * 1024;
         private const string DevicePrefix = @"\\?\";
+        private const uint VolumeNameNt = 2;
         private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-        internal static string? ResolveLocalDirectory(string candidate)
+        internal readonly record struct LocalDirectory(string Path, string NtVolume);
+
+        internal static LocalDirectory? ResolveLocalDirectory(string candidate)
         {
-            // Reject UNC, device paths and mapped drives before canonicalization can touch the filesystem.
-            if (!Path.IsPathFullyQualified(candidate) || candidate.Contains('\0'))
+            if (!IsAbsoluteDrivePath(candidate) || candidate.Contains('\0'))
                 return null;
-            string? root = Path.GetPathRoot(candidate);
-            if (root?.Length != 3 || new DriveInfo(root).DriveType is not (DriveType.Fixed or DriveType.Removable or DriveType.Ram))
+            if (GetLexicalPath(candidate) is not { } fullPath || ResolveDrive(fullPath) is not { } local)
                 return null;
 
+            // Check the physical ancestors too: the SUBST root can conceal a junction in its target.
+            string folder = Path.TrimEndingDirectorySeparator(local.Path);
+            return HasPlainAncestors(folder) && ExpandLongPath(folder) is { } longPath ? local with { Path = longPath } : null;
+        }
+
+        private static bool IsAbsoluteDrivePath(string path) =>
+            Path.GetPathRoot(path) is { Length: 3 } root && root[1] == ':';
+
+        private static string? GetLexicalPath(string path)
+        {
             // .NET path helpers can expand names containing '~'. Use lexical Win32 normalization instead.
-            var fullPath = new StringBuilder(candidate.Length + 1);
-            uint length = GetFullPathName(candidate, (uint)fullPath.Capacity, fullPath, IntPtr.Zero);
-            if (length == 0 || length >= fullPath.Capacity)
-                return null;
+            var fullPath = new StringBuilder(path.Length + 1);
+            uint length = GetFullPathName(path, (uint)fullPath.Capacity, fullPath, IntPtr.Zero);
+            return length > 0 && length < fullPath.Capacity ? fullPath.ToString() : null;
+        }
 
-            string folder = Path.TrimEndingDirectorySeparator(fullPath.ToString());
-            return HasPlainAncestors(folder) ? ExpandLongPath(folder) : null;
+        private static LocalDirectory? ResolveDrive(string path)
+        {
+            const string dosNamespace = @"\??\";
+            var mapping = new StringBuilder(32_768);
+            // Follow only SUBST-style absolute drive mappings, with a bound for cyclic mappings.
+            for (int i = 0; i < 26; i++)
+            {
+                if (QueryDosDevice(path[..2], mapping, (uint)mapping.Capacity) == 0)
+                    return null;
+
+                string target = mapping.ToString();
+                if (target.StartsWith(@"\Device\", StringComparison.OrdinalIgnoreCase))
+                    return new DriveInfo(path[..3]).DriveType is DriveType.Fixed or DriveType.Removable or DriveType.Ram
+                        ? new LocalDirectory(path, target) : null;
+                if (!target.StartsWith(dosNamespace, StringComparison.Ordinal))
+                    return null;
+                target = target[dosNamespace.Length..];
+                if (!IsAbsoluteDrivePath(target) || GetLexicalPath(target.TrimEnd('\\', '/') + path[2..]) is not { } expanded)
+                    return null;
+                path = expanded;
+            }
+            return null;
         }
 
         private static bool HasPlainAncestors(string folder)
@@ -68,7 +99,7 @@ namespace GxMcp.Gateway
         private static bool IsPlainDirectory(FileAttributes attributes) =>
             (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
 
-        internal static string Read(string path, ref long remainingBytes)
+        internal static string Read(string path, string ntVolume, ref long remainingBytes)
         {
             const FileAttributes unsafeAttributes = FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device;
             if ((File.GetAttributes(path) & unsafeAttributes) != 0)
@@ -79,9 +110,10 @@ namespace GxMcp.Gateway
             var handle = file.SafeFileHandle;
             if (!GetFileInformationByHandle(handle, out var info) || info.NumberOfLinks != 1 || (info.Attributes & unsafeAttributes) != 0)
                 throw new IOException("Nexa Markdown must not be linked.");
-            string expected = DevicePrefix + path;
+            // Compare in the NT volume namespace, not via drive letters that can alias the same volume.
+            string expected = ntVolume + path[2..];
             var finalPath = new StringBuilder(expected.Length + 1);
-            uint length = GetFinalPathNameByHandle(handle, finalPath, (uint)finalPath.Capacity, 0);
+            uint length = GetFinalPathNameByHandle(handle, finalPath, (uint)finalPath.Capacity, VolumeNameNt);
             if (length != expected.Length || !string.Equals(expected, finalPath.ToString(), StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Nexa Markdown is not at the expected path.");
 
@@ -98,9 +130,9 @@ namespace GxMcp.Gateway
             return StrictUtf8.GetString(text);
         }
 
-        internal static void LoadReferences(string folder, string prefix, Dictionary<string, string> resources, ref long remainingBytes)
+        internal static void LoadReferences(LocalDirectory folder, string prefix, Dictionary<string, string> resources, ref long remainingBytes)
         {
-            string references = Path.Combine(folder, "references");
+            string references = Path.Combine(folder.Path, "references");
             FileAttributes attributes;
             try { attributes = File.GetAttributes(references); }
             catch (FileNotFoundException) { return; }
@@ -125,7 +157,7 @@ namespace GxMcp.Gateway
                     if ((File.GetAttributes(entry) & FileAttributes.Directory) != 0)
                         pending.Push((entry, key + "/"));
                     else if (name.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
-                        resources.Add(key, Read(entry, ref remainingBytes));
+                        resources.Add(key, Read(entry, folder.NtVolume, ref remainingBytes));
                 }
             }
         }
@@ -158,6 +190,9 @@ namespace GxMcp.Gateway
 
         [DllImport("kernel32.dll", EntryPoint = "GetLongPathNameW", CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint capacity);
+
+        [DllImport("kernel32.dll", EntryPoint = "QueryDosDeviceW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint QueryDosDevice(string deviceName, StringBuilder targetPath, uint capacity);
 
         [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint capacity, uint flags);

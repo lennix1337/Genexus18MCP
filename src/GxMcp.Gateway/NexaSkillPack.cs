@@ -39,11 +39,10 @@ namespace GxMcp.Gateway
         {
             try
             {
-                string? folder = NexaLocalMarkdown.ResolveLocalDirectory(candidate);
-                if (folder == null)
+                if (NexaLocalMarkdown.ResolveLocalDirectory(candidate) is not { } folder)
                     return null;
                 long remainingBytes = NexaLocalMarkdown.MaxSnapshotBytes;
-                string root = NexaLocalMarkdown.Read(Path.Combine(folder, RootPath), ref remainingBytes);
+                string root = NexaLocalMarkdown.Read(Path.Combine(folder.Path, RootPath), folder.NtVolume, ref remainingBytes);
                 var header = NexaSkillHeader.Read(root);
                 if (header?.Version is not Version revision || revision <= minimum)
                     return null;

@@ -7,7 +7,7 @@
 
 ### Added
 
-- The Gateway prefers a newer, locally installed Nexa skill and reports its source and version in MCP metadata. The Gateway serves nested Markdown references, and the override accepts NTFS short names. The bundled skill remains the fallback. [#1181](https://github.com/lennix1337/Genexus18MCP/issues/1181)
+- The Gateway prefers a newer, locally installed Nexa skill and reports its source and version in MCP metadata. The Gateway serves nested Markdown references, and the override accepts NTFS short names and local SUBST drives. The bundled skill remains the fallback. [#1181](https://github.com/lennix1337/Genexus18MCP/issues/1181)
 
 ### Changed
 

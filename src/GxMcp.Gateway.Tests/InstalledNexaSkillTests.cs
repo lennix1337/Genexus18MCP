@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -138,6 +139,56 @@ namespace GxMcp.Gateway.Tests
 
             WriteSkill("version: 1.5.0", alternate, "Override body");
             Assert.Contains("Override body", NexaSkillPack.Select(_profile, alternate).ReadRoot());
+        }
+
+        [Theory]
+        [InlineData(false, "installed")]
+        [InlineData(true, "embedded")]
+        public void AbsoluteOverride_ResolvesSubstWithoutFollowingJunctions(bool junction, string expectedSource)
+        {
+            string target = Path.Combine(_profile, "physical", "mapped");
+            WriteSkill("version: 2.0.0", Path.Combine(target, "override"));
+            string link = Path.Combine(_profile, "via-junction");
+            if (junction)
+            {
+                CreateLink("/J", link, Path.GetDirectoryName(target)!);
+                target = Path.Combine(link, "mapped");
+            }
+
+            string[] occupied = Directory.GetLogicalDrives();
+            string drive = Enumerable.Range('D', 'Z' - 'D' + 1).Reverse().Select(letter => $"{(char)letter}:")
+                .First(candidate => !occupied.Contains(candidate + "\\", StringComparer.OrdinalIgnoreCase));
+            try
+            {
+                RunSubst(drive, target);
+                try
+                {
+                    string alias = drive + @"\override";
+                    Assert.True(File.Exists(Path.Combine(alias, "SKILL.md")));
+
+                    var selected = NexaSkillPack.Select(_profile, alias);
+
+                    Assert.Equal(expectedSource, selected.Source);
+                    if (!junction)
+                        Assert.True(selected.TryRead("references/sample.md", out _));
+                }
+                finally { RunSubst(drive, "/D"); }
+            }
+            finally
+            {
+                if (junction)
+                    Directory.Delete(link);
+            }
+        }
+
+        private static void RunSubst(string drive, string target)
+        {
+            var start = new ProcessStartInfo("subst.exe") { UseShellExecute = false, CreateNoWindow = true };
+            start.ArgumentList.Add(drive);
+            start.ArgumentList.Add(target);
+            using var process = Process.Start(start)!;
+            Assert.True(process.WaitForExit(10_000));
+            Assert.Equal(0, process.ExitCode);
         }
 
         [NtfsShortNameFact]

@@ -25,7 +25,7 @@ suite when a variable read under `src/` is missing from this page, so a new
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `GENEXUS_MCP_NEXA_SKILL_DIR` | Absolute local path to any folder containing an eligible Nexa `SKILL.md`. Windows NTFS short names are accepted. Adds a candidate to the standard per-user folders and wins version ties. Restart the Gateway to apply changes. | unset |
+| `GENEXUS_MCP_NEXA_SKILL_DIR` | Absolute local path to any folder containing an eligible Nexa `SKILL.md`. Windows NTFS short names and local SUBST drives are accepted. Adds a candidate to the standard per-user folders and wins version ties. Restart the Gateway to apply changes. | unset |
 
 The Gateway walks the selected copy's `references` tree for Markdown. It rejects a candidate if this tree exceeds 2,048 entries or 512 KiB of combined URI-escaped relative paths. Both limits count all entries, including directories and non-Markdown files.
 
