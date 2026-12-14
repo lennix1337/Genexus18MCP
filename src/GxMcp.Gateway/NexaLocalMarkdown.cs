@@ -103,15 +103,30 @@ namespace GxMcp.Gateway
             try { attributes = File.GetAttributes(references); }
             catch (FileNotFoundException) { return; }
             catch (DirectoryNotFoundException) { return; }
+            RequirePlainReferenceDirectory(attributes);
+
+            // Visit directories individually so we can reject junctions before enumerating them.
+            var pending = new Stack<(string Directory, string Prefix)>();
+            pending.Push((references, prefix));
+            while (pending.TryPop(out var current))
+            {
+                RequirePlainReferenceDirectory(File.GetAttributes(current.Directory));
+                foreach (string entry in Directory.EnumerateFileSystemEntries(current.Directory))
+                {
+                    string name = Path.GetFileName(entry);
+                    string key = current.Prefix + Uri.EscapeDataString(name);
+                    if ((File.GetAttributes(entry) & FileAttributes.Directory) != 0)
+                        pending.Push((entry, key + "/"));
+                    else if (name.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+                        resources.Add(key, Read(entry, ref remainingBytes));
+                }
+            }
+        }
+
+        private static void RequirePlainReferenceDirectory(FileAttributes attributes)
+        {
             if (!IsPlainDirectory(attributes))
                 throw new IOException("Nexa references must be a plain directory.");
-
-            foreach (string file in Directory.EnumerateFileSystemEntries(references))
-            {
-                string name = Path.GetFileName(file);
-                if (name.EndsWith(".md", StringComparison.OrdinalIgnoreCase) && !IsPlainDirectory(File.GetAttributes(file)))
-                    resources.Add(prefix + Uri.EscapeDataString(name), Read(file, ref remainingBytes));
-            }
         }
 
         [StructLayout(LayoutKind.Sequential)]

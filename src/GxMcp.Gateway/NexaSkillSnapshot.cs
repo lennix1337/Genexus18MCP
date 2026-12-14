@@ -21,14 +21,20 @@ namespace GxMcp.Gateway
             if (!path.StartsWith(ReferencesPrefix, StringComparison.OrdinalIgnoreCase))
                 return null;
 
-            string name = DecodeReferenceName(path);
-            if (TryRead(ReferencesPrefix + Uri.EscapeDataString(name), out var body))
+            string[] segments = path[ReferencesPrefix.Length..].Split('/').Select(Uri.UnescapeDataString).ToArray();
+            if (segments.Any(IsInvalidReferenceSegment))
+                return null;
+            if (TryRead(ReferencesPrefix + string.Join('/', segments.Select(Uri.EscapeDataString)), out var body))
                 return body;
 
+            string name = string.Join('/', segments);
             var matches = References.Where(file => string.Equals(DecodeReferenceName(file.Key), name, StringComparison.OrdinalIgnoreCase))
                 .Take(2).ToArray();
             return matches.Length == 1 ? matches[0].Value : null;
         }
+
+        private static bool IsInvalidReferenceSegment(string name) =>
+            name is "" or "." or ".." || name.Contains('/') || name.Contains('\\');
 
         private static string DecodeReferenceName(string path) => Uri.UnescapeDataString(path[ReferencesPrefix.Length..]);
 

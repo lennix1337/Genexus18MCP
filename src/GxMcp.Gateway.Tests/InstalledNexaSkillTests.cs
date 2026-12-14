@@ -63,6 +63,40 @@ namespace GxMcp.Gateway.Tests
         }
 
         [Theory]
+        [InlineData("genexus://kb/skills/nexa", false)]
+        [InlineData("skill://nexa", true)]
+        public void NestedReferences_AreReadableAndAdvertised(string prefix, bool modern)
+        {
+            const string relative = "references/guias/inicio.md";
+            const string body = "Fake nested reference";
+            WriteSkill("version: 2.0.0", body: $"[Início]({relative})");
+            string guides = Directory.CreateDirectory(Path.Combine(SkillRoot, "references", "guias")).FullName;
+            File.WriteAllText(Path.Combine(guides, "inicio.md"), body);
+            File.WriteAllText(Path.Combine(guides, "inicio.json"), "{}");
+            string localized = Directory.CreateDirectory(Path.Combine(guides, "Guias Café")).FullName;
+            File.WriteAllText(Path.Combine(localized, "outra página.md"), body);
+
+            var protocol = new McpSkillsProtocol(NexaSkillPack.Select(_profile, null));
+            string uri = $"{prefix}/{relative}";
+            AssertResource(protocol, uri, body, "installed", "2.0.0");
+            AssertResource(protocol, prefix + "/references/guias/Guias%20Caf%C3%A9/outra%20p%C3%A1gina.md", body, "installed", "2.0.0");
+            if (modern)
+            {
+                var get = JObject.FromObject(McpRouter.Handle(ModernRequest("skills/get", prefix + "/SKILL.md"), protocol)!);
+                var manifest = Assert.IsType<JArray>(get["skill"]?["resources"]);
+                Assert.Contains(manifest, item => item["uri"]?.Value<string>() == uri);
+                Assert.DoesNotContain(manifest, item => item["uri"]?.Value<string>()?.EndsWith(".json", StringComparison.Ordinal) == true);
+            }
+            else
+            {
+                AssertResource(protocol, prefix + "/references/GUIAS/INICIO.MD", body, "installed", "2.0.0");
+                Assert.Null(McpRouter.Handle(ModernRequest("resources/read", prefix + "/references/guias%2Finicio.md"), protocol));
+                Assert.Null(McpRouter.Handle(ModernRequest("resources/read", prefix + "/references/guias/%2e%2e/sample.md"), protocol));
+                Assert.Null(McpRouter.Handle(ModernRequest("resources/read", prefix + "/references/guias/inicio.json"), protocol));
+            }
+        }
+
+        [Theory]
         [InlineData(null)]
         [InlineData("")]
         [InlineData("version: latest")]
@@ -229,7 +263,8 @@ namespace GxMcp.Gateway.Tests
                 int count = NexaLocalMarkdown.MaxSnapshotBytes / NexaLocalMarkdown.MaxFileBytes;
                 for (int i = 0; i < count; i++)
                 {
-                    using var reference = File.OpenWrite(Path.Combine(SkillRoot, "references", $"{i}.md"));
+                    string folder = Directory.CreateDirectory(Path.Combine(SkillRoot, "references", "nested", $"{i}")).FullName;
+                    using var reference = File.OpenWrite(Path.Combine(folder, "big.md"));
                     reference.SetLength(NexaLocalMarkdown.MaxFileBytes);
                 }
             }
@@ -247,26 +282,32 @@ namespace GxMcp.Gateway.Tests
             Assert.Same(NexaSkillPack.Embedded, NexaSkillPack.Select(_profile, null));
         }
 
-        [Fact]
-        public void ReferenceHardLinkOutsideSkill_IsNotServed()
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ReferenceHardLinkOutsideSkill_IsNotServed(bool nested)
         {
             WriteSkill("version: 2.0.0");
             string outside = Path.Combine(_profile, "outside.md");
             File.WriteAllText(outside, "Unreadable via MCP");
-            CreateLink("/H", Path.Combine(SkillRoot, "references", "linked.md"), outside);
+            string folder = Path.Combine(SkillRoot, "references");
+            if (nested)
+                folder = Directory.CreateDirectory(Path.Combine(folder, "nested")).FullName;
+            CreateLink("/H", Path.Combine(folder, "linked.md"), outside);
 
             Assert.Same(NexaSkillPack.Embedded, NexaSkillPack.Select(_profile, null));
         }
 
         [Theory]
-        [InlineData(true)]
-        [InlineData(false)]
-        public void DirectoryLinkOutsideSkill_IsNotServed(bool linkIsSkillFolder)
+        [InlineData("skill")]
+        [InlineData("references")]
+        [InlineData("nested")]
+        public void DirectoryLinkOutsideSkill_IsNotServed(string location)
         {
             string outside = Path.Combine(_profile, "outside-nexa");
             WriteSkill("version: 2.0.0", outside);
             string link;
-            if (linkIsSkillFolder)
+            if (location == "skill")
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(SkillRoot)!);
                 link = SkillRoot;
@@ -275,7 +316,10 @@ namespace GxMcp.Gateway.Tests
             {
                 WriteSkill("version: 2.0.0");
                 link = Path.Combine(SkillRoot, "references");
-                Directory.Delete(link, recursive: true);
+                if (location == "references")
+                    Directory.Delete(link, recursive: true);
+                else
+                    link = Path.Combine(link, "nested");
                 outside = Path.Combine(outside, "references");
             }
 
