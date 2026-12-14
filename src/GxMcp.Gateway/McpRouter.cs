@@ -1192,7 +1192,7 @@ namespace GxMcp.Gateway
                 }
             };
 
-        private static object NexaResourceCompletion(string uri, string text, NexaSkillPack.Pack nexa)
+        private static object NexaResourceCompletion(string uri, string text, NexaSkillSnapshot nexa)
         {
             var result = JObject.FromObject(ResourceCompletion(uri, text, PublicResourceTtlMs, nexa.CacheScope));
             result["_meta"] = JObject.FromObject(nexa.BuildMetadata());
@@ -1272,8 +1272,9 @@ namespace GxMcp.Gateway
                 key.StartsWith(nexaPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 var nexa = (skills ?? McpSkillsProtocol.Current).Nexa;
-                string path = key.Length == "nexa".Length ? NexaSkillPack.RootPath : key[nexaPrefix.Length..].Replace('\\', '/');
-                return nexa.TryRead(path, out var body) ? NexaResourceCompletion(uri, body, nexa) : null;
+                string path = key.Length == "nexa".Length ? NexaSkillSnapshot.RootPath : key[nexaPrefix.Length..].Replace('\\', '/');
+                string? body = nexa.ReadLegacy(path);
+                return body == null ? null : NexaResourceCompletion(uri, body, nexa);
             }
 
             var entry = SkillCatalog.FindByKey(key);

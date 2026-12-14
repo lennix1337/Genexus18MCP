@@ -18,9 +18,9 @@ namespace GxMcp.Gateway
 
         private readonly Lazy<Publication> _published;
         internal static McpSkillsProtocol Current => Default.Value;
-        internal NexaSkillPack.Pack Nexa { get; }
+        internal NexaSkillSnapshot Nexa { get; }
 
-        internal McpSkillsProtocol(NexaSkillPack.Pack nexa)
+        internal McpSkillsProtocol(NexaSkillSnapshot nexa)
         {
             Nexa = nexa;
             _published = new(BuildPublication);
@@ -46,7 +46,7 @@ namespace GxMcp.Gateway
 
         internal static bool IsSkillUri(string uri) => uri.StartsWith(UriPrefix, StringComparison.OrdinalIgnoreCase);
 
-        internal NexaSkillPack.Pack? GetNexaSource(string uri) =>
+        internal NexaSkillSnapshot? GetNexaSource(string uri) =>
             uri.StartsWith(NexaDirectory, StringComparison.Ordinal) ? Nexa : null;
 
         internal bool TryRead(string uri, out string text) => _published.Value.Files.TryGetValue(uri, out text!);

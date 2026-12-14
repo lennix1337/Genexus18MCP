@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using Newtonsoft.Json.Linq;
 using Xunit;
 using static GxMcp.Gateway.Tests.McpSkillsContractTests;
@@ -39,6 +40,7 @@ namespace GxMcp.Gateway.Tests
             AssertResource(protocol, "skill://nexa/references/sample.md", body, "installed", "1.4.1");
             const string encoded = "/references/caf%C3%A9%20sample.md";
             AssertResource(protocol, legacy + encoded, "Escaped filename", "installed", "1.4.1");
+            AssertResource(protocol, legacy + "/references/CAF%C3%89%20SAMPLE.MD", "Escaped filename", "installed", "1.4.1");
             AssertResource(protocol, "skill://nexa" + encoded, "Escaped filename", "installed", "1.4.1");
 
             var listing = JObject.FromObject(McpRouter.Handle(ModernRequest("skills/list"), protocol)!);
@@ -102,6 +104,113 @@ namespace GxMcp.Gateway.Tests
 
             WriteSkill("version: 1.5.0", alternate, "Override body");
             Assert.Contains("Override body", NexaSkillPack.Select(_profile, alternate).ReadRoot());
+        }
+
+        [NtfsShortNameFact]
+        public void AbsoluteOverride_AcceptsNtfsAliasWithoutTilde()
+        {
+            string folder = Path.Combine(_profile, "long-override-nexa-folder");
+            WriteSkill("version: 2.0.0", folder, "Override body reached through alias");
+            const string aliasName = "NXALIAS";
+            using var fsutil = Process.Start(new ProcessStartInfo("fsutil.exe", $"file setshortname \"{folder}\" {aliasName}")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            })!;
+            Assert.True(fsutil.WaitForExit(10_000));
+            Assert.Equal(0, fsutil.ExitCode);
+            string alias = Path.Combine(_profile, aliasName);
+            Assert.True(Directory.Exists(alias));
+
+            var selected = NexaSkillPack.Select(_profile, alias);
+
+            Assert.Equal("installed", selected.Source);
+            Assert.Equal("2.0.0", selected.Version);
+            Assert.Contains("Override body reached through alias", selected.ReadRoot());
+        }
+
+        [Theory]
+        [InlineData("\n", "Fake", 16384, "installed")]
+        [InlineData("\n", "Fake", 16385, "embedded")]
+        [InlineData("\r\n", "Café", 16384, "installed")]
+        [InlineData("\r\n", "Café", 16385, "embedded")]
+        public void YamlHeaderLimit_UsesUtf8Bytes(string eol, string description, int bytes, string expectedSource)
+        {
+            var prefix = string.Join(eol, "name: nexa", $"description: {description}", "version: 2.0.0", "# ");
+            string header = prefix + new string('x', bytes - Encoding.UTF8.GetByteCount(prefix + eol)) + eol;
+            Assert.Equal(bytes, Encoding.UTF8.GetByteCount(header));
+            Directory.CreateDirectory(SkillRoot);
+            File.WriteAllText(Path.Combine(SkillRoot, "SKILL.md"), $"---{eol}{header}---{eol}Fixture body");
+
+            Assert.Equal(expectedSource, NexaSkillPack.Select(_profile, null).Source);
+        }
+
+        [NtfsCaseSensitiveFact]
+        public void CaseSensitiveReferences_PreserveBothNames()
+        {
+            // NTFS requires the directory to be empty when enabling case sensitivity.
+            string references = Directory.CreateDirectory(Path.Combine(SkillRoot, "references")).FullName;
+            using var fsutil = Process.Start(new ProcessStartInfo("fsutil.exe", $"file setCaseSensitiveInfo \"{references}\" enable")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            })!;
+            Assert.True(fsutil.WaitForExit(10_000));
+            Assert.Equal(0, fsutil.ExitCode);
+            WriteSkill("version: 2.0.0");
+            File.WriteAllText(Path.Combine(references, "Guia.md"), "Uppercase reference");
+            File.WriteAllText(Path.Combine(references, "guia.md"), "Lowercase reference");
+            Assert.Equal(3, Directory.GetFiles(references).Length);
+
+            var selected = NexaSkillPack.Select(_profile, null);
+
+            Assert.Equal("installed", selected.Source);
+            var protocol = new McpSkillsProtocol(selected);
+            const string legacy = "genexus://kb/skills/nexa/references/";
+            const string modern = "skill://nexa/references/";
+            foreach (string prefix in new[] { legacy, modern })
+            {
+                AssertResource(protocol, prefix + "Guia.md", "Uppercase reference", "installed", "2.0.0");
+                AssertResource(protocol, prefix + "guia.md", "Lowercase reference", "installed", "2.0.0");
+            }
+            AssertResource(protocol, legacy + "SAMPLE.MD", "Fake installed reference", "installed", "2.0.0");
+            Assert.Null(McpRouter.Handle(ModernRequest("resources/read", legacy + "GUIA.md"), protocol));
+        }
+
+        [Theory]
+        [InlineData(true, "embedded")]
+        [InlineData(false, "installed")]
+        public void Utf8Bom_DoesNotRelaxDecoding(bool invalidBody, string expectedSource)
+        {
+            WriteSkill("version: 2.0.0");
+            string root = Path.Combine(SkillRoot, "SKILL.md");
+            string text = File.ReadAllText(root);
+            File.WriteAllText(root, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            if (invalidBody)
+            {
+                using var file = File.Open(root, FileMode.Append);
+                file.WriteByte(0xff);
+            }
+
+            Assert.Equal(expectedSource, NexaSkillPack.Select(_profile, null).Source);
+        }
+
+        public sealed class NtfsCaseSensitiveFactAttribute : FactAttribute
+        {
+            public NtfsCaseSensitiveFactAttribute()
+            {
+                if (Environment.GetEnvironmentVariable("GXMCP_TEST_NTFS_CASE_SENSITIVE") != "1")
+                    Skip = "Requires permission to enable case sensitivity on an NTFS fixture directory.";
+            }
+        }
+
+        public sealed class NtfsShortNameFactAttribute : FactAttribute
+        {
+            public NtfsShortNameFactAttribute()
+            {
+                if (Environment.GetEnvironmentVariable("GXMCP_TEST_NTFS_SHORT_NAMES") != "1")
+                    Skip = "Requires an NTFS temp volume and permission to assign a short name to a test directory.";
+            }
         }
 
         [Theory]
