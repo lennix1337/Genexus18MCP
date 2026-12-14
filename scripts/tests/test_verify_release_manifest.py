@@ -166,6 +166,27 @@ class ReleaseManifestTests(unittest.TestCase):
             archive_path.unlink(missing_ok=True)
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_archive_ignores_runtime_log_files_in_publish(self):
+        root = self._fixture()
+        archive_fd, archive_name = tempfile.mkstemp(prefix="gxmcp-manifest-archive-", suffix=".zip")
+        os.close(archive_fd)
+        archive_path = Path(archive_name)
+        try:
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                for path in sorted(p for p in root.rglob("*") if p.is_file()):
+                    archive.write(path, path.relative_to(root).as_posix())
+            (root / "gateway_debug.log").write_text("runtime", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), str(root), "--version", "3.0.0-rc.1", "--archive", str(archive_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+        finally:
+            archive_path.unlink(missing_ok=True)
+            shutil.rmtree(root, ignore_errors=True)
+
     def test_working_tree_source_commit_is_rejected(self):
         root = self._fixture()
         try:
