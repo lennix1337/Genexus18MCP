@@ -19,6 +19,16 @@ by default.
 suite when a variable read under `src/` is missing from this page, so a new
 `GetEnvironmentVariable` call cannot land undocumented.
 
+## Nexa skill
+
+**Operator-facing**, Gateway only.
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `GENEXUS_MCP_NEXA_SKILL_DIR` | Absolute local path to any folder containing an eligible Nexa `SKILL.md`. Windows NTFS short names and local SUBST drives are accepted. Adds a candidate to the standard per-user folders and wins version ties. Restart the Gateway to apply changes. | unset |
+
+The Gateway walks the selected copy's `references` tree for Markdown. It rejects a candidate if this tree exceeds 2,048 entries or 512 KiB of combined URI-escaped relative paths. Both limits count all entries, including directories and non-Markdown files.
+
 ## K2B IDE Designer bridge
 
 | Variable | Purpose | Default |
@@ -483,6 +493,8 @@ enable experimental write paths or skip discovery guards.
 | `GXMCP_NATIVE_CANDIDATE_EXE` | Built `gx-engine.exe` the direct native-vs-SDK environment comparison runs. | unset (test throws) |
 | `GXMCP_NATIVE_INSPECT_NAMES` | Comma-separated Procedure names whose SDK minimal inspections are captured as the oracle. | empty (nothing captured) |
 | `GXMCP_TEST_KB_DISCOVERY_ROOTS` | JSON array of directories that replaces the common KB roots (`C:\KBs`, `D:\KB`, user folders, ...) the CLI `init` auto-discovery scans. `cli/run.test.js` sets it to `[]`, so the result does not depend on the KBs of the machine. The cwd-ancestor search still runs. | unset (common roots scanned) |
+| `GXMCP_TEST_NTFS_CASE_SENSITIVE` | Set to `1` to test Nexa reference names differing only by case. Requires permission to enable case sensitivity on a disposable NTFS directory. No Gateway runtime effect. | unset (test skipped) |
+| `GXMCP_TEST_NTFS_SHORT_NAMES` | Set to `1` to run the Nexa override test with a real NTFS 8.3 alias. Requires an NTFS temp directory and permission to run `fsutil file setshortname` on the disposable fixture. No Gateway runtime effect. | unset (test skipped) |
 | `GXMCP_UPDATE_GOLDEN` | Set to `1` to overwrite the discovery golden fixture with the current `tools/list` response instead of asserting against it. Never set in CI. | unset |
 | `GXMCP_PBT_SEED` | 32-bit integer seed reported by a failing `SeededInterleavingRunner` property test (Gateway.Tests `SharedHost`). When set, each property runs only that one case again, with the same generated values and events. Test-only; no runtime effect. A non-integer value fails the test. | unset (fresh seeds each run) |
 | `GXMCP_SHAREDHOST_TESTHOST_EXE` | Absolute path to the test-only `GxMcp.SharedHost.TestHost.exe` the shared-host process smoke tests start. Must exist when set, or the tests fail fast. `scripts/coverage/collect.ps1` builds the project and sets it. | discovered under `src\GxMcp.SharedHost.TestHost\bin`; tests return early when absent |

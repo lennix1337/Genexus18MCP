@@ -523,7 +523,9 @@ namespace GxMcp.Gateway
             });
         }
 
-        public static object? Handle(JObject request)
+        public static object? Handle(JObject request) => Handle(request, null);
+
+        internal static object? Handle(JObject request, McpSkillsProtocol? skills)
         {
             string? method = request["method"]?.ToString();
             switch (method)
@@ -542,15 +544,15 @@ namespace GxMcp.Gateway
                 case "server/discover":
                     return BuildServerDiscoverResponse(request);
                 case "skills/list" when IsModernRequest(request):
-                    return McpSkillsProtocol.List(request);
+                    return (skills ?? McpSkillsProtocol.Current).List(request);
                 case "skills/get" when IsModernRequest(request):
-                    return McpSkillsProtocol.Get(request);
+                    return (skills ?? McpSkillsProtocol.Current).Get(request);
                 case "tools/list":
                     return McpFileUploadsProtocol.ProjectToolsList(request, BuildToolsListResponse());
                 case "resources/list":
                     return _cachedResourcesListResponse;
                 case "resources/read":
-                    return BuildSkillResourceResponse(request) ?? BuildStaticResourceResponse(request);
+                    return BuildSkillResourceResponse(request, skills) ?? BuildStaticResourceResponse(request, skills);
                 case "resources/templates/list":
                     return _cachedResourceTemplatesListResponse;
                 case "resources/subscribe":
@@ -1190,18 +1192,28 @@ namespace GxMcp.Gateway
                 }
             };
 
-        private static object? BuildSkillResourceResponse(JObject request)
+        private static object NexaResourceCompletion(string uri, string text, NexaSkillSnapshot nexa)
+        {
+            var result = JObject.FromObject(ResourceCompletion(uri, text, PublicResourceTtlMs, nexa.CacheScope));
+            result["_meta"] = JObject.FromObject(nexa.BuildMetadata());
+            return result;
+        }
+
+        private static object? BuildSkillResourceResponse(JObject request, McpSkillsProtocol? skills)
         {
             if (!IsModernRequest(request)) return null;
             string? uri = ((request["params"] as JObject)?["uri"] as JValue)?.Value as string;
             if (uri == null || !McpSkillsProtocol.IsSkillUri(uri)) return null;
 
-            return McpSkillsProtocol.TryRead(uri, out var text)
-                ? ResourceCompletion(uri, text)
-                : new McpRouterError(-32602, "Unknown skill resource URI.");
+            var protocol = skills ?? McpSkillsProtocol.Current;
+            if (!protocol.TryRead(uri, out var text))
+                return new McpRouterError(-32602, "Unknown skill resource URI.");
+
+            var nexa = protocol.GetNexaSource(uri);
+            return nexa == null ? ResourceCompletion(uri, text) : NexaResourceCompletion(uri, text, nexa);
         }
 
-        private static object? BuildStaticResourceResponse(JObject request)
+        private static object? BuildStaticResourceResponse(JObject request, McpSkillsProtocol? skills)
         {
             string requestedUri = request["params"]?["uri"]?.ToString() ?? string.Empty;
             string uri = UnscopeResourceUri(requestedUri, out _);
@@ -1226,21 +1238,7 @@ namespace GxMcp.Gateway
             const string skillPrefix = "genexus://kb/skills/";
             if (uri.StartsWith(skillPrefix, StringComparison.OrdinalIgnoreCase))
             {
-                string skillKey = uri.Substring(skillPrefix.Length);
-                var skill = SkillCatalog.FindByKey(skillKey);
-                if (skill != null)
-                {
-                    return ResourceCompletion(uri, skill.Body);
-                }
-
-                const string nexaPrefix = "nexa/";
-                if (!skillKey.StartsWith(nexaPrefix, StringComparison.OrdinalIgnoreCase)
-                    || !NexaSkillPack.TryRead(skillKey.Substring(nexaPrefix.Length), out var nexaBody))
-                {
-                    return null;
-                }
-
-                return ResourceCompletion(uri, nexaBody);
+                return BuildLegacySkillResponse(uri, uri[skillPrefix.Length..], skills);
             }
 
             // Friction 2026-05-22 #62: gotcha doc resource. Codes emitted on
@@ -1265,6 +1263,22 @@ namespace GxMcp.Gateway
             }
 
             return null;
+        }
+
+        private static object? BuildLegacySkillResponse(string uri, string key, McpSkillsProtocol? skills)
+        {
+            const string nexaPrefix = "nexa/";
+            if (string.Equals(key, "nexa", StringComparison.OrdinalIgnoreCase) ||
+                key.StartsWith(nexaPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var nexa = (skills ?? McpSkillsProtocol.Current).Nexa;
+                string path = key.Length == "nexa".Length ? NexaSkillSnapshot.RootPath : key[nexaPrefix.Length..].Replace('\\', '/');
+                string? body = nexa.ReadLegacy(path);
+                return body == null ? null : NexaResourceCompletion(uri, body, nexa);
+            }
+
+            var entry = SkillCatalog.FindByKey(key);
+            return entry == null ? null : ResourceCompletion(uri, entry.Body);
         }
 
         private static string BuildHealthReport()

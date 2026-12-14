@@ -5,79 +5,83 @@ using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Gateway
 {
-    /// <summary>Publishes the embedded catalog as MCP Skills manifests and Markdown resources.</summary>
-    internal static class McpSkillsProtocol
+    /// <summary>Publishes the skill catalog as MCP Skills manifests and Markdown resources.</summary>
+    internal sealed class McpSkillsProtocol
     {
         internal const string Capability = "io.modelcontextprotocol/skills";
         private const string UriPrefix = "skill://";
         private const int TtlMs = 300_000;
-        private static readonly Lazy<Publication> Published = new(BuildPublication);
+        private const string NexaDirectory = UriPrefix + "nexa/";
+        private static readonly Lazy<McpSkillsProtocol> Default = new(() => new McpSkillsProtocol(NexaSkillPack.Select(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetEnvironmentVariable("GENEXUS_MCP_NEXA_SKILL_DIR"))));
 
-        internal static object List(JObject request)
+        private readonly Lazy<Publication> _published;
+        internal static McpSkillsProtocol Current => Default.Value;
+        internal NexaSkillSnapshot Nexa { get; }
+
+        internal McpSkillsProtocol(NexaSkillSnapshot nexa)
+        {
+            Nexa = nexa;
+            _published = new(BuildPublication);
+        }
+
+        internal object List(JObject request)
         {
             // This catalog fits on one page, so no valid continuation cursor exists.
             if ((request["params"] as JObject)?["cursor"] != null)
                 return new McpRouterError(-32602, "Invalid skill cursor.");
 
-            return new { resultType = "complete", skills = Published.Value.Skills.Values, ttlMs = TtlMs, cacheScope = "public" };
+            return new { resultType = "complete", skills = _published.Value.Skills.Values, ttlMs = TtlMs, cacheScope = Nexa.CacheScope };
         }
 
-        internal static object Get(JObject request)
+        internal object Get(JObject request)
         {
             string? uri = ((request["params"] as JObject)?["uri"] as JValue)?.Value as string;
-            if (uri == null || !Published.Value.Skills.TryGetValue(uri, out var skill))
+            if (uri == null || !_published.Value.Skills.TryGetValue(uri, out var skill))
                 return new McpRouterError(-32602, "Expected the URI of a published SKILL.md.");
 
-            return new { resultType = "complete", skill, ttlMs = TtlMs, cacheScope = "public" };
+            return new { resultType = "complete", skill, ttlMs = TtlMs, cacheScope = GetNexaSource(uri)?.CacheScope ?? "public" };
         }
 
         internal static bool IsSkillUri(string uri) => uri.StartsWith(UriPrefix, StringComparison.OrdinalIgnoreCase);
 
-        internal static bool TryRead(string uri, out string text) => Published.Value.Files.TryGetValue(uri, out text!);
+        internal NexaSkillSnapshot? GetNexaSource(string uri) =>
+            uri.StartsWith(NexaDirectory, StringComparison.Ordinal) ? Nexa : null;
+
+        internal bool TryRead(string uri, out string text) => _published.Value.Files.TryGetValue(uri, out text!);
 
         private sealed record Publication(Dictionary<string, JObject> Skills, Dictionary<string, string> Files);
 
-        private static Publication BuildPublication()
+        private Publication BuildPublication()
         {
             var publication = new Publication(new(StringComparer.Ordinal), new(StringComparer.Ordinal));
             foreach (var entry in SkillCatalog.All)
             {
                 bool nexa = entry.Key == "nexa";
-                string description = nexa ? ReadNexaDescription(entry.Body) : entry.Description;
-                string text = nexa ? entry.Body :
+                string description = nexa ? Nexa.Description : entry.Description;
+                string text = nexa ? Nexa.ReadRoot() :
                     $"---\nname: {entry.Key}\ndescription: {JsonConvert.ToString(description)}\n---\n\n{entry.Body}";
                 string directory = $"{UriPrefix}{entry.Key}/";
                 string uri = directory + "SKILL.md";
                 var manifest = new JArray(AddFile(publication.Files, uri, text));
                 if (nexa)
                 {
-                    foreach (var reference in NexaSkillPack.References.OrderBy(file => file.Key, StringComparer.Ordinal))
+                    foreach (var reference in Nexa.References.OrderBy(file => file.Key, StringComparer.Ordinal))
                         manifest.Add(AddFile(publication.Files, directory + reference.Key, reference.Value));
                 }
 
-                publication.Skills.Add(uri, new JObject
+                var skill = new JObject
                 {
                     ["uri"] = uri,
                     ["frontmatter"] = new JObject { ["name"] = entry.Key, ["description"] = description },
                     ["resources"] = manifest
-                });
+                };
+                if (nexa)
+                    skill["_meta"] = JObject.FromObject(Nexa.BuildMetadata());
+                publication.Skills.Add(uri, skill);
             }
             return publication;
-        }
-
-        private static string ReadNexaDescription(string text)
-        {
-            // The embedded Nexa skill has a two-field plain-scalar header. Reject
-            // a changed header rather than silently dropping metadata from the manifest.
-            using var reader = new StringReader(text);
-            if (reader.ReadLine() != "---" || reader.ReadLine() != "name: nexa")
-                throw new InvalidOperationException("Unexpected embedded Nexa skill header.");
-            const string prefix = "description: ";
-            string? description = reader.ReadLine();
-            if (description == null || !description.StartsWith(prefix, StringComparison.Ordinal) ||
-                reader.ReadLine() != "---" || string.IsNullOrWhiteSpace(description[prefix.Length..]))
-                throw new InvalidOperationException("Unexpected embedded Nexa skill frontmatter.");
-            return description[prefix.Length..];
         }
 
         private static JObject AddFile(Dictionary<string, string> files, string uri, string text)
