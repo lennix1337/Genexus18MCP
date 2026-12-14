@@ -209,4 +209,59 @@
   <ItemGroup>
     <EmbeddedResource Include="Playbooks\*.md" />
   </ItemGroup>
+
+  <UsingTask TaskName="SetWorkerLargeAddressAware" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <ExecutablePath ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        using (var stream = File.Open(ExecutablePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        using (var reader = new BinaryReader(stream))
+        {
+            const int peOffsetField = 0x3c;
+            const int characteristicsOffset = 4 + 18; // PE signature + COFF field offset
+            const ushort largeAddressAware = 0x0020;
+            if (stream.Length < peOffsetField + sizeof(int) || reader.ReadUInt16() != 0x5a4d)
+            {
+                Log.LogError($"Invalid DOS header in '{ExecutablePath}'.");
+                return false;
+            }
+
+            stream.Position = peOffsetField;
+            int peOffset = reader.ReadInt32();
+            if (peOffset < peOffsetField + sizeof(int) ||
+                peOffset > stream.Length - characteristicsOffset - sizeof(ushort))
+            {
+                Log.LogError($"Invalid PE header offset in '{ExecutablePath}'.");
+                return false;
+            }
+
+            stream.Position = peOffset;
+            if (reader.ReadUInt32() != 0x00004550)
+            {
+                Log.LogError($"Invalid PE signature in '{ExecutablePath}'.");
+                return false;
+            }
+
+            stream.Position = peOffset + characteristicsOffset;
+            ushort characteristics = reader.ReadUInt16();
+            if ((characteristics & largeAddressAware) == 0)
+            {
+                stream.Position -= sizeof(ushort);
+                using (var writer = new BinaryWriter(stream))
+                {
+                    writer.Write((ushort)(characteristics | largeAddressAware));
+                }
+            }
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <!-- Patch the unsigned compiler output before normal and Evolution 3 builds copy it. -->
+  <Target Name="MakeWorkerLargeAddressAware" BeforeTargets="CopyFilesToOutputDirectory" Condition="'$(DesignTimeBuild)' != 'true'">
+    <SetWorkerLargeAddressAware ExecutablePath="@(IntermediateAssembly)" />
+  </Target>
 </Project>

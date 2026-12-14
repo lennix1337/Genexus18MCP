@@ -11,6 +11,8 @@
 
 ### Fixed
 
+- The 32-bit Worker no longer hits the 2 GB address-space limit on 64-bit Windows. Both the standard and Evolution 3 builds can use up to 4 GB during large specifications. [#1198](https://github.com/lennix1337/Genexus18MCP/issues/1198)
+
 ### Internal
 
 ## v4.9.0 - 2026-12-14
