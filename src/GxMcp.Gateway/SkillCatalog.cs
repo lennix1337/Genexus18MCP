@@ -303,7 +303,7 @@ Applicable to:
                 Key = "nexa",
                 Title = "Nexa — official GeneXus modeling and KB reference",
                 Description = "Official Nexa skill for Knowledge Base management, object modeling, properties, commands, artifact generation, build workflows, and gxnext guidance.",
-                Body = NexaSkillPack.ReadRoot()
+                Body = NexaSkillPack.Embedded.ReadRoot()
             },
         };
 

@@ -975,7 +975,9 @@ This repo ships a set of **agent skills** under `.gemini/skills/` that any MCP-c
 | `frontend/design-system-builder` | Authoring custom design systems |
 | `frontend/ui-creator` | Panel/screen generation templates |
 
-Third-party skills are Apache 2.0 (see [`.gemini/skills/NOTICE.md`](.gemini/skills/NOTICE.md)). The upstream repository is no longer public; `NOTICE.md` explains the status of these copies.
+Bundled third-party skills are Apache 2.0 (see [`.gemini/skills/NOTICE.md`](.gemini/skills/NOTICE.md)). The upstream repository is no longer public; `NOTICE.md` explains the status of these copies.
+
+On Windows, the Gateway prefers the newest readable Nexa installed by GeneXus for Agents for `genexus://kb/skills/nexa`, its references, and the MCP Skills protocol. It checks only `~/{.claude,.agents,.codex,.gemini,.grok}/skills/nexa` and the optional absolute path [`GENEXUS_MCP_NEXA_SKILL_DIR`](docs/environment_variables.md#nexa-skill). The installed `SKILL.md` must have a newer numeric `major.minor.patch` version in `version` or `metadata.version`. The bundled snapshot has no declared version and is the fallback when no candidate qualifies. The Gateway serves only Markdown from the selected copy (no linked files, scripts or JSON catalogs), up to 1 MiB per file and 8 MiB per skill. Responses report `genexus-mcp/skillSource` and `genexus-mcp/skillVersion` in `_meta`. Restart the Gateway after updating the installed skill.
 
 ### Nexus-IDE (VS Code extension — optional, not auto-installed)
 

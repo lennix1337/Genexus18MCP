@@ -19,6 +19,14 @@ by default.
 suite when a variable read under `src/` is missing from this page, so a new
 `GetEnvironmentVariable` call cannot land undocumented.
 
+## Nexa skill
+
+**Operator-facing**, Gateway only.
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `GENEXUS_MCP_NEXA_SKILL_DIR` | Absolute local path to a `nexa` folder containing `SKILL.md`. Adds a candidate to the standard per-user folders and wins version ties. Restart the Gateway to apply changes. | unset |
+
 ## K2B IDE Designer bridge
 
 | Variable | Purpose | Default |

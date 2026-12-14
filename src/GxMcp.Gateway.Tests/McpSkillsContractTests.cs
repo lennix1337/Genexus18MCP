@@ -9,6 +9,8 @@ namespace GxMcp.Gateway.Tests
 {
     public class McpSkillsContractTests
     {
+        // Check the bundled catalog independently of the developer's installed skills.
+        private static readonly McpSkillsProtocol EmbeddedSkills = new(NexaSkillPack.Embedded);
         [Fact]
         public void Discover_AdvertisesSkillsWithoutDirectoryRead()
         {
@@ -39,7 +41,7 @@ namespace GxMcp.Gateway.Tests
                 Assert.True(JToken.DeepEquals(advertised, get["skill"]));
 
                 var manifest = Assert.IsType<JArray>(advertised["resources"]);
-                Assert.Equal(entry.Key == "nexa" ? NexaSkillPack.ReferenceCount + 1 : 1, manifest.Count);
+                Assert.Equal(entry.Key == "nexa" ? NexaSkillPack.Embedded.ReferenceCount + 1 : 1, manifest.Count);
                 Assert.Equal(manifest.Count, manifest.Select(file => file["uri"]?.Value<string>()).Distinct().Count());
                 Assert.Contains(manifest, file => file["uri"]?.Value<string>() == uri);
 
@@ -80,7 +82,7 @@ namespace GxMcp.Gateway.Tests
                     {
                         var reference = fileUri[$"skill://{entry.Key}/".Length..];
                         Assert.StartsWith("references/", reference);
-                        Assert.True(NexaSkillPack.TryRead(reference, out var embedded));
+                        Assert.True(NexaSkillPack.Embedded.TryRead(reference, out var embedded));
                         Assert.Equal(embedded, text);
                     }
                 }
@@ -97,7 +99,7 @@ namespace GxMcp.Gateway.Tests
         {
             var request = ModernRequest(method);
             if (value != null) request["params"]![field] = value;
-            var error = Assert.IsType<McpRouterError>(McpRouter.Handle(request));
+            var error = Assert.IsType<McpRouterError>(McpRouter.Handle(request, EmbeddedSkills));
             Assert.Equal(-32602, error.Code);
         }
 
@@ -116,12 +118,15 @@ namespace GxMcp.Gateway.Tests
             Assert.Contains(resources, resource => resource["uri"]?.Value<string>() == uri);
             Assert.DoesNotContain(resources, resource => resource["uri"]!.Value<string>()!.StartsWith("skill://", StringComparison.Ordinal));
             var read = Result(JObject.Parse("""{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"genexus://kb/skills/nexa"}}"""));
-            Assert.Equal(NexaSkillPack.ReadRoot(), Assert.Single(Assert.IsType<JArray>(read["contents"]))["text"]?.Value<string>());
+            Assert.Equal(NexaSkillPack.Embedded.ReadRoot(), Assert.Single(Assert.IsType<JArray>(read["contents"]))["text"]?.Value<string>());
+            var reference = Result(JObject.Parse("""{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"genexus://kb/skills/nexa/references\\object-transaction.md"}}"""));
+            Assert.True(NexaSkillPack.Embedded.TryRead("references/object-transaction.md", out var expectedBody));
+            Assert.Equal(expectedBody, Assert.Single(Assert.IsType<JArray>(reference["contents"]))["text"]?.Value<string>());
             Assert.Null(McpRouter.Handle(JObject.Parse("""{"jsonrpc":"2.0","id":4,"method":"skills/list"}""")));
             Assert.Null(McpRouter.Handle(JObject.Parse("""{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"skill://nexa/SKILL.md"}}""")));
         }
 
-        private static JObject ModernRequest(string method, string? uri = null)
+        internal static JObject ModernRequest(string method, string? uri = null)
         {
             var request = JObject.Parse("""
                 {"jsonrpc":"2.0","id":1,"params":{"_meta":{
@@ -136,7 +141,7 @@ namespace GxMcp.Gateway.Tests
 
         private static JObject Result(JObject request)
         {
-            var result = McpRouter.Handle(request);
+            var result = McpRouter.Handle(request, EmbeddedSkills);
             Assert.True(result != null, $"No result for {request["method"]}.");
             return JObject.FromObject(result!);
         }
