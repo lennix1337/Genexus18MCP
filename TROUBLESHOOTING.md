@@ -283,6 +283,13 @@ Network KBs work but the SDK doesn't love them. Recommended: clone the KB to a l
 
 ## Tool-specific issues
 
+### The AI follows outdated GeneXus guidance (old Nexa skill)
+
+The Gateway serves one Nexa skill copy: the newest readable one installed by GeneXus for Agents, or the bundled snapshot when none qualifies.
+1. Run `genexus_doctor` and read `skills.nexa`: `source` says which copy is served, `version` and `references` describe it.
+2. If `source` is the bundled snapshot but you installed a newer Nexa, check that it sits in `~/{.claude,.agents,.codex,.gemini,.grok}/skills/nexa` (or in the folder named by [`GENEXUS_MCP_NEXA_SKILL_DIR`](docs/environment_variables.md#nexa-skill)) and that its `SKILL.md` declares a newer `major.minor.patch` in `version` or `metadata.version`.
+3. Restart the Gateway after updating the installed skill.
+
 ### `genexus_edit` returns "validation failed"
 
 The XML or ops you sent didn't pass the SDK validator. Tips:
