@@ -169,5 +169,23 @@ namespace GxMcp.Gateway.Tests
             Assert.Contains("GX alias:", text);
             Assert.Contains("Install dir:", text);
         }
+
+        [Fact]
+        public void SkillsBlock_NamesTheNexaSourceVersionAndReferenceCount()
+        {
+            var nexa = new NexaSkillSnapshot("installed", new Version(1, 4, 1), "d",
+                new System.Collections.Generic.Dictionary<string, string>
+                {
+                    ["SKILL.md"] = "x",
+                    ["references/a.md"] = "a",
+                    ["references/b.md"] = "b"
+                });
+
+            JObject block = Program.BuildDoctorSkillsBlock(nexa);
+
+            Assert.Equal("installed", block["nexa"]!["source"]!.ToString());
+            Assert.Equal("1.4.1", block["nexa"]!["version"]!.ToString());
+            Assert.Equal(2, (int)block["nexa"]!["references"]!);
+        }
     }
 }
