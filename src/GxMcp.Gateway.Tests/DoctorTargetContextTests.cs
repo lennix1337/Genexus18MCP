@@ -171,6 +171,19 @@ namespace GxMcp.Gateway.Tests
         }
 
         [Fact]
+        public void GatewayDoctorEnvelope_ReportsTheNexaCopyTheGatewayServes()
+        {
+            JObject envelope = Program.BuildGatewayDoctorEnvelope(null);
+            JToken? nexa = envelope["result"]?["skills"]?["nexa"];
+            NexaSkillSnapshot served = McpSkillsProtocol.Current.Nexa;
+
+            Assert.NotNull(nexa);
+            Assert.Equal(served.Source, nexa!["source"]!.ToString());
+            Assert.Equal(served.Version.ToString(), nexa["version"]!.ToString());
+            Assert.Equal(served.ReferenceCount, (int)nexa["references"]!);
+        }
+
+        [Fact]
         public void SkillsBlock_NamesTheNexaSourceVersionAndReferenceCount()
         {
             var nexa = new NexaSkillSnapshot("installed", new Version(1, 4, 1), "d",
