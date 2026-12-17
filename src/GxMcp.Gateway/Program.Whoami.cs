@@ -1661,6 +1661,18 @@ namespace GxMcp.Gateway
             return health;
         }
 
+        // #1181: which Nexa copy the agent reads (embedded fallback or the one GeneXus for Agents
+        // installed) decides the guidance it follows, so the doctor must say it.
+        internal static JObject BuildDoctorSkillsBlock(NexaSkillSnapshot nexa) => new JObject
+        {
+            ["nexa"] = new JObject
+            {
+                ["source"] = nexa.Source,
+                ["version"] = nexa.Version,
+                ["references"] = nexa.ReferenceCount
+            }
+        };
+
         internal static JObject BuildGatewayDoctorEnvelope(
             string? sessionId = null, JObject? wwpTemplates = null, JObject? sharedHost = null)
         {
@@ -1750,6 +1762,7 @@ namespace GxMcp.Gateway
                     ["nextAction"] = workerStatus == "running" ? JValue.CreateNull() : health["hint"]
                 },
                 ["geneXus"] = geneXus,
+                ["skills"] = BuildDoctorSkillsBlock(McpSkillsProtocol.Current.Nexa),
                 ["kb"] = kb,
                 ["worker"] = worker,
                 ["diagnostics"] = worker["diagnostics"]?.DeepClone() ?? new JObject(),
