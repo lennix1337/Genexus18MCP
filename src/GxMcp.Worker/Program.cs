@@ -76,6 +76,22 @@ namespace GxMcp.Worker
         internal static bool EnqueueSdkAction(Action action, string name) =>
             SdkExecutor.TryEnqueue(() => SdkActionTrace.Run(name, action));
 
+        internal static System.Threading.Tasks.Task<T> InvokeOnStaAsync<T>(Func<T> operation, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            if (operation == null) throw new ArgumentNullException(nameof(operation));
+            // Unit tests instantiate services directly without booting Program.Main's
+            // WinForms STA bridge (_sdkWorkerThreadId == 0). Execute inline in that case
+            // rather than enqueueing into an undrained SdkActionQueue.
+            if (Volatile.Read(ref _sdkWorkerThreadId) == 0)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    return System.Threading.Tasks.Task.FromCanceled<T>(cancellationToken);
+                try { return System.Threading.Tasks.Task.FromResult(operation()); }
+                catch (Exception ex) { return System.Threading.Tasks.Task.FromException<T>(ex); }
+            }
+            return SdkExecutor.InvokeAsync(operation, cancellationToken);
+        }
+
         // FR#20 (v2.6.6 Stream B): soft-reload coordination. When a genexus_worker_reload
         // with mode=soft arrives, we flip this flag, drain the queues, persist
         // BackgroundJobRegistry state, and exit cleanly with code 0 so the gateway can
@@ -445,9 +461,12 @@ namespace GxMcp.Worker
                     Logger.Info($"[Worker] Starting in COM GXPublic driver mode for GeneXus {targetMajor} — skipping .NET SDK initialization.");
                 }
                 _dispatcher = CommandDispatcher.Instance;
+                int mtaConcurrency = ResolveQueueCapacity("GXMCP_MTA_CONCURRENCY", 8);
+                int browserConcurrency = ResolveQueueCapacity("GXMCP_BROWSER_CONCURRENCY", Math.Max(1, Math.Min(4, mtaConcurrency - 1)));
                 _mtaExecutor = new MtaCommandExecutor(
-                    ResolveQueueCapacity("GXMCP_MTA_CONCURRENCY", 8),
-                    ResolveQueueCapacity("GXMCP_MTA_QUEUE_CAPACITY", 256));
+                    mtaConcurrency,
+                    ResolveQueueCapacity("GXMCP_MTA_QUEUE_CAPACITY", 256),
+                    browserConcurrency);
                 
                 // Check command line arguments for --kb
                 bool kbArgumentProvided = false;
@@ -670,7 +689,8 @@ namespace GxMcp.Worker
                         if (_dispatcher.IsThreadSafe(cmdObj))
                         {
                             bool highPriority = IsHighPriorityMtaCommand(cmdObj);
-                            if (!_mtaExecutor.TrySubmit(() => ProcessCommand(cmdObj, line), highPriority))
+                            bool isBrowser = IsBrowserMtaCommand(cmdObj);
+                            if (!_mtaExecutor.TrySubmit(() => ProcessCommand(cmdObj, line), highPriority, isBrowser: isBrowser))
                                 SendQueueBusy(line, "MTA command queue");
                         }
                         else if (TryRejectBusy(cmdObj, line))
@@ -726,6 +746,14 @@ namespace GxMcp.Worker
             return string.Equals(method, "build", StringComparison.OrdinalIgnoreCase)
                 && (string.Equals(action, "Status", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(action, "Result", StringComparison.OrdinalIgnoreCase));
+        }
+
+        internal static bool IsBrowserMtaCommand(JObject command)
+        {
+            if (command == null) return false;
+            string method = command["method"]?.ToString();
+            return string.Equals(method, "preview", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(method, "crossbrowser", StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool EnqueueSdkCommand(JObject obj, string line)

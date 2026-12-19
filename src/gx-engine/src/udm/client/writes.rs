@@ -116,12 +116,8 @@ impl UdmClient {
             escaped_name
         ))?;
         let mut store = self.storage_mut()?;
-        store.model_entity_versions.retain(|m| {
-            !(m.model_id == rec.model_id
-                && m.entity_type_id == rec.entity_type_id
-                && m.entity_id == rec.entity_id)
-        });
-        store.model_entity_versions.push(rec);
+        store.remove_model_entity(rec.model_id, rec.entity_type_id, rec.entity_id);
+        store.insert_model_entity_version_record(rec);
         Ok(())
     }
 
@@ -147,13 +143,24 @@ impl UdmClient {
             new_version_id, model_id, entity_type_id, entity_id
         ))?;
         let mut store = self.storage_mut()?;
-        if let Some(record) = store.model_entity_versions.iter_mut().find(|m| {
-            m.model_id == model_id && m.entity_type_id == entity_type_id && m.entity_id == entity_id
-        }) {
+        let existing_key = store
+            .model_entity_versions
+            .range(
+                (model_id, entity_type_id, entity_id, i32::MIN)
+                    ..=(model_id, entity_type_id, entity_id, i32::MAX),
+            )
+            .next()
+            .map(|(k, _)| *k);
+        if let Some(key) = existing_key {
+            let mut record = store
+                .model_entity_versions
+                .remove(&key)
+                .expect("existing key from range must be present");
             record.entity_version_id = new_version_id;
             if let Some(name) = new_name {
                 record.name = name.to_string();
             }
+            store.insert_model_entity_version_record(record);
             Ok(())
         } else {
             Err(format!(
@@ -171,12 +178,7 @@ impl UdmClient {
             rec.entity_type_id, rec.entity_id, rec.entity_version_id, hex_blob
         ))?;
         let mut store = self.storage_mut()?;
-        store.entity_versions.retain(|ev| {
-            !(ev.entity_type_id == rec.entity_type_id
-                && ev.entity_id == rec.entity_id
-                && ev.entity_version_id == rec.entity_version_id)
-        });
-        store.entity_versions.push(rec);
+        store.insert_entity_version_record(rec);
         Ok(())
     }
 
@@ -193,7 +195,7 @@ impl UdmClient {
             rec.component_entity_version_id
         ))?;
         let mut store = self.storage_mut()?;
-        store.entity_version_compositions.push(rec);
+        store.insert_composition_record(rec);
         Ok(())
     }
 
@@ -209,11 +211,9 @@ impl UdmClient {
             "SET NOCOUNT ON; DELETE FROM EntityVersionComposition WHERE CompoundEntityTypeId = {compound_type} AND CompoundEntityId = {compound_id} AND CompoundEntityVersionId = {compound_ver};"
         ))?;
         let mut store = self.storage_mut()?;
-        store.entity_version_compositions.retain(|c| {
-            !(c.compound_entity_type_id == compound_type
-                && c.compound_entity_id == compound_id
-                && c.compound_entity_version_id == compound_ver)
-        });
+        store
+            .entity_version_compositions
+            .remove(&(compound_type, compound_id, compound_ver));
         Ok(())
     }
 
@@ -229,7 +229,7 @@ impl UdmClient {
             rec.reference_type
         ))?;
         let mut store = self.storage_mut()?;
-        store.model_cross_references.push(rec);
+        store.insert_cross_reference_record(rec);
         Ok(())
     }
 
@@ -245,11 +245,9 @@ impl UdmClient {
             model_id, from_type, from_id
         ))?;
         let mut store = self.storage_mut()?;
-        store.model_cross_references.retain(|xr| {
-            !(xr.model_id == model_id
-                && xr.from_entity_type_id == from_type
-                && xr.from_entity_id == from_id)
-        });
+        store
+            .model_cross_references
+            .remove(&(model_id, from_type, from_id));
         Ok(())
     }
 
@@ -266,20 +264,11 @@ impl UdmClient {
             model_id, entity_type_id, entity_id, model_id, entity_type_id, entity_id
         ))?;
         let mut store = self.storage_mut()?;
-        let len_before = store.model_entity_versions.len();
-        store.model_entity_versions.retain(|m| {
-            !(m.model_id == model_id
-                && m.entity_type_id == entity_type_id
-                && m.entity_id == entity_id)
-        });
-
-        let found = store.model_entity_versions.len() < len_before;
+        let found = store.remove_model_entity(model_id, entity_type_id, entity_id);
         if found {
-            store.model_cross_references.retain(|xr| {
-                !(xr.model_id == model_id
-                    && xr.from_entity_type_id == entity_type_id
-                    && xr.from_entity_id == entity_id)
-            });
+            store
+                .model_cross_references
+                .remove(&(model_id, entity_type_id, entity_id));
         }
         Ok(found)
     }

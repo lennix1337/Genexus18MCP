@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using GxMcp.Worker.Helpers;
 using GxMcp.Worker.Models;
@@ -220,6 +221,8 @@ namespace GxMcp.Worker.Services
         private readonly ICliRunner _runner;
         private readonly string _configPath;
         private readonly string _baselineRootOverride;
+        private readonly Func<Func<object>, CancellationToken, Task<object>> _invokeOnSta;
+        private readonly object _cacheLock = new object();
         private JObject _cachedConfig;
         private string _cachedCliPath;
         private AxiCliResolution _cachedCliResolution;
@@ -228,8 +231,12 @@ namespace GxMcp.Worker.Services
         // when running in-process; tests inject a deterministic resolver that
         // doesn't need a live KB. Returns the object name or null.
         private Func<string> _launcherResolver;
+        private Func<string, string> _objectTypeResolver;
+        private Func<string, string> _buildRunner;
 
         internal void SetLauncherResolverForTest(Func<string> resolver) => _launcherResolver = resolver;
+        internal void SetObjectTypeResolverForTest(Func<string, string> resolver) => _objectTypeResolver = resolver;
+        internal void SetBuildRunnerForTest(Func<string, string> runner) => _buildRunner = runner;
 
         // Cold-start of chrome-devtools-axi's bridge (which spawns chrome-devtools-mcp
         // via npx by default) commonly takes 25-60 s on Windows. 30 s leaves no head
@@ -259,16 +266,22 @@ namespace GxMcp.Worker.Services
         }
 
         public PreviewService(ObjectService objectService, BuildService buildService)
-            : this(objectService, buildService, new DefaultCliRunner(), null, null) { }
+            : this(objectService, buildService, new DefaultCliRunner(), null, null, null) { }
 
         public PreviewService(ObjectService objectService, BuildService buildService,
             ICliRunner runner, string configPath, string baselineRootOverride)
+            : this(objectService, buildService, runner, configPath, baselineRootOverride, null) { }
+
+        public PreviewService(ObjectService objectService, BuildService buildService,
+            ICliRunner runner, string configPath, string baselineRootOverride,
+            Func<Func<object>, CancellationToken, Task<object>> invokeOnSta)
         {
             _objectService = objectService;
             _buildService = buildService;
             _runner = runner ?? new DefaultCliRunner();
             _configPath = ResolvePathValue(configPath ?? DefaultConfigPath(), RuntimePaths.StateRoot);
             _baselineRootOverride = baselineRootOverride;
+            _invokeOnSta = invokeOnSta ?? ((op, ct) => Program.InvokeOnStaAsync(op, ct));
             // Default resolver — best-effort lookup via KbService. Falls back to
             // null when ObjectService isn't wired (unit tests), in which case
             // the caller is expected to pass an explicit target.
@@ -277,6 +290,12 @@ namespace GxMcp.Worker.Services
                 try { return _objectService?.GetKbService()?.GetLauncherObjectName(); }
                 catch { return null; }
             };
+        }
+
+        private async Task<T> InvokeOnStaAsync<T>(Func<T> operation, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            object value = await _invokeOnSta(() => (object)operation(), cancellationToken).ConfigureAwait(false);
+            return value == null ? default(T) : (T)value;
         }
 
         /// <summary>
@@ -292,7 +311,7 @@ namespace GxMcp.Worker.Services
         /// Explicit <c>target</c> still works — passing a name skips
         /// resolution and behaves identically to <see cref="PreviewAsync"/>.
         /// </summary>
-        public Task<JObject> RunAsync(
+        public async Task<JObject> RunAsync(
             string name,
             JObject parms = null,
             string launcher = "auto",
@@ -310,22 +329,25 @@ namespace GxMcp.Worker.Services
             if (string.IsNullOrWhiteSpace(name))
             {
                 string resolved = null;
-                try { resolved = _launcherResolver?.Invoke(); } catch { }
+                if (_launcherResolver != null)
+                {
+                    try { resolved = await InvokeOnStaAsync(() => _launcherResolver()).ConfigureAwait(false); }
+                    catch { }
+                }
                 if (string.IsNullOrWhiteSpace(resolved))
                 {
-                    var noLauncher = JObject.Parse(McpResponse.Err(
+                    return JObject.Parse(McpResponse.Err(
                         code: "NoLauncher",
                         message: "No KB launcher object is configured and no IsMain WebPanel/SDPanel was found in the index.",
                         hint: "Pass explicit target=<webpanel> or set a startup object via genexus_kb_startup.",
                         nextSteps: new JArray { McpResponse.NextStep("genexus_kb_startup", new JObject { ["action"] = "set" }, "Set the KB startup object.") }));
-                    return Task.FromResult(noLauncher);
                 }
                 name = resolved;
             }
 
-            var result = PreviewSync(name, parms, launcher, buildFirst, waitMs, capture, diffBaseline, updateBaseline, fill, click, auth, emulate, network);
+            var result = await PreviewAsync(name, parms, launcher, buildFirst, waitMs, capture, diffBaseline, updateBaseline, fill, click, auth, emulate, network).ConfigureAwait(false);
             result["resolvedLauncher"] = name;
-            return Task.FromResult(result);
+            return result;
         }
 
         private static string DefaultConfigPath()
@@ -354,84 +376,98 @@ namespace GxMcp.Worker.Services
 
         internal JObject LoadConfig()
         {
-            if (_cachedConfig != null) return _cachedConfig;
-            try
+            lock (_cacheLock)
             {
-                if (!File.Exists(_configPath))
+                if (_cachedConfig != null) return _cachedConfig;
+                try
                 {
-                    var def = DefaultConfig();
-                    try
+                    if (!File.Exists(_configPath))
                     {
-                        Directory.CreateDirectory(Path.GetDirectoryName(_configPath) ?? ".");
-                        File.WriteAllText(_configPath, def.ToString(Formatting.Indented));
+                        var def = DefaultConfig();
+                        try
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(_configPath) ?? ".");
+                            File.WriteAllText(_configPath, def.ToString(Formatting.Indented));
+                        }
+                        catch { /* best-effort write */ }
+                        _cachedConfig = def;
                     }
-                    catch { /* best-effort write */ }
-                    _cachedConfig = def;
+                    else
+                    {
+                        _cachedConfig = JObject.Parse(File.ReadAllText(_configPath));
+                    }
                 }
-                else
+                catch
                 {
-                    _cachedConfig = JObject.Parse(File.ReadAllText(_configPath));
+                    _cachedConfig = DefaultConfig();
                 }
+                return _cachedConfig;
             }
-            catch
-            {
-                _cachedConfig = DefaultConfig();
-            }
-            return _cachedConfig;
         }
 
         internal string ResolveCli()
         {
-            if (!string.IsNullOrEmpty(_cachedCliPath)) return _cachedCliPath;
+            lock (_cacheLock)
+            {
+                if (!string.IsNullOrEmpty(_cachedCliPath)) return _cachedCliPath;
+            }
             var diagnostic = ResolveCliDiagnostic();
-            _cachedCliPath = diagnostic.ResolvedPath;
-            return _cachedCliPath;
+            lock (_cacheLock)
+            {
+                _cachedCliPath = diagnostic.ResolvedPath;
+                return _cachedCliPath;
+            }
         }
 
         internal AxiCliResolution ResolveCliDiagnostic()
         {
-            if (_cachedCliResolution != null) return _cachedCliResolution;
-
-            var cfg = LoadConfig();
-            string workerDir = GxMcp.Worker.Helpers.RuntimePaths.InstallDirectory;
-            string profilePath = ResolvePathValue(
-                Environment.GetEnvironmentVariable("GXMCP_PROFILE_CONFIG_PATH"), workerDir);
-            JObject profile = TryLoadJson(profilePath);
-            var runtimeDirectories = new List<string>();
-            AddDirectory(runtimeDirectories, ResolvePathValue(
-                Environment.GetEnvironmentVariable("GXMCP_RUNTIME_DIR"), workerDir));
-            AddDirectory(runtimeDirectories, ResolvePathValue(
-                Environment.GetEnvironmentVariable("GXMCP_DEPENDENCIES_DIR"), workerDir));
-            AddDirectory(runtimeDirectories, ResolvePathValue(
-                GetConfigString(profile, "runtimeDirectory", "runtimeDir", "dependenciesDirectory", "dependenciesDir"),
-                DirectoryOf(profilePath) ?? workerDir));
-
-            string backendDir = null;
-            try { backendDir = Directory.GetParent(workerDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.FullName; }
-            catch { }
-
-            _cachedCliResolution = ResolveAxiCli(
-                cfg,
-                _configPath,
-                profile,
-                profilePath,
-                workerDir,
-                backendDir,
-                runtimeDirectories,
-                Environment.GetEnvironmentVariable("PATH"),
-                command => _runner.Which(command));
-
-            if (_cachedCliResolution.Resolved)
+            lock (_cacheLock)
             {
-                try
-                {
-                    var version = _runner.Run(_cachedCliResolution.ResolvedPath, "--version", 10000);
-                    _cachedCliResolution.Version = FirstOutputLine(version?.StdOut) ?? FirstOutputLine(version?.StdErr);
-                }
-                catch { }
-            }
+                if (_cachedCliResolution != null) return _cachedCliResolution;
 
-            return _cachedCliResolution;
+                var cfg = LoadConfig();
+                string workerDir = GxMcp.Worker.Helpers.RuntimePaths.InstallDirectory;
+                string profilePath = ResolvePathValue(
+                    Environment.GetEnvironmentVariable("GXMCP_PROFILE_CONFIG_PATH"), workerDir);
+                JObject profile = TryLoadJson(profilePath);
+                var runtimeDirectories = new List<string>();
+                AddDirectory(runtimeDirectories, ResolvePathValue(
+                    Environment.GetEnvironmentVariable("GXMCP_RUNTIME_DIR"), workerDir));
+                AddDirectory(runtimeDirectories, ResolvePathValue(
+                    Environment.GetEnvironmentVariable("GXMCP_DEPENDENCIES_DIR"), workerDir));
+                AddDirectory(runtimeDirectories, ResolvePathValue(
+                    GetConfigString(profile, "runtimeDirectory", "runtimeDir", "dependenciesDirectory", "dependenciesDir"),
+                    DirectoryOf(profilePath) ?? workerDir));
+
+                string backendDir = null;
+                try { backendDir = Directory.GetParent(workerDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.FullName; }
+                catch { }
+
+                var resolution = ResolveAxiCli(
+                    cfg,
+                    _configPath,
+                    profile,
+                    profilePath,
+                    workerDir,
+                    backendDir,
+                    runtimeDirectories,
+                    Environment.GetEnvironmentVariable("PATH"),
+                    command => _runner.Which(command));
+
+                if (resolution.Resolved)
+                {
+                    try
+                    {
+                        var version = _runner.Run(resolution.ResolvedPath, "--version", 10000);
+                        resolution.Version = FirstOutputLine(version?.StdOut) ?? FirstOutputLine(version?.StdErr);
+                    }
+                    catch { }
+                }
+
+                _cachedCliResolution = resolution;
+                _cachedCliPath = resolution.ResolvedPath;
+                return _cachedCliResolution;
+            }
         }
 
         internal static AxiCliResolution ResolveAxiCli(
@@ -653,6 +689,7 @@ namespace GxMcp.Worker.Services
 
         /// <summary>
         /// Main entry. Returns a JObject with at minimum a 'status' field. Never throws.
+        /// Runs SDK preflight checks on the STA thread and executes browser automation off STA.
         /// </summary>
         public Task<JObject> PreviewAsync(
             string name,
@@ -669,7 +706,7 @@ namespace GxMcp.Worker.Services
             string emulate = null,
             string network = null)
         {
-            return Task.FromResult(PreviewSync(name, parms, launcher, buildFirst, waitMs, capture, diffBaseline, updateBaseline, fill, click, auth, emulate, network));
+            return PreviewInternalAsync(name, parms, launcher, buildFirst, waitMs, capture, diffBaseline, updateBaseline, fill, click, auth, emulate, network);
         }
 
         // Item 39: device emulation profiles forwarded to chrome-devtools-axi
@@ -703,6 +740,25 @@ namespace GxMcp.Worker.Services
         }
 
         internal JObject PreviewSync(
+            string name,
+            JObject parms,
+            string launcher,
+            bool buildFirst,
+            int waitMs,
+            string[] capture,
+            bool diffBaseline,
+            bool updateBaseline,
+            JObject fill = null,
+            string click = null,
+            JObject auth = null,
+            string emulate = null,
+            string network = null)
+        {
+            return PreviewInternalAsync(name, parms, launcher, buildFirst, waitMs, capture, diffBaseline, updateBaseline, fill, click, auth, emulate, network)
+                .GetAwaiter().GetResult();
+        }
+
+        private async Task<JObject> PreviewInternalAsync(
             string name,
             JObject parms,
             string launcher,
@@ -753,26 +809,41 @@ namespace GxMcp.Worker.Services
                     return result;
                 }
 
-                // 1) Object type check (best-effort; skipped if ObjectService unavailable in tests)
-                if (_objectService != null)
+                // 1) Short STA preflight: object type check (best-effort; skipped if ObjectService unavailable in tests)
+                if (_objectTypeResolver != null || _objectService != null)
                 {
-                    try
+                    string unsupportedType = await InvokeOnStaAsync(() =>
                     {
-                        var obj = _objectService.FindObject(name);
-                        if (obj != null)
+                        try
                         {
                             string typeName = null;
-                            try { typeName = obj.TypeDescriptor?.Name; } catch { }
+                            if (_objectTypeResolver != null)
+                            {
+                                typeName = _objectTypeResolver(name);
+                            }
+                            else
+                            {
+                                var obj = _objectService.FindObject(name);
+                                if (obj != null)
+                                {
+                                    try { typeName = obj.TypeDescriptor?.Name; } catch { }
+                                }
+                            }
                             if (!string.IsNullOrEmpty(typeName) &&
                                 !string.Equals(typeName, "WebPanel", StringComparison.OrdinalIgnoreCase))
                             {
-                                result["status"] = "unsupported_object_type";
-                                result["type"] = typeName;
-                                return result;
+                                return typeName;
                             }
                         }
+                        catch { /* type check best-effort */ }
+                        return (string)null;
+                    }).ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(unsupportedType))
+                    {
+                        result["status"] = "unsupported_object_type";
+                        result["type"] = unsupportedType;
+                        return result;
                     }
-                    catch { /* type check best-effort */ }
                 }
 
                 var cfg = LoadConfig();
@@ -789,12 +860,13 @@ namespace GxMcp.Worker.Services
                 if (!AreSafePreviewValues(mergedParms)) return InvalidPreviewRequest(result, "preview parameters contain control characters");
                 result["parms"] = mergedParms;
 
-                // 2) Optional buildFirst
-                if (buildFirst && _buildService != null)
+                // 2) Short STA preflight: optional buildFirst
+                if (buildFirst && (_buildRunner != null || _buildService != null))
                 {
                     try
                     {
-                        var buildJson = _buildService.Build("Build", name);
+                        var buildJson = await InvokeOnStaAsync(() =>
+                            _buildRunner != null ? _buildRunner(name) : _buildService.Build("Build", name)).ConfigureAwait(false);
                         var buildEnv = JObject.Parse(buildJson);
                         string buildStatus = buildEnv["status"]?.ToString();
                         if (string.Equals(buildStatus, "BuildPlanTooLarge", StringComparison.OrdinalIgnoreCase) ||
@@ -930,7 +1002,7 @@ namespace GxMcp.Worker.Services
                         _runner.Run(cli, "eval " + Quote(submitJs), DefaultCliTimeoutMs);
 
                         // Allow the redirect to settle, then re-snapshot.
-                        try { System.Threading.Thread.Sleep(1500); } catch { }
+                        try { await Task.Delay(1500).ConfigureAwait(false); } catch { }
                         var snapPost = _runner.Run(cli, "snapshot", DefaultCliTimeoutMs);
                         snap1Text = snapPost.StdOut ?? "";
                         result["auth"] = new JObject { ["mode"] = "gam", ["status"] = "injected" };
@@ -979,7 +1051,10 @@ namespace GxMcp.Worker.Services
                     if (!IsSafePreviewText(click)) return InvalidPreviewRequest(result, "click contains control characters");
                     // Give the click above a brief moment to navigate before we
                     // snapshot the resulting GX panel.
-                    try { System.Threading.Thread.Sleep(Math.Min(waitMs, 5000)); } catch { }
+                    if (waitMs > 0)
+                    {
+                        try { await Task.Delay(Math.Min(waitMs, 5000)).ConfigureAwait(false); } catch { }
+                    }
                     var snapPanel = _runner.Run(cli, "snapshot", DefaultCliTimeoutMs);
                     var driver = GxFormDriver.Parse(snapPanel.StdOut ?? "");
                     var fillReport = new JObject();
@@ -1013,7 +1088,7 @@ namespace GxMcp.Worker.Services
                 // 9) Wait
                 if (waitMs > 0)
                 {
-                    try { System.Threading.Thread.Sleep(Math.Min(waitMs, 120000)); } catch { }
+                    try { await Task.Delay(Math.Min(waitMs, 120000)).ConfigureAwait(false); } catch { }
                 }
 
                 // 10) Capture

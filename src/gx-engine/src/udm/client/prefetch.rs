@@ -89,44 +89,14 @@ impl UdmClient {
                 .storage
                 .write()
                 .map_err(|e| format!("Storage lock poisoned: {e}"))?;
-            let mut known_compositions: std::collections::HashSet<(i32, i32, i32, i32, i32, i32)> =
-                store
-                    .entity_version_compositions
-                    .iter()
-                    .map(|c| {
-                        (
-                            c.compound_entity_type_id,
-                            c.compound_entity_id,
-                            c.compound_entity_version_id,
-                            c.component_entity_type_id,
-                            c.component_entity_id,
-                            c.component_entity_version_id,
-                        )
-                    })
-                    .collect();
             for rec in compositions {
-                let key = (
-                    rec.compound_entity_type_id,
-                    rec.compound_entity_id,
-                    rec.compound_entity_version_id,
-                    rec.component_entity_type_id,
-                    rec.component_entity_id,
-                    rec.component_entity_version_id,
-                );
-                if known_compositions.insert(key) {
-                    store.entity_version_compositions.push(rec);
-                }
+                store.insert_composition_if_absent_by_component_version(rec);
             }
-            let mut known_parts: std::collections::HashSet<(i32, i32, i32)> = store
-                .entity_versions
-                .iter()
-                .map(|ev| (ev.entity_type_id, ev.entity_id, ev.entity_version_id))
-                .collect();
             for rec in parts {
-                let key = (rec.entity_type_id, rec.entity_id, rec.entity_version_id);
-                if known_parts.insert(key) {
-                    store.entity_versions.push(rec);
-                }
+                store
+                    .entity_versions
+                    .entry((rec.entity_type_id, rec.entity_id, rec.entity_version_id))
+                    .or_insert(rec);
             }
         }
 
@@ -264,44 +234,14 @@ impl UdmClient {
                 .storage
                 .write()
                 .map_err(|e| format!("Storage lock poisoned: {e}"))?;
-            let mut known_compositions: std::collections::HashSet<(i32, i32, i32, i32, i32, i32)> =
-                store
-                    .entity_version_compositions
-                    .iter()
-                    .map(|c| {
-                        (
-                            c.compound_entity_type_id,
-                            c.compound_entity_id,
-                            c.compound_entity_version_id,
-                            c.component_entity_type_id,
-                            c.component_entity_id,
-                            c.component_entity_version_id,
-                        )
-                    })
-                    .collect();
             for rec in compositions {
-                let key = (
-                    rec.compound_entity_type_id,
-                    rec.compound_entity_id,
-                    rec.compound_entity_version_id,
-                    rec.component_entity_type_id,
-                    rec.component_entity_id,
-                    rec.component_entity_version_id,
-                );
-                if known_compositions.insert(key) {
-                    store.entity_version_compositions.push(rec);
-                }
+                store.insert_composition_if_absent_by_component_version(rec);
             }
-            let mut known_parts: std::collections::HashSet<(i32, i32, i32)> = store
-                .entity_versions
-                .iter()
-                .map(|ev| (ev.entity_type_id, ev.entity_id, ev.entity_version_id))
-                .collect();
             for rec in versions {
-                let key = (rec.entity_type_id, rec.entity_id, rec.entity_version_id);
-                if known_parts.insert(key) {
-                    store.entity_versions.push(rec);
-                }
+                store
+                    .entity_versions
+                    .entry((rec.entity_type_id, rec.entity_id, rec.entity_version_id))
+                    .or_insert(rec);
             }
         }
 
