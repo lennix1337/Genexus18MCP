@@ -144,7 +144,7 @@ suite("Webviews - shared accessibility helpers and markup", () => {
     assert.ok(html.includes(`gxA11y.editableCellAttrs(formulaEditable, 'Formula for ' + itemLabel)`));
     assert.ok(html.includes(`gxA11y.ariaLabelAttr('Type for ' + itemLabel)`));
     assert.ok(html.includes(`gxA11y.ariaLabelAttr('Nullable for ' + itemLabel)`));
-    assert.ok(html.includes(`gxA11y.ariaLabelAttr('Delete ' + itemLabel)`));
+    assert.ok(html.includes(`aria-label="Delete \${esc(item.name)}"`));
     assert.ok(html.includes(`<span aria-hidden="true">×</span>`));
   });
 

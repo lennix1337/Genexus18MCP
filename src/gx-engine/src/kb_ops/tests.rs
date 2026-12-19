@@ -44,7 +44,7 @@ fn seed_metadata(
             store.entity_guids.insert(parent, guid.to_string());
         }
         if let Some(name) = parent_name {
-            store.model_entity_versions.push(ModelEntityVersionRecord {
+            store.insert_model_entity_version_record(ModelEntityVersionRecord {
                 model_id,
                 entity_type_id: parent.0,
                 entity_id: parent.1,

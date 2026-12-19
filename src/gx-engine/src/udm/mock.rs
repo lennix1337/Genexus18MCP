@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::{BTreeMap, HashMap};
+
 /// ModelEntityVersion row: active object version descriptor in a model.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModelEntityVersionRecord {
@@ -87,11 +89,16 @@ pub struct ObjectReadMetadata {
 /// In-memory storage backing the UDM database for simulation and fast tests.
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryDatabase {
-    pub model_entity_versions: Vec<ModelEntityVersionRecord>,
-    pub entity_version_compositions: Vec<EntityVersionCompositionRecord>,
-    pub entity_versions: Vec<EntityVersionRecord>,
+    /// Active model entity versions keyed by `(model_id, entity_type_id, entity_id, entity_version_id)`.
+    pub model_entity_versions: BTreeMap<(i32, i32, i32, i32), ModelEntityVersionRecord>,
+    /// Component compositions keyed by `(compound_entity_type_id, compound_entity_id, compound_entity_version_id)`.
+    /// Each vector preserves insertion order so hydrated `stored_parts` keep composition order.
+    pub entity_version_compositions: HashMap<(i32, i32, i32), Vec<EntityVersionCompositionRecord>>,
+    /// Entity version payloads keyed by `(entity_type_id, entity_id, entity_version_id)`.
+    pub entity_versions: BTreeMap<(i32, i32, i32), EntityVersionRecord>,
     pub entity_types: Vec<EntityTypeRecord>,
-    pub model_cross_references: Vec<ModelCrossReferenceRecord>,
+    /// Model cross-references keyed by `(model_id, from_entity_type_id, from_entity_id)`.
+    pub model_cross_references: BTreeMap<(i32, i32, i32), Vec<ModelCrossReferenceRecord>>,
     pub state_locks: Vec<StateLockRecord>,
     /// `Entity.EntityGuid` per `(EntityTypeId, EntityId)`.
     pub entity_guids: std::collections::BTreeMap<(i32, i32), String>,
@@ -189,6 +196,165 @@ impl InMemoryDatabase {
     pub fn allocate_entity_id(&mut self) -> i32 {
         self.next_entity_id += 1;
         self.next_entity_id
+    }
+
+    /// Inserts a `ModelEntityVersionRecord` under its primary key
+    /// `(model_id, entity_type_id, entity_id, entity_version_id)`.
+    pub fn insert_model_entity_version_record(&mut self, rec: ModelEntityVersionRecord) {
+        self.model_entity_versions.insert(
+            (
+                rec.model_id,
+                rec.entity_type_id,
+                rec.entity_id,
+                rec.entity_version_id,
+            ),
+            rec,
+        );
+    }
+
+    /// Returns whether any version of `(model_id, entity_type_id, entity_id)` is present.
+    pub fn has_model_entity(&self, model_id: i32, entity_type_id: i32, entity_id: i32) -> bool {
+        self.model_entity_versions_for_entity(model_id, entity_type_id, entity_id)
+            .next()
+            .is_some()
+    }
+
+    /// Iterates all `ModelEntityVersionRecord` rows belonging to `model_id`.
+    pub fn model_entity_versions_for_model(
+        &self,
+        model_id: i32,
+    ) -> impl Iterator<Item = &ModelEntityVersionRecord> {
+        self.model_entity_versions
+            .range(
+                (model_id, i32::MIN, i32::MIN, i32::MIN)..=(model_id, i32::MAX, i32::MAX, i32::MAX),
+            )
+            .map(|(_, rec)| rec)
+    }
+
+    /// Iterates all `ModelEntityVersionRecord` rows for `(model_id, entity_type_id, entity_id)`.
+    pub fn model_entity_versions_for_entity(
+        &self,
+        model_id: i32,
+        entity_type_id: i32,
+        entity_id: i32,
+    ) -> impl Iterator<Item = &ModelEntityVersionRecord> {
+        self.model_entity_versions
+            .range(
+                (model_id, entity_type_id, entity_id, i32::MIN)
+                    ..=(model_id, entity_type_id, entity_id, i32::MAX),
+            )
+            .map(|(_, rec)| rec)
+    }
+
+    /// Removes all `ModelEntityVersionRecord` rows for `(model_id, entity_type_id, entity_id)`
+    /// and returns whether at least one row was removed.
+    pub fn remove_model_entity(
+        &mut self,
+        model_id: i32,
+        entity_type_id: i32,
+        entity_id: i32,
+    ) -> bool {
+        let keys: Vec<(i32, i32, i32, i32)> = self
+            .model_entity_versions
+            .range(
+                (model_id, entity_type_id, entity_id, i32::MIN)
+                    ..=(model_id, entity_type_id, entity_id, i32::MAX),
+            )
+            .map(|(k, _)| *k)
+            .collect();
+        let removed = !keys.is_empty();
+        for key in keys {
+            self.model_entity_versions.remove(&key);
+        }
+        removed
+    }
+
+    /// Appends a composition record to its compound bucket, preserving insertion order.
+    pub fn insert_composition_record(&mut self, rec: EntityVersionCompositionRecord) {
+        let key = (
+            rec.compound_entity_type_id,
+            rec.compound_entity_id,
+            rec.compound_entity_version_id,
+        );
+        self.entity_version_compositions
+            .entry(key)
+            .or_default()
+            .push(rec);
+    }
+
+    /// Appends a composition record if no entry with the same component `(type, id)` exists
+    /// in the compound's bucket, preserving insertion order.
+    pub fn insert_composition_if_absent_by_component(
+        &mut self,
+        rec: EntityVersionCompositionRecord,
+    ) {
+        let key = (
+            rec.compound_entity_type_id,
+            rec.compound_entity_id,
+            rec.compound_entity_version_id,
+        );
+        let bucket = self.entity_version_compositions.entry(key).or_default();
+        if !bucket.iter().any(|c| {
+            c.component_entity_type_id == rec.component_entity_type_id
+                && c.component_entity_id == rec.component_entity_id
+        }) {
+            bucket.push(rec);
+        }
+    }
+
+    /// Appends a composition record if no entry with the same component `(type, id, version)`
+    /// exists in the compound's bucket, preserving insertion order.
+    pub fn insert_composition_if_absent_by_component_version(
+        &mut self,
+        rec: EntityVersionCompositionRecord,
+    ) {
+        let key = (
+            rec.compound_entity_type_id,
+            rec.compound_entity_id,
+            rec.compound_entity_version_id,
+        );
+        let bucket = self.entity_version_compositions.entry(key).or_default();
+        if !bucket.iter().any(|c| {
+            c.component_entity_type_id == rec.component_entity_type_id
+                && c.component_entity_id == rec.component_entity_id
+                && c.component_entity_version_id == rec.component_entity_version_id
+        }) {
+            bucket.push(rec);
+        }
+    }
+
+    /// Inserts or replaces an `EntityVersionRecord` under `(entity_type_id, entity_id, entity_version_id)`.
+    pub fn insert_entity_version_record(&mut self, rec: EntityVersionRecord) {
+        self.entity_versions.insert(
+            (rec.entity_type_id, rec.entity_id, rec.entity_version_id),
+            rec,
+        );
+    }
+
+    /// Returns the latest stored `EntityVersionRecord` for `(entity_type_id, entity_id)` in O(log V).
+    pub fn latest_entity_version(
+        &self,
+        entity_type_id: i32,
+        entity_id: i32,
+    ) -> Option<&EntityVersionRecord> {
+        self.entity_versions
+            .range((entity_type_id, entity_id, i32::MIN)..=(entity_type_id, entity_id, i32::MAX))
+            .next_back()
+            .map(|(_, rec)| rec)
+    }
+
+    /// Inserts a cross-reference under `(model_id, from_entity_type_id, from_entity_id)`,
+    /// deduplicating per source on `(to_entity_type_id, to_entity_id, reference_type)`.
+    pub fn insert_cross_reference_record(&mut self, rec: ModelCrossReferenceRecord) {
+        let key = (rec.model_id, rec.from_entity_type_id, rec.from_entity_id);
+        let bucket = self.model_cross_references.entry(key).or_default();
+        if !bucket.iter().any(|x| {
+            x.to_entity_type_id == rec.to_entity_type_id
+                && x.to_entity_id == rec.to_entity_id
+                && x.reference_type == rec.reference_type
+        }) {
+            bucket.push(rec);
+        }
     }
 
     pub fn in_transaction(&self) -> bool {

@@ -38,11 +38,19 @@ impl UdmClient {
             .read()
             .map_err(|error| format!("Storage lock poisoned: {error}"))?;
         let mock = MockKb {
-            model_entity_versions: store.model_entity_versions.clone(),
-            entity_version_compositions: store.entity_version_compositions.clone(),
-            entity_versions: store.entity_versions.clone(),
+            model_entity_versions: store.model_entity_versions.values().cloned().collect(),
+            entity_version_compositions: store
+                .entity_version_compositions
+                .values()
+                .flat_map(|comps| comps.iter().cloned())
+                .collect(),
+            entity_versions: store.entity_versions.values().cloned().collect(),
             entity_types: store.entity_types.clone(),
-            model_cross_references: store.model_cross_references.clone(),
+            model_cross_references: store
+                .model_cross_references
+                .values()
+                .flat_map(|refs| refs.iter().cloned())
+                .collect(),
             state_locks: store.state_locks.clone(),
             entity_guids: store.entity_guids.clone().into_iter().collect(),
             model_parents: store.model_parents.clone().into_iter().collect(),
@@ -80,10 +88,18 @@ pub(super) fn open(kb_dir: &Path) -> Result<Option<UdmClient>, String> {
             .storage
             .write()
             .map_err(|error| format!("Storage lock poisoned: {error}"))?;
-        store.model_entity_versions = mock.model_entity_versions;
-        store.entity_version_compositions = mock.entity_version_compositions;
-        store.entity_versions = mock.entity_versions;
-        store.model_cross_references = mock.model_cross_references;
+        for rec in mock.model_entity_versions {
+            store.insert_model_entity_version_record(rec);
+        }
+        for rec in mock.entity_version_compositions {
+            store.insert_composition_record(rec);
+        }
+        for rec in mock.entity_versions {
+            store.insert_entity_version_record(rec);
+        }
+        for rec in mock.model_cross_references {
+            store.insert_cross_reference_record(rec);
+        }
         store.state_locks = mock.state_locks;
         store.entity_guids = mock.entity_guids.into_iter().collect();
         store.model_parents = mock.model_parents.into_iter().collect();

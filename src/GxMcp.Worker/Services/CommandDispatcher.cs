@@ -3550,7 +3550,8 @@ namespace GxMcp.Worker.Services
         private string Handle_CrossBrowser(JObject request, string method, string action, string target, string payload, JObject args)
         {
             if (string.Equals(action, "Run", StringComparison.OrdinalIgnoreCase))
-                return _crossBrowserService.Run(target ?? args?["target"]?.ToString(), args?["browsers"] as JArray, args?["capture"] as JArray);
+                return _crossBrowserService.RunAsync(target ?? args?["target"]?.ToString(), args?["browsers"] as JArray, args?["capture"] as JArray)
+                    .GetAwaiter().GetResult();
             return null;
         }
 
@@ -3580,8 +3581,7 @@ namespace GxMcp.Worker.Services
                 var previewTask = action == "Run"
                     ? _previewService.RunAsync(previewName, previewParms, launcher, buildFirst, waitMs, capture, diffBaseline, updateBaseline, fill, click, auth, emulate, network)
                     : _previewService.PreviewAsync(previewName, previewParms, launcher, buildFirst, waitMs, capture, diffBaseline, updateBaseline, fill, click, auth, emulate, network);
-                previewTask.Wait();
-                return previewTask.Result.ToString(Newtonsoft.Json.Formatting.None);
+                return previewTask.GetAwaiter().GetResult().ToString(Newtonsoft.Json.Formatting.None);
             }
             return null;
                     // Wave-3: IDE right-click parity tools.
