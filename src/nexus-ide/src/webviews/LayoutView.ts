@@ -1,11 +1,8 @@
-import * as crypto from "crypto";
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
-
-function nonce(): string {
-  return crypto.randomBytes(16).toString("base64");
-}
+import { escapeHtml } from "../utils/htmlEscape";
+import { createNonce, flexShellCss } from "../utils/webviewHtml";
 
 export class LayoutView {
   private static panels = new Map<string, vscode.WebviewPanel>();
@@ -27,33 +24,39 @@ export class LayoutView {
    * this level renders correctly (see plan 060 STOP condition) and tighten further
    * (drop `allow-scripts` too) if the layout turns out to be static markup.
    */
-  static buildHtml(webview: vscode.Webview, sdkHtml: string): string {
-    const iframeNonce = nonce();
+  static buildHtml(webview: vscode.Webview, sdkHtml: string, objName?: string): string {
+    const iframeNonce = createNonce();
     // srcdoc value must be HTML-attribute-escaped, not just quoted.
     const escapedSrcdoc = sdkHtml
       .replace(/&/g, "&amp;")
       .replace(/"/g, "&quot;");
+    const trimmedName = (objName ?? "").trim();
+    const iframeTitle = trimmedName
+      ? `${trimmedName} layout preview (read-only)`
+      : "Layout preview (read-only)";
     return `
             <!DOCTYPE html>
             <html>
             <head>
                 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${iframeNonce}'; frame-src 'self'; child-src 'self';">
                 <style nonce="${iframeNonce}">
-                    html, body { margin: 0; padding: 0; height: 100%; }
+                    ${flexShellCss()}
                     .readonly-banner {
+                        flex: 0 0 auto;
                         font-family: var(--vscode-font-family, sans-serif);
                         font-size: 12px;
                         padding: 4px 8px;
                         background: var(--vscode-editorWidget-background, #2d2d2d);
                         color: var(--vscode-descriptionForeground, #ccc);
                         border-bottom: 1px solid var(--vscode-widget-border, #454545);
+                        overflow-wrap: anywhere;
                     }
-                    iframe { width: 100%; height: calc(100% - 24px); border: none; display: block; }
+                    iframe { width: 100%; flex: 1 1 auto; min-height: 0; border: none; display: block; }
                 </style>
             </head>
             <body>
                 <div class="readonly-banner">Read-only preview — edit the layout in the GeneXus IDE.</div>
-                <iframe sandbox="allow-scripts" srcdoc="${escapedSrcdoc}"></iframe>
+                <iframe title="${escapeHtml(iframeTitle)}" sandbox="allow-scripts" srcdoc="${escapedSrcdoc}"></iframe>
             </body>
             </html>
         `;
@@ -97,7 +100,7 @@ export class LayoutView {
       }
 
       if (sdkHtml) {
-        panel.webview.html = LayoutView.buildHtml(panel.webview, sdkHtml);
+        panel.webview.html = LayoutView.buildHtml(panel.webview, sdkHtml, objName);
       } else {
         panel.webview.html = "<h1>Erro ao carregar Layout</h1>";
       }

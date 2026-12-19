@@ -4,6 +4,9 @@ import { GxUriParser } from "../utils/GxUriParser";
 import {
   accessibleControlsCss,
   createNonce,
+  flexShellCss,
+  liveRegionMarkup,
+  liveRegionScript,
   messagePage,
   scriptNonceCsp,
   webviewBaseStyles,
@@ -117,15 +120,14 @@ export class StructureView {
       <head>
         <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
         <style>
+          ${flexShellCss()}
           ${webviewBaseStyles()}
           ${accessibleControlsCss()}
           :root {
             --tree-indent: 20px;
           }
-          body { overflow: hidden; }
           .toolbar {
             background: var(--nexus-surface); padding: 8px 12px; border-bottom: 1px solid var(--nexus-border);
-            display: flex; gap: 8px; align-items: center;
           }
           .toolbar button {
             background: var(--nexus-btn-secondary-bg); color: var(--nexus-btn-secondary-fg);
@@ -136,15 +138,15 @@ export class StructureView {
           .toolbar button.primary { background: var(--nexus-btn-primary-bg); color: var(--nexus-btn-primary-fg); }
           .toolbar button.primary:hover { background: var(--nexus-btn-primary-hover-bg); }
 
-          .search-container { position: relative; flex: 1; max-width: 300px; }
+          .search-container { position: relative; flex: 1 1 140px; min-width: 120px; max-width: 300px; }
           .search-input {
             width: 100%; box-sizing: border-box; background: var(--nexus-input-bg); color: var(--nexus-input-fg);
             border: 1px solid var(--nexus-input-border); padding: 4px 8px; border-radius: 2px; font-size: 12px;
           }
           .search-input:focus { border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
 
-          .table-container { overflow: auto; height: calc(100vh - 42px); }
-          .tree-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+          .table-container { flex: 1 1 auto; min-height: 0; overflow: auto; }
+          .tree-table { width: 100%; min-width: 600px; border-collapse: collapse; table-layout: fixed; }
           .tree-table th {
             text-align: left; background: var(--nexus-surface); padding: 8px 10px;
             border-bottom: 1px solid var(--nexus-border); border-right: 1px solid var(--nexus-border);
@@ -215,7 +217,7 @@ export class StructureView {
         </style>
       </head>
       <body>
-        <div class="toolbar">
+        <div class="toolbar webview-header">
           ${
             !isReadOnly
               ? '<button id="btn-add-attr"><span>➕</span> Attr</button><button id="btn-add-level"><span>📁</span> Level</button>'
@@ -226,9 +228,10 @@ export class StructureView {
             <input type="text" class="search-input" placeholder="Filter..." id="filter-input">
           </div>
           ${!isReadOnly ? '<button class="primary" id="btn-save"><span>💾</span> Save</button>' : ""}
-          <div id="status">Ready</div>
+          <div id="status">Loading...</div>
         </div>
-        
+        ${liveRegionMarkup()}
+
         <datalist id="gx-types">
           <option value="NUMERIC"></option><option value="CHARACTER"></option><option value="VARCHAR"></option>
           <option value="LONGVARCHAR"></option><option value="DATE"></option><option value="DATETIME"></option>
@@ -236,7 +239,7 @@ export class StructureView {
           <option value="BLOB"></option><option value="VIDEO"></option><option value="AUDIO"></option>
         </datalist>
 
-        <div class="table-container">
+        <div class="table-container webview-main">
           <div id="content">Loading Structure...</div>
         </div>
 
@@ -248,29 +251,38 @@ export class StructureView {
 
           ${webviewA11yClientScript()}
           const esc = gxA11y.esc;
-          
+          ${liveRegionScript()}
+
+          function setStatus(text, type = '', announceText) {
+            const el = document.getElementById('status');
+            if (el) {
+              el.innerText = text;
+              el.className = type;
+            }
+            announceLive(announceText || text, type === 'error' ? 'assertive' : 'polite');
+          }
+
           window.onerror = function(msg, url, line, col, error) {
             const errStr = msg + " at " + line + ":" + col;
-            document.getElementById('status').innerText = "JS Error: " + errStr;
-            document.getElementById('status').className = 'error';
+            setStatus("JS Error: " + errStr, 'error');
             console.error(errStr, error);
             return false;
           };
 
-          function setStatus(text, type = '') {
-            const el = document.getElementById('status');
-            el.innerText = text;
-            el.className = type;
-          }
+          announceLive('Loading structure...', 'polite');
 
           window.addEventListener('message', event => {
             const data = event.data;
             if (data.type === 'update') {
               currentData = data.structure;
               renderStructure();
-              setStatus('Loaded', 'success');
+              if (!currentData || !currentData.children || currentData.children.length === 0) {
+                setStatus('No structure data available', '');
+              } else {
+                setStatus('Loaded', 'success', 'Structure loaded');
+              }
             } else if (data.type === 'error') {
-              setStatus('Error', 'error');
+              setStatus('Error', 'error', data.message ? 'Error: ' + data.message : 'Error');
               console.error('Error:', data.message);
             } else if (data.type === 'success') {
               setStatus('Saved', 'success');

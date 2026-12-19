@@ -7,6 +7,7 @@ import {
   accessibleButton,
   accessibleControlsCss,
   createNonce,
+  flexShellCss,
   messagePage,
   scriptNonceCsp,
   webviewBaseStyles,
@@ -173,15 +174,17 @@ export class HistoryView {
       <head>
           <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
           <style>
+              ${flexShellCss()}
               ${webviewBaseStyles()}
               ${accessibleControlsCss()}
-              body { padding: 20px; }
-              table { width: 100%; border-collapse: collapse; margin-top: 20px; background-color: var(--nexus-bg); border: 1px solid var(--nexus-border); border-radius: 4px; overflow: hidden; }
+              body { padding: 20px; overflow: auto; }
+              .history-table-wrap { margin-top: 20px; }
+              table { width: 100%; border-collapse: collapse; background-color: var(--nexus-bg); border: 1px solid var(--nexus-border); border-radius: 4px; }
               th { background-color: var(--nexus-surface); color: var(--nexus-fg); text-align: left; padding: 12px 10px; font-size: 0.9em; text-transform: uppercase; letter-spacing: 1px; border-bottom: 1px solid var(--nexus-border); }
               td { padding: 10px; border-bottom: 1px solid var(--nexus-border); color: var(--nexus-fg); }
               tr:hover { background-color: var(--nexus-hover-bg); }
               tr:hover .comment-cell, tr:hover .comment-cell .nexus-muted { color: var(--nexus-fg); }
-              h2 { color: var(--nexus-fg); border-bottom: 1px solid var(--nexus-border); padding-bottom: 10px; }
+              h2 { color: var(--nexus-fg); border-bottom: 1px solid var(--nexus-border); padding-bottom: 10px; overflow-wrap: anywhere; }
               .badge { margin-left: 10px; border-radius: 3px; font-size: 0.8em; }
               .rev-cell { font-weight: bold; color: var(--nexus-link-fg); }
               .date-cell { white-space: nowrap; }
@@ -192,18 +195,20 @@ export class HistoryView {
       </head>
       <body>
           <h2>Historico de revisoes: ${escapeHtml(objName)} <span class="nexus-badge badge">SDK Nativo</span></h2>
-          <table>
-              <thead>
-                  <tr>
-                      <th>Rev</th>
-                      <th>Data / Hora</th>
-                      <th>Autor</th>
-                      <th>Comentario de Commit</th>
-                      <th>Acoes</th>
-                  </tr>
-              </thead>
-              <tbody>${rows || '<tr><td colspan="5" class="empty-cell">Nenhuma revisao encontrada.</td></tr>'}</tbody>
-          </table>
+          <div class="table-scroll-wrapper history-table-wrap">
+              <table>
+                  <thead>
+                      <tr>
+                          <th>Rev</th>
+                          <th>Data / Hora</th>
+                          <th>Autor</th>
+                          <th>Comentario de Commit</th>
+                          <th>Acoes</th>
+                      </tr>
+                  </thead>
+                  <tbody>${rows || '<tr><td colspan="5" class="empty-cell">Nenhuma revisao encontrada.</td></tr>'}</tbody>
+              </table>
+          </div>
           <script nonce="${nonce}">
               const vscode = acquireVsCodeApi();
               const objName = ${JSON.stringify(objName).replace(/</g, "\\u003c")};
