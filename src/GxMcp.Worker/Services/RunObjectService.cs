@@ -78,9 +78,10 @@ namespace GxMcp.Worker.Services
                 }
 
                 // 3) Build positional query string. Signature lookup is best-effort:
+                //    when args are absent/empty, skip the SDK FindObject lookup completely;
                 //    when ObjectService is unavailable (tests) or the object has no
                 //    Parm rule, fall back to p1,p2,p3.
-                var parmNames = TryResolveParmNames(name);
+                var parmNames = (args != null && args.Count > 0) ? TryResolveParmNames(name) : null;
                 string query = EncodeArgs(args, parmNames);
 
                 string url = baseUrl + "/" + aspxName + (string.IsNullOrEmpty(query) ? string.Empty : "?" + query);

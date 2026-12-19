@@ -11,6 +11,8 @@
 
 ### Changed
 
+- `preview` (`Render`, `Run`) and `crossbrowser` (`Run`) now execute on the parallel MTA lane with bounded browser concurrency (leaving MTA slots free for `ping`, `health`, and `control/Cancel`) and marshal only their short GeneXus SDK preflight calls onto the `SdkWorker` STA thread, eliminating `WorkerBusy` stalls for concurrent Knowledge Base commands during browser waits. When write-destination pins are configured, `preview` with `buildFirst=true` remains fenced on STA before building.
+
 ### Fixed
 
 - **Nexus IDE `StructureView` keyboard access, focus indicators, and focus preservation.** Primary key toggles on editable attribute rows now render as native `<button type="button">` controls with `aria-pressed` and per-row `aria-label` (with decorative SVGs marked `aria-hidden="true"`), inline inputs/selects and action buttons display `:focus-visible` outlines using `--vscode-focusBorder`, icon and delete buttons meet the 24×24 CSS px minimum target size with accessible labels, read-only `type` inputs emit a valid `data-field="type" readonly` attribute, and keyboard focus is preserved across table re-renders.
