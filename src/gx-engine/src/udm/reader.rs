@@ -429,7 +429,10 @@ impl UdmReader {
                 )
             })?;
 
-        self.client.get_cross_references_for_model(self.model_id)?;
+        self.client.prefetch_cross_references_for_entities(
+            self.model_id,
+            &[(record.entity_type_id, record.entity_id)],
+        )?;
         let system_root = self.system_root(&resolver)?;
         let targets = object_targets(&active_records, &resolver, system_root);
         let is_root = is_system_root(record, system_root);
@@ -445,7 +448,10 @@ impl UdmReader {
         let Some((record, kind)) = find_object(&active_records, &resolver, name)? else {
             return Ok(None);
         };
-        self.client.get_cross_references_for_model(self.model_id)?;
+        self.client.prefetch_cross_references_for_entities(
+            self.model_id,
+            &[(record.entity_type_id, record.entity_id)],
+        )?;
         let system_root = self.system_root(&resolver)?;
         let targets = object_targets(&active_records, &resolver, system_root);
         let is_root = is_system_root(record, system_root);
@@ -466,7 +472,6 @@ impl UdmReader {
         let Some((record, _)) = find_object(&active_records, &resolver, name)? else {
             return Ok(None);
         };
-        self.client.get_cross_references_for_model(self.model_id)?;
         let system_root = self.system_root(&resolver)?;
         let targets = object_targets(&active_records, &resolver, system_root);
         let rows: BTreeMap<ObjectId, &ModelEntityVersionRecord> = active_records
@@ -481,17 +486,22 @@ impl UdmReader {
         let mut seen: BTreeSet<ObjectId> = BTreeSet::from([entry.clone()]);
         let mut wave = vec![entry.clone()];
         while !wave.is_empty() {
-            // One prefetch per wave, keyed by this wave's objects only: their compositions and parts, and
-            // their components, come in set-based queries, so the cost follows the closure, not the model.
-            // A key the prefetch does not cover still reads live, so the walk is exact either way.
+            // One prefetch per wave, keyed by this wave's objects only: their compositions, parts,
+            // components, and outgoing cross-references come in set-based queries, so the cost
+            // follows the closure, not the model. A key the prefetch does not cover still reads
+            // live, so the walk is exact either way.
             let mut keys = Vec::with_capacity(wave.len());
+            let mut xr_keys = Vec::with_capacity(wave.len());
             for id in &wave {
                 let row = *rows.get(id).ok_or_else(|| {
                     format!("closure: object '{}' has no served row", id.as_str())
                 })?;
                 keys.push((row.entity_type_id, row.entity_id, row.entity_version_id));
+                xr_keys.push((row.entity_type_id, row.entity_id));
             }
             self.client.prefetch_keys(&keys, &keys)?;
+            self.client
+                .prefetch_cross_references_for_entities(self.model_id, &xr_keys)?;
             let mut next = Vec::new();
             for id in wave {
                 let row = *rows.get(&id).ok_or_else(|| {

@@ -48,8 +48,27 @@ struct BulkCoverage {
     compositions: std::collections::HashSet<(i32, i32, i32)>,
     /// `EntityVersion` keys whose rows are all in memory, present or absent.
     entity_versions: std::collections::HashSet<(i32, i32, i32)>,
+    /// Models whose entire `ModelCrossReference` table has been read into memory.
+    cross_reference_models: std::collections::HashSet<i32>,
+    /// `(model_id, from_entity_type_id, from_entity_id)` tuples whose outgoing
+    /// `ModelCrossReference` rows have been read into memory, present or absent.
+    cross_reference_entities: std::collections::HashSet<(i32, i32, i32)>,
     /// The latest version id of the Knowledge Base root entity, once read (`None` inside: no version).
     root_version: Option<Option<i32>>,
+}
+
+#[cfg(test)]
+type LiveSqlFn = dyn Fn(&str) -> Result<String, String> + Send + Sync;
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct LiveSqlHook(pub(crate) Arc<LiveSqlFn>);
+
+#[cfg(test)]
+impl std::fmt::Debug for LiveSqlHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LiveSqlHook(..)")
+    }
 }
 
 /// Unified Data Model (UDM) physical storage client.
@@ -69,6 +88,8 @@ pub struct UdmClient {
     design_model_id: i32,
     /// Whether writes are executed against the live SQL Server / LocalDB database.
     live_writes: bool,
+    #[cfg(test)]
+    live_sql_hook: Option<LiveSqlHook>,
 }
 
 impl UdmClient {
@@ -83,6 +104,8 @@ impl UdmClient {
             consistent_read: false,
             design_model_id: crate::udm::reader::DEFAULT_DESIGN_MODEL_ID,
             live_writes: false,
+            #[cfg(test)]
+            live_sql_hook: None,
         }
     }
 
@@ -100,6 +123,8 @@ impl UdmClient {
             consistent_read: false,
             design_model_id: crate::udm::reader::DEFAULT_DESIGN_MODEL_ID,
             live_writes: false,
+            #[cfg(test)]
+            live_sql_hook: None,
         }
     }
 
@@ -115,6 +140,8 @@ impl UdmClient {
             consistent_read: false,
             design_model_id: crate::udm::reader::DEFAULT_DESIGN_MODEL_ID,
             live_writes: false,
+            #[cfg(test)]
+            live_sql_hook: None,
         }
     }
 
@@ -157,6 +184,17 @@ impl UdmClient {
     #[cfg(test)]
     pub(crate) fn storage_for_test(&self) -> &Arc<RwLock<InMemoryDatabase>> {
         &self.storage
+    }
+
+    /// Attaches a test-only SQL execution hook so unit tests can capture and answer live SQL queries
+    /// deterministically without spawning `sqlcmd`.
+    #[cfg(test)]
+    pub(crate) fn with_live_sql_hook(
+        mut self,
+        hook: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
+    ) -> Self {
+        self.live_sql_hook = Some(LiveSqlHook(Arc::new(hook)));
+        self
     }
 
     /// Returns `true` when reads go through a live SQL Server / LocalDB
@@ -232,6 +270,10 @@ impl UdmClient {
             .connection_info
             .as_ref()
             .ok_or_else(|| "No connection info configured for live SQL execution".to_string())?;
+        #[cfg(test)]
+        if let Some(hook) = &self.live_sql_hook {
+            return (hook.0)(sql);
+        }
         if sql.trim_start().starts_with("SET NOCOUNT ON; SELECT ") {
             return self.on_read_session(info, |session| session.query(sql));
         }
