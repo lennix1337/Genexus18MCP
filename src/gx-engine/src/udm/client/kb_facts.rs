@@ -50,11 +50,8 @@ impl UdmClient {
                 .read()
                 .map_err(|e| format!("Storage lock poisoned: {e}"))?;
             match store
-                .entity_versions
-                .iter()
-                .filter(|ev| ev.entity_type_id == KB_ENTITY_TYPE && ev.entity_id == KB_ENTITY_ID)
+                .latest_entity_version(KB_ENTITY_TYPE, KB_ENTITY_ID)
                 .map(|ev| ev.entity_version_id)
-                .max()
             {
                 Some(version) => version,
                 None => return Ok(None),

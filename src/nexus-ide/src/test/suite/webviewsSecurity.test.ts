@@ -172,4 +172,61 @@ suite("Webviews - script CSP, escaping and message validation", () => {
     assert.strictEqual(parseSaveMessage({ command: "nope", structure: { children: [] } }), undefined);
     assert.strictEqual(parseSaveMessage(null), undefined);
   });
+
+  test("StructureView: primary key toggle uses an accessible button and decorative SVGs are hidden", () => {
+    const html = StructureView.getHtml("Customer", false, CSP_SOURCE, NONCE);
+    assert.ok(
+      html.includes('<button type="button" class="icon ${iconClass}" data-action="toggle-key" aria-pressed="${item.isKey ? \'true\' : \'false\'}" aria-label="Toggle primary key for ${esc(item.name)}">'),
+      "editable attribute rows must render toggle-key as a native button with aria-pressed and aria-label",
+    );
+    assert.ok(
+      html.includes('<span class="icon ${iconClass}" aria-hidden="true">${iconHtml}</span>'),
+      "level and read-only rows must render a non-interactive decorative span",
+    );
+    assert.ok(!html.includes('<span class="icon ${iconClass}" data-action="toggle-key">'), "toggle-key must not be rendered on a span");
+    const svgTags = html.match(/<svg\b[^>]*>/g) ?? [];
+    assert.ok(svgTags.length >= 3, "expected key, attr, and level inline SVGs");
+    for (const svg of svgTags) {
+      assert.ok(svg.includes('aria-hidden="true"'), `inline SVG must have aria-hidden="true": ${svg}`);
+    }
+  });
+
+  test("StructureView: focus-visible outlines, 24px target sizing, accessible delete button, and valid readonly spacing", () => {
+    const html = StructureView.getHtml("Customer", false, CSP_SOURCE, NONCE);
+    assert.ok(html.includes(".type-input:focus-visible"), "expected :focus-visible rule for .type-input");
+    assert.ok(html.includes("select.nullable-select:focus-visible"), "expected :focus-visible rule for select.nullable-select");
+    assert.ok(html.includes(".btn-del:focus-visible"), "expected :focus-visible rule for .btn-del");
+    assert.ok(html.includes("button.icon:focus-visible"), "expected :focus-visible rule for button.icon");
+    assert.ok(html.includes(".toolbar button:focus-visible"), "expected :focus-visible rule for .toolbar button");
+    assert.ok(html.includes("outline: 2px solid var(--vscode-focusBorder)"), "expected focus ring using --vscode-focusBorder");
+    assert.ok(html.includes("outline-offset: -2px"), "expected inset outline-offset inside table cells");
+    assert.ok(/\.btn-del:focus-visible\s*\{[^}]*opacity:\s*1/.test(html), ".btn-del:focus-visible must set opacity: 1");
+    assert.ok(/button\.icon\s*\{[^}]*min-width:\s*24px[^}]*min-height:\s*24px/.test(html), "button.icon must enforce 24x24px minimum size");
+    assert.ok(/\.btn-del\s*\{[^}]*min-width:\s*24px[^}]*min-height:\s*24px/.test(html), ".btn-del must enforce 24x24px minimum size");
+    assert.ok(/\.actions-cell\s*\{[^}]*width:\s*36px/.test(html), ".actions-cell must be widened to 36px");
+    assert.ok(
+      html.includes('<button type="button" class="btn-del" data-action="delete-row" aria-label="Delete ${esc(item.name)}"><span aria-hidden="true">×</span></button>'),
+      "delete button must have type=button, aria-label, and aria-hidden glyph",
+    );
+    assert.ok(
+      html.includes('isReadOnly || item.isLevel ? " readonly" : ""') &&
+        html.includes('data-field="type"${typeDisabled}'),
+      "readonly attribute must be separated from data-field=\"type\" by a space",
+    );
+    assert.ok(!html.includes("typereadonly"), "must not emit invalid data-field=\"typereadonly\"");
+  });
+
+  test("StructureView: preserves and restores keyboard focus across re-renders", () => {
+    const html = StructureView.getHtml("Customer", false, CSP_SOURCE, NONCE);
+    assert.ok(html.includes("function renderStructure(focusTarget)"), "renderStructure must accept an optional focusTarget");
+    assert.ok(html.includes("contentEl.contains(active)"), "active focus capture must be scoped to #content");
+    assert.ok(html.includes("renderStructure({ rowId: id, action: 'toggle-key' })"), "toggleKey must restore focus to toggle-key button");
+    assert.ok(html.includes("renderStructure({ rowId: newRowId, field: 'name' })"), "addRow must focus the new row's name field");
+    assert.ok(
+      html.includes("elementId: 'btn-add-attr'") && html.includes("action: 'delete-row'"),
+      "deleteRow must restore focus to adjacent delete button or #btn-add-attr",
+    );
+    assert.strictEqual(directive(html, "script-src"), `script-src 'nonce-${NONCE}'`);
+    assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(html), "focus restoration must not introduce inline event handlers");
+  });
 });

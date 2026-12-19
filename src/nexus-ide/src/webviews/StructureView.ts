@@ -151,6 +151,11 @@ export class StructureView {
           .item-name-cell { display: flex; align-items: center; position: relative; }
           .indent { display: inline-block; width: var(--tree-indent); flex-shrink: 0; }
           .icon { margin-right: 6px; width: 16px; height: 16px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+          button.icon {
+            background: transparent; border: none; padding: 0; cursor: pointer; border-radius: 2px;
+            min-width: 24px; min-height: 24px;
+          }
+          button.icon:hover { background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); }
 
           .key-icon { color: var(--nexus-icon-key); cursor: pointer; }
           .attr-icon { color: var(--nexus-icon-attr); }
@@ -159,12 +164,14 @@ export class StructureView {
           .level-row { font-weight: 600; background: var(--nexus-sidebar-bg); }
           .formula-text { color: var(--nexus-status-success); font-style: italic; }
 
-          .actions-cell { width: 30px; text-align: center; border-right: none !important; }
+          .actions-cell { width: 36px; text-align: center; border-right: none !important; }
           .btn-del {
             cursor: pointer; color: var(--nexus-muted-fg); font-size: 16px; border: 1px solid transparent;
-            background: transparent; padding: 2px 4px; border-radius: 2px;
+            background: transparent; padding: 2px; border-radius: 2px;
+            min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center;
           }
-          .btn-del:hover, .btn-del:focus-visible { background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); color: var(--nexus-status-error); }
+          .btn-del:hover { background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); color: var(--nexus-status-error); }
+          .btn-del:focus-visible { opacity: 1; background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); color: var(--nexus-status-error); }
 
           #status { margin-left: auto; font-size: 11px; color: var(--nexus-fg); }
           #status.error { color: var(--nexus-status-error); }
@@ -182,6 +189,17 @@ export class StructureView {
             width: 100%; box-sizing: border-box; border: 1px solid transparent; background: transparent; font-family: inherit; font-size: inherit; color: inherit;
           }
           .type-input:focus { background: var(--nexus-input-bg); color: var(--nexus-input-fg); border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
+          .type-input:focus-visible,
+          select.nullable-select:focus-visible,
+          .btn-del:focus-visible,
+          button.icon:focus-visible {
+            outline: 2px solid var(--vscode-focusBorder);
+            outline-offset: -2px;
+          }
+          .toolbar button:focus-visible {
+            outline: 2px solid var(--vscode-focusBorder);
+            outline-offset: 2px;
+          }
           .readonly-badge {
             margin-left: 10px;
           }
@@ -296,17 +314,73 @@ export class StructureView {
           }
 
           const icons = {
-            key: '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M11.5 1a3.49 3.49 0 0 0-3.3 2.33l-.1.3L1 11.06V15h3.94l1.37-1.37.13-.53-.53-.13L5 13.06V12h1v-1H5v-1h1V9h1v1h1.06l3.11-3.11.3-.1A3.5 3.5 0 1 0 11.5 1zm0 5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>',
-            attr: '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 2v12h14V2H1zm13 11H2V3h12v10zM4 5h8v1H4V5zm0 3h8v1H4V8zm0 3h5v1H4v-1z"/></svg>',
-            level: '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M14.5 3H7.71l-2-2H1.5l-.5.5v11l.5.5h13l.5-.5v-9l-.5-.5zM14 12H2V2h3.29l2 2H14v8z"/></svg>'
+            key: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M11.5 1a3.49 3.49 0 0 0-3.3 2.33l-.1.3L1 11.06V15h3.94l1.37-1.37.13-.53-.53-.13L5 13.06V12h1v-1H5v-1h1V9h1v1h1.06l3.11-3.11.3-.1A3.5 3.5 0 1 0 11.5 1zm0 5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>',
+            attr: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 2v12h14V2H1zm13 11H2V3h12v10zM4 5h8v1H4V5zm0 3h8v1H4V8zm0 3h5v1H4v-1z"/></svg>',
+            level: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M14.5 3H7.71l-2-2H1.5l-.5.5v11l.5.5h13l.5-.5v-9l-.5-.5zM14 12H2V2h3.29l2 2H14v8z"/></svg>'
           };
 
-          function renderStructure() {
-            if (!currentData) return;
-            if (!currentData.children) {
-              document.getElementById('content').innerHTML = "<h1>No structure data available.</h1>";
+          function getActiveFocusTarget() {
+            const active = document.activeElement;
+            if (!active || !contentEl.contains(active)) return null;
+            const rowId = rowIdOf(active);
+            if (rowId === null) return null;
+            if (active.dataset && active.dataset.action) {
+              return { rowId, action: active.dataset.action };
+            }
+            if (active.dataset && active.dataset.field) {
+              return { rowId, field: active.dataset.field };
+            }
+            return null;
+          }
+
+          function findRowById(rowId) {
+            const rows = contentEl.querySelectorAll('tr[data-id]');
+            for (const row of rows) {
+              if (row.dataset.id === rowId) return row;
+            }
+            return null;
+          }
+
+          function restoreFocus(target) {
+            if (!target) return;
+            if (target.elementId) {
+              const el = document.getElementById(target.elementId);
+              if (el) el.focus();
               return;
             }
+            if (target.rowId == null) return;
+            const row = findRowById(String(target.rowId));
+            if (!row) return;
+            let el = null;
+            if (target.action) {
+              el = row.querySelector('[data-action="' + target.action + '"]');
+            } else if (target.field) {
+              el = row.querySelector('[data-field="' + target.field + '"]');
+            }
+            if (el) el.focus();
+          }
+
+          function collectVisibleRowIds(items, parentId, out) {
+            items.forEach((item, index) => {
+              const id = (parentId ? parentId + '-' : '') + index;
+              if (filterText && !String(item.name || '').toLowerCase().includes(filterText)) {
+                if (item.children) collectVisibleRowIds(item.children, id, out);
+                return;
+              }
+              out.push(id);
+              if (item.children && item.children.length > 0) {
+                collectVisibleRowIds(item.children, id, out);
+              }
+            });
+          }
+
+          function renderStructure(focusTarget) {
+            if (!currentData) return;
+            if (!currentData.children) {
+              contentEl.innerHTML = "<h1>No structure data available.</h1>";
+              return;
+            }
+            const target = focusTarget !== undefined ? focusTarget : getActiveFocusTarget();
             let html = '<table class="tree-table"><thead><tr>';
             html += '<th style="width: 40%">Name</th><th style="width: 20%">Type</th><th style="width: 20%">Description</th><th style="width: 15%">Formula</th><th style="width: 80px">Null</th><th class="actions-cell"></th>';
             html += '</tr></thead><tbody>';
@@ -327,10 +401,13 @@ export class StructureView {
                 let iconHtml = item.isLevel ? icons.level : (item.isKey ? icons.key : icons.attr);
                 let iconClass = item.isLevel ? 'level-icon' : (item.isKey ? 'key-icon' : 'attr-icon');
 
+                const iconControl = !isReadOnly && !item.isLevel
+                  ? \`<button type="button" class="icon \${iconClass}" data-action="toggle-key" aria-pressed="\${item.isKey ? 'true' : 'false'}" aria-label="Toggle primary key for \${esc(item.name)}">\${iconHtml}</button>\`
+                  : \`<span class="icon \${iconClass}" aria-hidden="true">\${iconHtml}</span>\`;
                 const nameEditable = !isReadOnly ? 'contenteditable="true"' : '';
-                html += \`<td class="item-name-cell">\${indentSpace}<span class="icon \${iconClass}" data-action="toggle-key">\${iconHtml}</span><span class="editable" data-field="name" \${nameEditable}>\${esc(item.name)}</span></td>\`;
+                html += \`<td class="item-name-cell">\${indentSpace}\${iconControl}<span class="editable" data-field="name" \${nameEditable}>\${esc(item.name)}</span></td>\`;
 
-                const typeDisabled = isReadOnly || item.isLevel ? "readonly" : "";
+                const typeDisabled = isReadOnly || item.isLevel ? " readonly" : "";
                 html += \`<td style="position: relative"><input type="text" list="gx-types" class="type-input" value="\${esc(item.type || '')}" data-field="type"\${typeDisabled} autocomplete="off"/></td>\`;
 
                 const descEditable = !isReadOnly && !item.isLevel;
@@ -350,7 +427,7 @@ export class StructureView {
                     '</select></td>';
                 }
                 
-                html += '<td class="actions-cell">' + (!isReadOnly ? '<button class="btn-del" data-action="delete-row">×</button>' : '') + '</td>';
+                html += '<td class="actions-cell">' + (!isReadOnly ? \`<button type="button" class="btn-del" data-action="delete-row" aria-label="Delete \${esc(item.name)}"><span aria-hidden="true">×</span></button>\` : '') + '</td>';
                 html += '</tr>';
                 
                 if (item.children && item.children.length > 0) {
@@ -361,7 +438,8 @@ export class StructureView {
 
             renderLevel(currentData.children, 0, "");
             html += '</tbody></table>';
-            document.getElementById('content').innerHTML = html;
+            contentEl.innerHTML = html;
+            restoreFocus(target);
           }
 
           function getItemById(id) {
@@ -386,12 +464,13 @@ export class StructureView {
             const item = getItemById(id);
             if (item && !item.isLevel) {
               item.isKey = !item.isKey;
-              renderStructure();
+              renderStructure({ rowId: id, action: 'toggle-key' });
             }
           }
 
           function addRow(isLevel) {
-            if (isReadOnly) return;
+            if (isReadOnly || !currentData) return;
+            if (!Array.isArray(currentData.children)) currentData.children = [];
             const newItem = {
               name: isLevel ? 'NewLevel' : 'NewAttribute',
               isLevel: isLevel, isKey: false,
@@ -399,18 +478,35 @@ export class StructureView {
               description: '', formula: '', nullable: 'No', children: []
             };
             currentData.children.push(newItem);
-            renderStructure();
+            const newRowId = String(currentData.children.length - 1);
+            renderStructure({ rowId: newRowId, field: 'name' });
           }
 
           function deleteRow(id) {
-            if (isReadOnly) return;
+            if (isReadOnly || !currentData || !Array.isArray(currentData.children)) return;
+            const beforeIds = [];
+            collectVisibleRowIds(currentData.children, '', beforeIds);
+            const deletedIndex = beforeIds.indexOf(id);
+
             const parts = id.split('-').map(Number);
             let current = currentData.children;
             for (let i = 0; i < parts.length - 1; i++) {
               current = current[parts[i]].children;
             }
             current.splice(parts[parts.length - 1], 1);
-            renderStructure();
+
+            const afterIds = [];
+            collectVisibleRowIds(currentData.children, '', afterIds);
+            let focusTarget;
+            if (afterIds.length === 0) {
+              focusTarget = { elementId: 'btn-add-attr' };
+            } else {
+              const nextIndex = deletedIndex >= 0 && deletedIndex < afterIds.length
+                ? deletedIndex
+                : afterIds.length - 1;
+              focusTarget = { rowId: afterIds[nextIndex], action: 'delete-row' };
+            }
+            renderStructure(focusTarget);
           }
 
           function requestSave() {

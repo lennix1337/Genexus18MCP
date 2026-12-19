@@ -302,10 +302,12 @@ impl UdmClient {
                 "EntityVersionId".to_string(),
                 "ModelEntityVersionName".to_string(),
             ];
-            let rows = store
-                .model_entity_versions
-                .iter()
-                .filter(|m| model_filter.is_none_or(|mf| m.model_id == mf))
+            let records: Vec<&ModelEntityVersionRecord> = match model_filter {
+                Some(mf) => store.model_entity_versions_for_model(mf).collect(),
+                None => store.model_entity_versions.values().collect(),
+            };
+            let rows = records
+                .into_iter()
                 .map(|m| {
                     UdmRow::new(
                         columns.clone(),

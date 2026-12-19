@@ -11,11 +11,16 @@
 
 ### Changed
 
+- `preview` (`Render`, `Run`) and `crossbrowser` (`Run`) now execute on the parallel MTA lane with bounded browser concurrency (leaving MTA slots free for `ping`, `health`, and `control/Cancel`) and marshal only their short GeneXus SDK preflight calls onto the `SdkWorker` STA thread, eliminating `WorkerBusy` stalls for concurrent Knowledge Base commands during browser waits. When write-destination pins are configured, `preview` with `buildFirst=true` remains fenced on STA before building.
+
 ### Fixed
 
 - Nexus IDE webviews (`StructureView`, `HistoryView`, `IndexView`, `PropertiesView`, `DiagramView`, and `messagePage`) now consume a shared VS Code theme stylesheet (`webviewBaseStyles`) with `--vscode-*` semantic tokens and high-contrast overrides, removing hardcoded hex colors and contrast-reducing opacity rules, and `DiagramView` dynamically adapts its Mermaid theme when VS Code themes change.
+- **Nexus IDE `StructureView` keyboard access, focus indicators, and focus preservation.** Primary key toggles on editable attribute rows now render as native `<button type="button">` controls with `aria-pressed` and per-row `aria-label` (with decorative SVGs marked `aria-hidden="true"`), inline inputs/selects and action buttons display `:focus-visible` outlines using `--vscode-focusBorder`, icon and delete buttons meet the 24×24 CSS px minimum target size with accessible labels, read-only `type` inputs emit a valid `data-field="type" readonly` attribute, and keyboard focus is preserved across table re-renders.
 
 ### Internal
+
+- `gx-engine`'s `InMemoryDatabase` now stores `model_entity_versions`, `entity_version_compositions`, `entity_versions`, and `model_cross_references` in primary keyed `BTreeMap` and `HashMap` collections instead of flat `Vec` tables, eliminating quadratic O(N^2) deduplication and hydration lookups during full catalog reads while preserving `gxe-mock-udm.json` array serialization and transaction snapshot semantics.
 
 ## v4.9.1 - 2026-12-14
 
