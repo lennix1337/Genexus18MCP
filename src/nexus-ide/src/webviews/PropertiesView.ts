@@ -3,12 +3,14 @@ import { GxFileSystemProvider } from "../gxFileSystem";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { escapeHtml } from "../utils/htmlEscape";
 import {
+  accessibleControlsCss,
   createNonce,
   flexShellCss,
   liveRegionMarkup,
   liveRegionScript,
   messagePage,
   scriptNonceCsp,
+  webviewA11yClientScript,
 } from "../utils/webviewHtml";
 
 /**
@@ -117,6 +119,7 @@ export class PropertiesView {
         <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
         <style>
           ${flexShellCss()}
+          ${accessibleControlsCss()}
           body { font-family: var(--vscode-font-family, sans-serif); background-color: var(--vscode-editor-background); color: var(--vscode-editor-foreground); }
           .props-header { padding: 10px 10px 6px; border-bottom: 1px solid var(--vscode-panel-border, #333); }
           .props-header h3 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
@@ -125,7 +128,7 @@ export class PropertiesView {
           #status.success { color: #4ec9b0; }
           #props { padding: 0 10px 10px; }
           .prop-row { display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 6px 0; border-bottom: 1px solid #333; align-items: center; }
-          .prop-name { flex: 1 1 120px; font-weight: bold; font-size: 11px; overflow-wrap: anywhere; }
+          .prop-name { flex: 1 1 120px; font-weight: bold; font-size: 11px; overflow-wrap: anywhere; cursor: pointer; }
           .prop-value { flex: 1 1 140px; min-width: 0; }
           input, select { width: 100%; background: #333; color: white; border: 1px solid #555; font-size: 11px; padding: 3px 4px; }
         </style>
@@ -139,6 +142,7 @@ export class PropertiesView {
         <div id="props" class="webview-main">Loading...</div>
         <script nonce="${nonce}">
           const vscode = acquireVsCodeApi();
+          ${webviewA11yClientScript()}
           ${liveRegionScript()}
 
           function setStatus(text, type, announceText) {
@@ -165,17 +169,9 @@ export class PropertiesView {
                 setStatus('Empty', '', 'No properties available.');
                 return;
               }
-              properties.forEach(p => {
-                const row = document.createElement('div');
-                row.className = 'prop-row';
-
-                const name = document.createElement('div');
-                name.className = 'prop-name';
-                name.innerText = p.name;
-
-                const valContainer = document.createElement('div');
-                valContainer.className = 'prop-value';
-
+              properties.forEach((p, index) => {
+                const controlId = gxA11y.createControlId('prop', p.name, index);
+                let control;
                 if (p.options) {
                   const select = document.createElement('select');
                   p.options.forEach(opt => {
@@ -189,20 +185,18 @@ export class PropertiesView {
                     setStatus('Saving...', '', 'Saving ' + p.name + '...');
                     vscode.postMessage({ command: 'setProperty', name: p.name, value: select.value });
                   });
-                  valContainer.appendChild(select);
+                  control = select;
                 } else {
                   const input = document.createElement('input');
-                  input.value = p.value;
+                  input.value = p.value ?? '';
                   input.addEventListener('blur', () => {
                     setStatus('Saving...', '', 'Saving ' + p.name + '...');
                     vscode.postMessage({ command: 'setProperty', name: p.name, value: input.value });
                   });
-                  valContainer.appendChild(input);
+                  control = input;
                 }
 
-                row.appendChild(name);
-                row.appendChild(valContainer);
-                container.appendChild(row);
+                container.appendChild(gxA11y.createLabeledPropertyRow(controlId, p.name, control));
               });
               setStatus('Loaded', 'success', properties.length + (properties.length === 1 ? ' property loaded.' : ' properties loaded.'));
             } else if (data.type === 'saveSuccess') {
