@@ -3,7 +3,7 @@ import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxTreeItem } from "../gxTreeProvider";
 import { GxUriParser } from "../utils/GxUriParser";
 import { escapeHtml } from "../utils/htmlEscape";
-import { createNonce, flexShellCss, messagePage } from "../utils/webviewHtml";
+import { createNonce, flexShellCss, messagePage, webviewBaseStyles } from "../utils/webviewHtml";
 
 // Vendored from npm `mermaid@12.3.0` into resources/mermaid.min.js; the
 // webview never fetches a script from a CDN. The devDependency pin supports
@@ -73,13 +73,13 @@ export class DiagramView {
                 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${scriptNonce}' ${webview.cspSource};">
                 <style>
                     ${flexShellCss()}
+                    ${webviewBaseStyles()}
                     body {
-                        font-family: var(--vscode-font-family, sans-serif);
-                        background-color: var(--vscode-editor-background, #1e1e1e);
-                        color: var(--vscode-editor-foreground, #ccc);
                         padding: 12px;
                         gap: 12px;
                     }
+                    pre.mermaid { margin: 0; background-color: var(--nexus-bg); color: var(--nexus-fg); }
+                    pre.mermaid svg { max-width: 100%; height: auto; }
                     .diagram-canvas {
                         flex: 1 1 auto;
                         min-height: 0;
@@ -87,10 +87,10 @@ export class DiagramView {
                     }
                     .diagram-summary {
                         flex: 0 0 auto;
-                        border: 1px solid var(--vscode-panel-border, #444);
+                        border: 1px solid var(--nexus-border);
                         border-radius: 4px;
                         padding: 8px 10px;
-                        background: var(--vscode-editorWidget-background, #252526);
+                        background: var(--nexus-surface);
                     }
                     .diagram-summary summary {
                         cursor: pointer;
@@ -105,61 +105,11 @@ export class DiagramView {
                         overflow-x: auto;
                         white-space: pre-wrap;
                         word-break: break-word;
-                        background: var(--vscode-textCodeBlock-background, #1e1e1e);
+                        background: var(--vscode-textCodeBlock-background, var(--nexus-bg));
                         border-radius: 3px;
                     }
                 </style>
                 <script nonce="${scriptNonce}" src="${mermaidUri}"></script>
-                <script nonce="${scriptNonce}">
-                    mermaid.initialize({ startOnLoad: false, layout: 'dagre', theme: 'default', look: 'classic' });
-                    (function () {
-                        const diagramTitle = ${safeTitleJson};
-                        const diagramDesc = ${safeDescJson};
-                        const svgNs = 'http://www.w3.org/2000/svg';
-
-                        function labelDiagramSvg() {
-                            const svg = document.querySelector('.mermaid svg');
-                            if (!svg) return;
-                            svg.setAttribute('role', 'img');
-
-                            let titleEl = svg.querySelector('title#diagram-svg-title');
-                            if (!titleEl) {
-                                titleEl = document.createElementNS(svgNs, 'title');
-                                titleEl.setAttribute('id', 'diagram-svg-title');
-                                svg.insertBefore(titleEl, svg.firstChild);
-                            }
-                            titleEl.textContent = diagramTitle;
-
-                            let descEl = svg.querySelector('desc#diagram-svg-desc');
-                            if (!descEl) {
-                                descEl = document.createElementNS(svgNs, 'desc');
-                                descEl.setAttribute('id', 'diagram-svg-desc');
-                                titleEl.insertAdjacentElement('afterend', descEl);
-                            }
-                            descEl.textContent = diagramDesc;
-
-                            svg.setAttribute('aria-labelledby', 'diagram-svg-title');
-                            svg.setAttribute('aria-describedby', 'diagram-svg-desc diagram-text-summary');
-                        }
-
-                        function renderDiagram() {
-                            if (typeof mermaid.run === 'function') {
-                                mermaid.run({ querySelector: '.mermaid' })
-                                    .then(labelDiagramSvg)
-                                    .catch(function (err) { console.error('Mermaid render failed:', err); });
-                            } else if (typeof mermaid.init === 'function') {
-                                mermaid.init(undefined, '.mermaid');
-                                labelDiagramSvg();
-                            }
-                        }
-
-                        if (document.readyState === 'loading') {
-                            document.addEventListener('DOMContentLoaded', renderDiagram);
-                        } else {
-                            renderDiagram();
-                        }
-                    })();
-                </script>
             </head>
             <body>
                 <div class="diagram-canvas webview-main">
@@ -172,6 +122,152 @@ export class DiagramView {
                     <p>${escapeHtml(description)}</p>
                     <pre class="diagram-source-fallback"><code>${escapeHtml(mermaidSource)}</code></pre>
                 </details>
+                <script nonce="${scriptNonce}">
+                  (function () {
+                    const diagramEl = document.querySelector('pre.mermaid');
+                    if (!diagramEl) return;
+                    const rawSource = diagramEl.textContent || '';
+
+                    function readCssVar(styles, names) {
+                      for (let i = 0; i < names.length; i++) {
+                        const value = styles.getPropertyValue(names[i]).trim();
+                        if (value) return value;
+                      }
+                      return '';
+                    }
+
+                    function getThemeSignature() {
+                      const cl = document.body.classList;
+                      if (cl.contains('vscode-high-contrast-light')) return 'hc-light';
+                      if (cl.contains('vscode-high-contrast')) return 'hc-dark';
+                      if (cl.contains('vscode-dark')) return 'dark';
+                      return 'light';
+                    }
+
+                    function buildMermaidConfig(sig) {
+                      const styles = getComputedStyle(document.body);
+                      const bg = readCssVar(styles, ['--vscode-editor-background']);
+                      const fg = readCssVar(styles, ['--vscode-editor-foreground']);
+                      const surface = readCssVar(styles, ['--vscode-editorWidget-background', '--vscode-sideBar-background', '--vscode-editor-background']);
+                      const contrastBorder = readCssVar(styles, ['--vscode-contrastBorder', '--vscode-focusBorder', '--vscode-editor-foreground']);
+                      const activeBorder = readCssVar(styles, ['--vscode-contrastActiveBorder', '--vscode-focusBorder', '--vscode-editor-foreground']);
+                      const border = (sig === 'hc-dark' || sig === 'hc-light')
+                        ? contrastBorder
+                        : readCssVar(styles, ['--vscode-focusBorder', '--vscode-editor-foreground']);
+                      const line = (sig === 'hc-dark' || sig === 'hc-light') ? activeBorder : fg;
+
+                      const themeVariables = {};
+                      if (bg) {
+                        themeVariables.background = bg;
+                        themeVariables.edgeLabelBackground = bg;
+                      }
+                      if (surface) {
+                        themeVariables.mainBkg = surface;
+                        themeVariables.primaryColor = surface;
+                        themeVariables.secondaryColor = surface;
+                        themeVariables.tertiaryColor = surface;
+                        themeVariables.clusterBkg = surface;
+                        themeVariables.actorBkg = surface;
+                      }
+                      if (fg) {
+                        themeVariables.textColor = fg;
+                        themeVariables.primaryTextColor = fg;
+                        themeVariables.secondaryTextColor = fg;
+                        themeVariables.tertiaryTextColor = fg;
+                        themeVariables.actorTextColor = fg;
+                        themeVariables.signalTextColor = fg;
+                        themeVariables.nodeTextColor = fg;
+                      }
+                      if (border) {
+                        themeVariables.primaryBorderColor = border;
+                        themeVariables.secondaryBorderColor = border;
+                        themeVariables.tertiaryBorderColor = border;
+                        themeVariables.nodeBorder = border;
+                        themeVariables.clusterBorder = border;
+                        themeVariables.actorBorder = border;
+                      }
+                      if (line) {
+                        themeVariables.lineColor = line;
+                        themeVariables.signalColor = line;
+                        themeVariables.arrowheadColor = line;
+                      }
+
+                      const isHighContrast = sig === 'hc-dark' || sig === 'hc-light';
+                      const theme = isHighContrast ? 'base' : (sig === 'dark' ? 'dark' : 'default');
+                      return {
+                        startOnLoad: false,
+                        layout: 'dagre',
+                        look: 'classic',
+                        theme: theme,
+                        themeVariables: themeVariables,
+                      };
+                    }
+
+                    const diagramTitle = ${safeTitleJson};
+                    const diagramDesc = ${safeDescJson};
+                    const svgNs = 'http://www.w3.org/2000/svg';
+
+                    function labelDiagramSvg() {
+                      const svg = document.querySelector('.mermaid svg');
+                      if (!svg) return;
+                      svg.setAttribute('role', 'img');
+
+                      let titleEl = svg.querySelector('title#diagram-svg-title');
+                      if (!titleEl) {
+                        titleEl = document.createElementNS(svgNs, 'title');
+                        titleEl.setAttribute('id', 'diagram-svg-title');
+                        svg.insertBefore(titleEl, svg.firstChild);
+                      }
+                      titleEl.textContent = diagramTitle;
+
+                      let descEl = svg.querySelector('desc#diagram-svg-desc');
+                      if (!descEl) {
+                        descEl = document.createElementNS(svgNs, 'desc');
+                        descEl.setAttribute('id', 'diagram-svg-desc');
+                        titleEl.insertAdjacentElement('afterend', descEl);
+                      }
+                      descEl.textContent = diagramDesc;
+
+                      svg.setAttribute('aria-labelledby', 'diagram-svg-title');
+                      svg.setAttribute('aria-describedby', 'diagram-svg-desc diagram-text-summary');
+                    }
+
+                    let currentSig = '';
+                    let rendering = false;
+                    let pending = false;
+
+                    async function renderDiagram(force) {
+                      const sig = getThemeSignature();
+                      if (!force && sig === currentSig) return;
+                      if (rendering) {
+                        pending = true;
+                        return;
+                      }
+                      rendering = true;
+                      currentSig = sig;
+                      try {
+                        diagramEl.removeAttribute('data-processed');
+                        diagramEl.textContent = rawSource;
+                        mermaid.initialize(buildMermaidConfig(sig));
+                        await mermaid.run({ nodes: [diagramEl] });
+                        labelDiagramSvg();
+                      } finally {
+                        rendering = false;
+                        if (pending) {
+                          pending = false;
+                          renderDiagram(false);
+                        }
+                      }
+                    }
+
+                    renderDiagram(true);
+
+                    const observer = new MutationObserver(function () {
+                      renderDiagram(false);
+                    });
+                    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+                  })();
+                </script>
             </body>
             </html>
         `;

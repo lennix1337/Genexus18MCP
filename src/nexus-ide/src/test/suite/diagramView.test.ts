@@ -36,6 +36,20 @@ suite("DiagramView - CSP + local mermaid", function () {
       assert.ok(/mermaid\.min\.js/.test(html), "expected the vendored local mermaid asset to be referenced");
       assert.ok(/nonce-/.test(html), "expected a per-render CSP nonce");
       assert.ok(/graph TD; A--&gt;B;/.test(html), "expected the mermaid diagram source to be inlined (HTML-escaped)");
+      assert.ok(html.includes("--vscode-editor-background"), "expected shared VS Code theme stylesheet");
+      assert.ok(html.includes("body.vscode-high-contrast"), "expected high-contrast dark rules");
+      assert.ok(html.includes("body.vscode-high-contrast-light"), "expected high-contrast light rules");
+      assert.ok(!/theme:\s*['"]default['"]\s*,\s*look:/.test(html), "mermaid theme must not be hardcoded to 'default'");
+      assert.ok(html.includes("vscode-dark"), "expected detection of vscode-dark body class");
+      assert.ok(html.includes("vscode-high-contrast"), "expected detection of vscode-high-contrast body class");
+      assert.ok(html.includes("vscode-high-contrast-light"), "expected detection of vscode-high-contrast-light body class");
+      assert.ok(html.includes("MutationObserver"), "expected MutationObserver to re-render on VS Code theme switches");
+      assert.ok(html.includes("data-processed"), "expected reset of data-processed when re-rendering");
+      const styleBlocks = html.match(/<style\b[^>]*>[\s\S]*?<\/style>/gi) ?? [];
+      assert.ok(styleBlocks.length > 0, "expected a <style> block");
+      for (const block of styleBlocks) {
+        assert.ok(!/#[0-9a-f]{3,8}\b/i.test(block), "DiagramView <style> must not contain hardcoded hex colors");
+      }
     } finally {
       panel.dispose();
     }

@@ -10,6 +10,7 @@ import {
   liveRegionScript,
   messagePage,
   scriptNonceCsp,
+  webviewBaseStyles,
   webviewA11yClientScript,
 } from "../utils/webviewHtml";
 
@@ -119,18 +120,28 @@ export class PropertiesView {
         <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
         <style>
           ${flexShellCss()}
+          ${webviewBaseStyles()}
           ${accessibleControlsCss()}
-          body { font-family: var(--vscode-font-family, sans-serif); background-color: var(--vscode-editor-background); color: var(--vscode-editor-foreground); }
-          .props-header { padding: 10px 10px 6px; border-bottom: 1px solid var(--vscode-panel-border, #333); }
+          .props-header { padding: 10px 10px 6px; border-bottom: 1px solid var(--nexus-border); }
           .props-header h3 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
-          #status { margin-left: auto; font-size: 11px; opacity: 0.85; }
-          #status.error { color: #f44; }
-          #status.success { color: #4ec9b0; }
+          #status { margin-left: auto; font-size: 12px; color: var(--nexus-muted-fg); }
+          #status.error { color: var(--nexus-status-error); }
+          #status.success { color: var(--nexus-status-success); }
           #props { padding: 0 10px 10px; }
-          .prop-row { display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 6px 0; border-bottom: 1px solid #333; align-items: center; }
-          .prop-name { flex: 1 1 120px; font-weight: bold; font-size: 11px; overflow-wrap: anywhere; cursor: pointer; }
+          .prop-row { display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 6px 0; border-bottom: 1px solid var(--nexus-border); align-items: center; }
+          .prop-name { flex: 1 1 120px; font-weight: bold; font-size: 12px; color: var(--nexus-fg); overflow-wrap: anywhere; cursor: pointer; }
           .prop-value { flex: 1 1 140px; min-width: 0; }
-          input, select { width: 100%; background: #333; color: white; border: 1px solid #555; font-size: 11px; padding: 3px 4px; }
+          input, select {
+            width: 100%; box-sizing: border-box;
+            background: var(--nexus-input-bg); color: var(--nexus-input-fg);
+            border: 1px solid var(--nexus-input-border);
+            padding: 3px 6px; border-radius: 2px; font-family: inherit; font-size: 12px;
+          }
+          input:focus, select:focus {
+            border-color: var(--nexus-focus);
+            outline: 1px solid var(--nexus-focus);
+            outline-offset: -1px;
+          }
         </style>
       </head>
       <body>

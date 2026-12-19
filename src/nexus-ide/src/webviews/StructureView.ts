@@ -9,6 +9,7 @@ import {
   liveRegionScript,
   messagePage,
   scriptNonceCsp,
+  webviewBaseStyles,
   visuallyHiddenLabel,
   webviewA11yClientScript,
 } from "../utils/webviewHtml";
@@ -119,53 +120,45 @@ export class StructureView {
       <head>
         <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
         <style>
+          ${flexShellCss()}
+          ${webviewBaseStyles()}
           ${accessibleControlsCss()}
           :root {
-            --bg: var(--vscode-editor-background);
-            --fg: var(--vscode-editor-foreground);
-            --header-bg: var(--vscode-editorWidget-background);
-            --border: var(--vscode-panel-border);
-            --hover-bg: var(--vscode-list-hoverBackground);
-            --accent: var(--vscode-focusBorder);
-            --input-bg: var(--vscode-input-background);
-            --input-fg: var(--vscode-input-foreground);
             --tree-indent: 20px;
           }
-          ${flexShellCss()}
-          body { font-family: var(--vscode-font-family); background-color: var(--bg); font-size: 13px; color: var(--fg); }
           .toolbar {
-            background: var(--header-bg); padding: 8px 12px; border-bottom: 1px solid var(--border);
+            background: var(--nexus-surface); padding: 8px 12px; border-bottom: 1px solid var(--nexus-border);
           }
           .toolbar button {
-            background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
-            border: none; padding: 4px 10px; cursor: pointer; border-radius: 2px;
+            background: var(--nexus-btn-secondary-bg); color: var(--nexus-btn-secondary-fg);
+            border: 1px solid transparent; padding: 4px 10px; cursor: pointer; border-radius: 2px;
             display: flex; align-items: center; gap: 6px; font-size: 12px;
           }
-          .toolbar button:hover { background: var(--vscode-button-secondaryHoverBackground); }
-          .toolbar button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
-          .toolbar button.primary:hover { background: var(--vscode-button-hoverBackground); }
+          .toolbar button:hover { background: var(--nexus-btn-secondary-hover-bg); }
+          .toolbar button.primary { background: var(--nexus-btn-primary-bg); color: var(--nexus-btn-primary-fg); }
+          .toolbar button.primary:hover { background: var(--nexus-btn-primary-hover-bg); }
 
           .search-container { position: relative; flex: 1 1 140px; min-width: 120px; max-width: 300px; }
           .search-input {
-            width: 100%; background: var(--input-bg); color: var(--input-fg); border: 1px solid var(--border);
-            padding: 4px 8px; border-radius: 2px; outline: none; font-size: 12px;
+            width: 100%; box-sizing: border-box; background: var(--nexus-input-bg); color: var(--nexus-input-fg);
+            border: 1px solid var(--nexus-input-border); padding: 4px 8px; border-radius: 2px; font-size: 12px;
           }
-          .search-input:focus { border-color: var(--accent); }
+          .search-input:focus { border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
 
           .table-container { flex: 1 1 auto; min-height: 0; overflow: auto; }
           .tree-table { width: 100%; min-width: 600px; border-collapse: collapse; table-layout: fixed; }
-          .tree-table th { 
-            text-align: left; background: var(--header-bg); padding: 8px 10px; 
-            border-bottom: 1px solid var(--border); border-right: 1px solid var(--border);
-            font-weight: 600; color: var(--fg); position: sticky; top: 0; z-index: 20; 
+          .tree-table th {
+            text-align: left; background: var(--nexus-surface); padding: 8px 10px;
+            border-bottom: 1px solid var(--nexus-border); border-right: 1px solid var(--nexus-border);
+            font-weight: 600; color: var(--nexus-fg); position: sticky; top: 0; z-index: 20;
           }
-          .tree-table td { 
-            padding: 4px 10px; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border);
-            vertical-align: middle; white-space: nowrap; outline: none; overflow: hidden; text-overflow: ellipsis;
+          .tree-table td {
+            padding: 4px 10px; border-bottom: 1px solid var(--nexus-border); border-right: 1px solid var(--nexus-border);
+            vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
           }
-          .tree-table tr:hover { background-color: var(--hover-bg); }
-          .tree-table tr.selected { background-color: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
-          
+          .tree-table tr:hover { background-color: var(--nexus-hover-bg); }
+          .tree-table tr.selected { background-color: var(--nexus-selection-bg); color: var(--nexus-selection-fg); }
+
           .item-name-cell { display: flex; align-items: center; position: relative; min-height: 24px; }
           .indent { display: inline-block; width: var(--tree-indent); flex-shrink: 0; }
           .icon { margin-right: 6px; width: 16px; height: 16px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
@@ -173,38 +166,40 @@ export class StructureView {
             background: transparent; border: none; padding: 0; cursor: pointer; border-radius: 2px;
             min-width: 24px; min-height: 24px;
           }
-          button.icon:hover { background: var(--vscode-toolbar-hoverBackground); }
-          
-          .key-icon { color: #d1b100; cursor: pointer; }
-          .attr-icon { color: #51a1ff; }
-          .level-icon { color: #cccccc; }
-          
-          .level-row { font-weight: 600; background: var(--vscode-sideBar-background); }
-          .formula-text { color: #4ec9b0; font-style: italic; }
-          
+          button.icon:hover { background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); }
+
+          .key-icon { color: var(--nexus-icon-key); cursor: pointer; }
+          .attr-icon { color: var(--nexus-icon-attr); }
+          .level-icon { color: var(--nexus-icon-level); }
+
+          .level-row { font-weight: 600; background: var(--nexus-sidebar-bg); }
+          .formula-text { color: var(--nexus-status-success); font-style: italic; }
+
           .actions-cell { width: 36px; text-align: center; border-right: none !important; }
           .btn-del {
-            cursor: pointer; color: var(--fg); opacity: 0.4; font-size: 16px; border: none;
+            cursor: pointer; color: var(--nexus-muted-fg); font-size: 16px; border: 1px solid transparent;
             background: transparent; padding: 2px; border-radius: 2px;
             min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center;
           }
-          .btn-del:hover { opacity: 1; background: var(--vscode-toolbar-hoverBackground); color: #f44; }
-          .btn-del:focus-visible { opacity: 1; }
-          
-          #status { margin-left: auto; font-size: 11px; opacity: 0.8; }
-          #status.error { color: #f44; }
-          #status.success { color: #4ec9b0; }
-          
+          .btn-del:hover { background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); color: var(--nexus-status-error); }
+          .btn-del:focus-visible { opacity: 1; background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); color: var(--nexus-status-error); }
+
+          #status { margin-left: auto; font-size: 11px; color: var(--nexus-fg); }
+          #status.error { color: var(--nexus-status-error); }
+          #status.success { color: var(--nexus-status-success); }
+
           .editable { cursor: text; transition: background 0.1s; }
-          .editable:focus { background: var(--input-bg) !important; box-shadow: inset 0 0 0 1px var(--accent); }
-          
+          .editable:focus { background: var(--nexus-input-bg) !important; outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
+
           select.nullable-select {
-             width: 100%; border: none; background: transparent; font-family: inherit; font-size: inherit; color: inherit; appearance: none;
-             cursor: pointer; outline: none;
+             width: 100%; border: 1px solid transparent; background: transparent; font-family: inherit; font-size: inherit; color: inherit; appearance: none;
+             cursor: pointer;
           }
+          select.nullable-select:focus { border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
           .type-input {
-            width: 100%; border: none; background: transparent; font-family: inherit; font-size: inherit; color: inherit; outline: none;
+            width: 100%; box-sizing: border-box; border: 1px solid transparent; background: transparent; font-family: inherit; font-size: inherit; color: inherit;
           }
+          .type-input:focus { background: var(--nexus-input-bg); color: var(--nexus-input-fg); border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
           .type-input:focus-visible,
           select.nullable-select:focus-visible,
           .btn-del:focus-visible,
@@ -216,9 +211,8 @@ export class StructureView {
             outline: 2px solid var(--vscode-focusBorder);
             outline-offset: 2px;
           }
-          .readonly-badge { 
-            background: var(--vscode-badge-background); color: var(--vscode-badge-foreground);
-            padding: 2px 6px; border-radius: 10px; font-size: 10px; margin-left: 10px;
+          .readonly-badge {
+            margin-left: 10px;
           }
         </style>
       </head>
@@ -227,7 +221,7 @@ export class StructureView {
           ${
             !isReadOnly
               ? '<button id="btn-add-attr"><span>➕</span> Attr</button><button id="btn-add-level"><span>📁</span> Level</button>'
-              : '<span class="readonly-badge">READ-ONLY (Edit in Transaction)</span>'
+              : '<span class="nexus-badge readonly-badge">READ-ONLY (Edit in Transaction)</span>'
           }
           <div class="search-container">
             ${visuallyHiddenLabel("filter-input", "Filter structure items")}
