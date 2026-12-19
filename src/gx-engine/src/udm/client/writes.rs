@@ -219,6 +219,7 @@ impl UdmClient {
 
     /// Inserts a cross-reference link into `ModelCrossReference`.
     pub fn insert_cross_reference(&self, rec: ModelCrossReferenceRecord) -> Result<(), String> {
+        self.clear_bulk_coverage();
         self.execute_live_write_sql(&format!(
             "SET NOCOUNT ON; INSERT INTO ModelCrossReference (ModelId, FromEntityTypeId, FromEntityId, ToEntityTypeId, ToEntityId, ReferenceType) VALUES ({}, {}, {}, {}, {}, {});",
             rec.model_id,
@@ -240,6 +241,7 @@ impl UdmClient {
         from_type: i32,
         from_id: i32,
     ) -> Result<(), String> {
+        self.clear_bulk_coverage();
         self.execute_live_write_sql(&format!(
             "SET NOCOUNT ON; DELETE FROM ModelCrossReference WHERE ModelId = {} AND FromEntityTypeId = {} AND FromEntityId = {};",
             model_id, from_type, from_id

@@ -179,3 +179,200 @@ fn only_served_part_keys_are_covered_by_the_model_read() {
         vec![(38, 1, 1), (81, 2, 3)]
     );
 }
+
+#[test]
+fn in_memory_prefetch_cross_references_is_a_noop() {
+    let client = UdmClient::new_in_memory();
+    client
+        .insert_cross_reference(ModelCrossReferenceRecord {
+            model_id: 1,
+            from_entity_type_id: 38,
+            from_entity_id: 10,
+            to_entity_type_id: 38,
+            to_entity_id: 20,
+            reference_type: 1,
+        })
+        .expect("insert");
+    let before = client
+        .storage
+        .read()
+        .expect("storage")
+        .model_cross_references
+        .clone();
+    client
+        .prefetch_cross_references_for_entities(1, &[(38, 10), (38, 99)])
+        .expect("in-memory prefetch");
+    let after = client
+        .storage
+        .read()
+        .expect("storage")
+        .model_cross_references
+        .clone();
+    assert_eq!(before.len(), after.len());
+    assert!(!client.cross_reference_entity_is_covered(1, 38, 10));
+    assert!(!client.cross_reference_entity_is_covered(1, 38, 99));
+}
+
+#[test]
+fn prefetch_cross_references_chunks_at_500_keys_and_skips_covered_entities() {
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_hook = Arc::clone(&captured);
+    let client = unreachable_live_client().with_live_sql_hook(move |sql| {
+        captured_hook.lock().expect("lock").push(sql.to_string());
+        Ok(String::new())
+    });
+
+    // 1,205 distinct keys plus duplicates -> 3 chunks of 500, 500, and 205.
+    let mut keys: Vec<(i32, i32)> = (1..=1205).map(|id| (38, id)).collect();
+    keys.push((38, 1));
+    keys.push((38, 500));
+
+    client
+        .prefetch_cross_references_for_entities(2, &keys)
+        .expect("chunked prefetch");
+
+    {
+        let queries = captured.lock().expect("lock");
+        assert_eq!(queries.len(), 3, "expected 3 chunks of <= 500 keys");
+        for (idx, expected_count) in [(0, 500usize), (1, 500usize), (2, 205usize)] {
+            let sql = &queries[idx];
+            assert!(
+                sql.contains("FROM ModelCrossReference xr JOIN (VALUES "),
+                "chunk {idx} should use scoped VALUES join: {sql}"
+            );
+            assert!(sql.contains("WHERE xr.ModelId = 2"), "{sql}");
+            let tuple_count = sql.matches("(38, ").count();
+            assert_eq!(
+                tuple_count, expected_count,
+                "chunk {idx} tuple count mismatch"
+            );
+        }
+    }
+
+    // Re-requesting already-covered keys issues zero SQL queries.
+    client
+        .prefetch_cross_references_for_entities(2, &[(38, 1), (38, 500), (38, 1205)])
+        .expect("covered prefetch");
+    assert_eq!(captured.lock().expect("lock").len(), 3);
+
+    // Requesting a mix of covered and uncovered keys queries only the uncovered ones.
+    client
+        .prefetch_cross_references_for_entities(2, &[(38, 1), (38, 2000), (38, 2001)])
+        .expect("partial prefetch");
+    {
+        let queries = captured.lock().expect("lock");
+        assert_eq!(queries.len(), 4);
+        assert!(queries[3].contains("VALUES (38, 2000), (38, 2001)"));
+        assert!(!queries[3].contains("(38, 1)"));
+    }
+}
+
+#[test]
+fn cross_reference_writes_delete_and_rollback_clear_cross_reference_coverage() {
+    let seed_coverage = |client: &UdmClient| {
+        let mut bulk = client.bulk.write().expect("bulk");
+        bulk.cross_reference_models.insert(1);
+        bulk.cross_reference_entities.insert((1, 38, 100));
+    };
+
+    // 1. insert_cross_reference
+    let client = UdmClient::new_in_memory();
+    seed_coverage(&client);
+    assert!(client.cross_reference_model_is_covered(1));
+    assert!(client.cross_reference_entity_is_covered(1, 38, 100));
+    client
+        .insert_cross_reference(ModelCrossReferenceRecord {
+            model_id: 1,
+            from_entity_type_id: 38,
+            from_entity_id: 100,
+            to_entity_type_id: 38,
+            to_entity_id: 200,
+            reference_type: 1,
+        })
+        .expect("insert_cross_reference");
+    assert!(!client.cross_reference_model_is_covered(1));
+    assert!(!client.cross_reference_entity_is_covered(1, 38, 100));
+
+    // 2. clear_cross_references
+    seed_coverage(&client);
+    client
+        .clear_cross_references(1, 38, 100)
+        .expect("clear_cross_references");
+    assert!(!client.cross_reference_model_is_covered(1));
+    assert!(!client.cross_reference_entity_is_covered(1, 38, 100));
+
+    // 3. delete_object
+    seed_coverage(&client);
+    client.delete_object(1, 38, 100).expect("delete_object");
+    assert!(!client.cross_reference_model_is_covered(1));
+    assert!(!client.cross_reference_entity_is_covered(1, 38, 100));
+
+    // 4. rollback_transaction
+    client.begin_transaction().expect("begin");
+    seed_coverage(&client);
+    client.rollback_transaction().expect("rollback");
+    assert!(!client.cross_reference_model_is_covered(1));
+    assert!(!client.cross_reference_entity_is_covered(1, 38, 100));
+}
+
+#[test]
+fn failed_cross_reference_queries_stay_fail_closed_and_do_not_mark_coverage() {
+    let client = unreachable_live_client()
+        .with_live_sql_hook(|_sql| Err("simulated sqlcmd failure".to_string()));
+
+    let err = client
+        .prefetch_cross_references_for_entities(1, &[(38, 100)])
+        .unwrap_err();
+    assert!(err.contains("simulated sqlcmd failure"), "{err}");
+    assert!(!client.cross_reference_entity_is_covered(1, 38, 100));
+
+    let err = client.get_cross_references_for_model(1).unwrap_err();
+    assert!(err.contains("simulated sqlcmd failure"), "{err}");
+    assert!(!client.cross_reference_model_is_covered(1));
+}
+
+#[test]
+fn get_cross_references_for_model_merges_20000_rows_linearly_and_caches_model_coverage() {
+    // Build 20,000 distinct rows plus 1,000 duplicates in tab-separated sqlcmd format.
+    let mut raw = String::with_capacity(21_000 * 24);
+    for id in 0..20_000_i32 {
+        use std::fmt::Write;
+        writeln!(raw, "38\t{}\t38\t{}\t1", id / 10 + 1, id + 100_000).unwrap();
+    }
+    for id in 0..1_000_i32 {
+        use std::fmt::Write;
+        writeln!(raw, "38\t{}\t38\t{}\t1", id / 10 + 1, id + 100_000).unwrap();
+    }
+
+    let query_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let query_count_hook = Arc::clone(&query_count);
+    let raw_arc = Arc::new(raw);
+    let client = unreachable_live_client().with_live_sql_hook(move |_sql| {
+        query_count_hook.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok((*raw_arc).clone())
+    });
+
+    let start = std::time::Instant::now();
+    let first = client
+        .get_cross_references_for_model(1)
+        .expect("first full-model load");
+    let elapsed = start.elapsed();
+
+    assert_eq!(first.len(), 20_000);
+    assert_eq!(query_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "expected O(R) merge for 20,000 rows, took {elapsed:?}"
+    );
+    assert!(client.cross_reference_model_is_covered(1));
+
+    // Repeated full-model call and scoped prefetch both issue zero live SQL queries.
+    let second = client
+        .get_cross_references_for_model(1)
+        .expect("cached full-model load");
+    assert_eq!(second.len(), 20_000);
+    client
+        .prefetch_cross_references_for_entities(1, &[(38, 1), (38, 999999)])
+        .expect("scoped prefetch skipped when model is covered");
+    assert_eq!(query_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

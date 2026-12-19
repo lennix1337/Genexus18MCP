@@ -126,6 +126,13 @@ impl UdmClient {
             .connection_info
             .as_ref()
             .ok_or_else(|| "No connection info configured for live SQL execution".to_string())?;
+        #[cfg(test)]
+        let hook_rows = match &self.live_sql_hook {
+            Some(hook) => Some(PartRows::Hex((hook.0)(&sql(false))?)),
+            None => None,
+        };
+        #[cfg(not(test))]
+        let hook_rows: Option<PartRows> = None;
         let fetch = |session: &mut live::ReadSession| {
             if session.binary_payloads() {
                 session.query_rows(&sql(true)).map(PartRows::Binary)
@@ -134,7 +141,9 @@ impl UdmClient {
             }
         };
         // A read view cannot fan out into independently committed SQL sessions.
-        let rows = if own_session && !self.consistent_read && self.read_session.is_some() {
+        let rows = if let Some(rows) = hook_rows {
+            rows
+        } else if own_session && !self.consistent_read && self.read_session.is_some() {
             fetch(&mut live::ReadSession::start(info)?)?
         } else {
             self.on_read_session(info, fetch)?

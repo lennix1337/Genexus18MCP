@@ -314,6 +314,145 @@ impl UdmClient {
         Ok(())
     }
 
+    /// Merges fetched `ModelCrossReference` rows into in-memory storage in O(R) time,
+    /// skipping rows already present.
+    pub(super) fn merge_cross_references(
+        store: &mut InMemoryDatabase,
+        fetched: Vec<ModelCrossReferenceRecord>,
+    ) {
+        let mut known: std::collections::HashSet<(i32, i32, i32, i32, i32, i32)> = store
+            .model_cross_references
+            .iter()
+            .map(|xr| {
+                (
+                    xr.model_id,
+                    xr.from_entity_type_id,
+                    xr.from_entity_id,
+                    xr.to_entity_type_id,
+                    xr.to_entity_id,
+                    xr.reference_type,
+                )
+            })
+            .collect();
+        for rec in fetched {
+            let key = (
+                rec.model_id,
+                rec.from_entity_type_id,
+                rec.from_entity_id,
+                rec.to_entity_type_id,
+                rec.to_entity_id,
+                rec.reference_type,
+            );
+            if known.insert(key) {
+                store.model_cross_references.push(rec);
+            }
+        }
+    }
+
+    /// The `(t, i)` rows of a `VALUES` list for one chunk of entity keys. Every value is an `i32`,
+    /// so no text is injected.
+    fn entity_values_list(chunk: &[(i32, i32)]) -> String {
+        chunk
+            .iter()
+            .map(|(t, i)| format!("({t}, {i})"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Reads, with set-based `VALUES`-chunked queries, the outgoing `ModelCrossReference` rows for
+    /// `entity_keys` in `model_id`, skipping keys already covered by `BulkCoverage`, merges them
+    /// into in-memory storage, and records those keys as covered. An in-memory client has no
+    /// database and returns `Ok(())` without mutating storage.
+    pub fn prefetch_cross_references_for_entities(
+        &self,
+        model_id: i32,
+        entity_keys: &[(i32, i32)],
+    ) -> Result<(), String> {
+        if self.connection_info.is_none() {
+            return Ok(());
+        }
+        // A `VALUES` list takes at most 1000 rows; a chunk stays well below that.
+        const KEYS_PER_QUERY: usize = 500;
+        let uncovered: Vec<(i32, i32)> = {
+            let bulk = self
+                .bulk
+                .read()
+                .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+            if bulk.cross_reference_models.contains(&model_id) {
+                return Ok(());
+            }
+            entity_keys
+                .iter()
+                .copied()
+                .filter(|&(t, i)| !bulk.cross_reference_entities.contains(&(model_id, t, i)))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        if uncovered.is_empty() {
+            return Ok(());
+        }
+
+        let mut fetched = Vec::new();
+        for chunk in uncovered.chunks(KEYS_PER_QUERY) {
+            let sql = format!(
+                "SET NOCOUNT ON; SELECT xr.FromEntityTypeId, xr.FromEntityId, xr.ToEntityTypeId, xr.ToEntityId, xr.ReferenceType FROM ModelCrossReference xr JOIN (VALUES {}) AS k(t, i) ON xr.FromEntityTypeId = k.t AND xr.FromEntityId = k.i WHERE xr.ModelId = {model_id}",
+                Self::entity_values_list(chunk)
+            );
+            let raw = self.execute_live_sql(&sql)?;
+            for row in parse_live_rows(&raw, 5)? {
+                fetched.push(ModelCrossReferenceRecord {
+                    model_id,
+                    from_entity_type_id: parse_live_int(row[0], "FromEntityTypeId")?,
+                    from_entity_id: parse_live_int(row[1], "FromEntityId")?,
+                    to_entity_type_id: parse_live_int(row[2], "ToEntityTypeId")?,
+                    to_entity_id: parse_live_int(row[3], "ToEntityId")?,
+                    reference_type: parse_live_int(row[4], "ReferenceType")?,
+                });
+            }
+        }
+
+        {
+            let mut store = self
+                .storage
+                .write()
+                .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+            Self::merge_cross_references(&mut store, fetched);
+        }
+
+        let mut bulk = self
+            .bulk
+            .write()
+            .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+        bulk.cross_reference_entities
+            .extend(uncovered.into_iter().map(|(t, i)| (model_id, t, i)));
+        Ok(())
+    }
+
+    /// Whether the entire `ModelCrossReference` table of `model_id` is answered from memory.
+    pub(super) fn cross_reference_model_is_covered(&self, model_id: i32) -> bool {
+        self.bulk
+            .read()
+            .is_ok_and(|bulk| bulk.cross_reference_models.contains(&model_id))
+    }
+
+    /// Whether the outgoing `ModelCrossReference` rows of `(model_id, entity_type_id, entity_id)`
+    /// are answered from memory, present or absent.
+    #[cfg(test)]
+    pub(super) fn cross_reference_entity_is_covered(
+        &self,
+        model_id: i32,
+        entity_type_id: i32,
+        entity_id: i32,
+    ) -> bool {
+        self.bulk.read().is_ok_and(|bulk| {
+            bulk.cross_reference_models.contains(&model_id)
+                || bulk
+                    .cross_reference_entities
+                    .contains(&(model_id, entity_type_id, entity_id))
+        })
+    }
+
     /// Whether the compositions of this compound are answered from memory.
     pub(super) fn composition_is_covered(
         &self,

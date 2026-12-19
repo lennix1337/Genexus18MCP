@@ -11,6 +11,8 @@
 
 ### Changed
 
+- `gx-engine` now scopes live `ModelCrossReference` queries to the requested entity or closure wave (chunked up to 500 keys per `VALUES` batch), tracks model and per-entity cross-reference coverage in `BulkCoverage` (invalidated on writes and rollbacks), and merges rows in O(R) time with a `HashSet` instead of an O(R^2) scan.
+
 ### Fixed
 
 ### Internal

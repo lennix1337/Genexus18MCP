@@ -511,3 +511,365 @@ fn a_structured_data_type_with_no_parts_stays_refused() {
     assert!(sdt.refusal.is_some());
     assert!(sdt.not_generated.is_none());
 }
+
+fn live_test_connection_info() -> crate::udm::connection::KbConnectionInfo {
+    crate::udm::connection::KbConnectionInfo {
+        server_instance: "(LocalDB)\\GxEngineTestHook".to_string(),
+        db_name: "gx_engine_test_hook".to_string(),
+        auth_mode: crate::udm::connection::AuthMode::Integrated,
+        create_db_in_kb_folder: None,
+        directory: None,
+        data_file: None,
+        log_file: None,
+        host_name: None,
+        detach_on_close: None,
+    }
+}
+
+fn hex_upper(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        write!(out, "{b:02X}").unwrap();
+    }
+    out
+}
+
+/// Parses `(t, i)` pairs from `JOIN (VALUES (t1, i1), (t2, i2))` in a scoped cross-reference query.
+fn parse_values_pairs(sql: &str) -> Vec<(i32, i32)> {
+    let start = sql.find("VALUES ").expect("VALUES clause") + "VALUES ".len();
+    let end = sql[start..].find(") AS k").expect("AS k") + start;
+    let body = &sql[start..end];
+    body.split("), (")
+        .map(|part| {
+            let trimmed = part.trim_matches(|c| c == '(' || c == ')' || c == ' ');
+            let mut nums = trimmed.split(',').map(|s| s.trim().parse::<i32>().unwrap());
+            (nums.next().unwrap(), nums.next().unwrap())
+        })
+        .collect()
+}
+
+/// Builds a live `UdmClient` backed by an in-memory SQL hook that serves `EntityType`,
+/// `ModelEntityVersion`, `EntityVersionComposition`, `EntityVersion`, `ModelCrossReference`,
+/// and `Entity` (root module / properties) queries while recording every SQL statement executed.
+fn live_sql_capture_fixture(
+    objects: Vec<(i32, i32, i32, &'static str, &'static str)>,
+    cross_refs: Vec<(i32, i32, i32, i32, i32)>,
+) -> (Arc<UdmClient>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let captured_hook = Arc::clone(&captured);
+
+    let entity_types_raw = InMemoryDatabase::new()
+        .entity_types
+        .iter()
+        .map(|et| format!("{}\t{}\t{}", et.entity_type_id, et.name, et.namespace))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let active_objects_raw = objects
+        .iter()
+        .map(|(ty, id, ver, name, _)| format!("{ty}\t{id}\t{ver}\t{name}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut comp_rows: Vec<(i32, i32, i32, i32, i32, i32)> = Vec::new();
+    let mut part_rows: Vec<(i32, i32, i32, Vec<u8>)> = Vec::new();
+    for (ty, id, ver, _name, src) in &objects {
+        let comp_id = id * 10 + 1;
+        let xml = build_token_data_list(src);
+        let blob = encode_blob(&xml, true).unwrap();
+        comp_rows.push((*ty, *id, *ver, 100, comp_id, 1));
+        part_rows.push((100, comp_id, 1, blob));
+    }
+
+    let client = UdmClient::from_connection_info(live_test_connection_info()).with_live_sql_hook(
+        move |sql| {
+            captured_hook.lock().unwrap().push(sql.to_string());
+            if sql.contains("FROM EntityType") {
+                return Ok(entity_types_raw.clone());
+            }
+            if sql.contains("FROM ModelEntityVersion") && sql.contains("EntityGuid") {
+                // system_root_module query: no root module in fixture.
+                return Ok(String::new());
+            }
+            if sql.contains("FROM ModelEntityVersion") && sql.contains("ModelEntityVersionName") {
+                return Ok(active_objects_raw.clone());
+            }
+            if sql.contains("FROM EntityVersionComposition") {
+                if sql.contains("JOIN (VALUES ") {
+                    let mut out = Vec::new();
+                    for &(ct, ci, cv, pt, pi, pv) in &comp_rows {
+                        if sql.contains(&format!("({ct}, {ci}, {cv})")) {
+                            out.push(format!("{ct}\t{ci}\t{cv}\t{pt}\t{pi}\t{pv}"));
+                        }
+                    }
+                    return Ok(out.join("\n"));
+                }
+                let mut out = Vec::new();
+                for &(ct, ci, cv, pt, pi, pv) in &comp_rows {
+                    if sql.contains(&format!("CompoundEntityTypeId = {ct}"))
+                        && sql.contains(&format!("CompoundEntityId = {ci}"))
+                        && sql.contains(&format!("CompoundEntityVersionId = {cv}"))
+                    {
+                        out.push(format!("{pt}\t{pi}\t{pv}"));
+                    }
+                }
+                return Ok(out.join("\n"));
+            }
+            if sql.contains("FROM EntityVersion") && sql.contains("EntityVersionData") {
+                if sql.contains("JOIN (VALUES ") {
+                    let mut out = Vec::new();
+                    for (pt, pi, pv, blob) in &part_rows {
+                        if sql.contains(&format!("({pt}, {pi}, {pv})")) {
+                            out.push(format!(
+                                "{pt}\t{pi}\t{pv}\t{}\t{}\t0\t",
+                                blob.len(),
+                                hex_upper(blob)
+                            ));
+                        }
+                    }
+                    return Ok(out.join("\n"));
+                }
+                let mut out = Vec::new();
+                for (pt, pi, pv, blob) in &part_rows {
+                    if sql.contains(&format!("EntityTypeId = {pt}"))
+                        && sql.contains(&format!("EntityId = {pi}"))
+                        && sql.contains(&format!("EntityVersionId = {pv}"))
+                    {
+                        out.push(format!("PRESENT\t{}\t{}\t0\t", blob.len(), hex_upper(blob)));
+                    }
+                }
+                return Ok(out.join("\n"));
+            }
+            if sql.contains("FROM ModelCrossReference") {
+                if sql.contains("JOIN (VALUES ") {
+                    let pairs = parse_values_pairs(sql);
+                    let mut out = Vec::new();
+                    for &(ft, fi, tt, ti, rt) in &cross_refs {
+                        if pairs.contains(&(ft, fi)) {
+                            out.push(format!("{ft}\t{fi}\t{tt}\t{ti}\t{rt}"));
+                        }
+                    }
+                    return Ok(out.join("\n"));
+                }
+                let out = cross_refs
+                    .iter()
+                    .map(|&(ft, fi, tt, ti, rt)| format!("{ft}\t{fi}\t{tt}\t{ti}\t{rt}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Ok(out);
+            }
+            // Generate/Main property lookups return no overrides.
+            Ok(String::new())
+        },
+    );
+
+    (Arc::new(client), captured)
+}
+
+#[test]
+fn read_object_by_name_and_read_object_scope_cross_reference_sql_to_target_entity() {
+    let objects = vec![
+        (38, 100, 1, "PTarget", "Call(PCallee)"),
+        (38, 200, 1, "PCallee", "&x = 1"),
+        (38, 300, 1, "PUnrelatedA", "Call(PUnrelatedB)"),
+        (38, 400, 1, "PUnrelatedB", "&y = 2"),
+    ];
+    let cross_refs = vec![
+        (38, 100, 38, 200, 1), // PTarget -> PCallee
+        (38, 300, 38, 400, 1), // PUnrelatedA -> PUnrelatedB
+    ];
+
+    let (client, captured) = live_sql_capture_fixture(objects, cross_refs);
+    let reader = UdmReader::new(Arc::clone(&client));
+
+    let obj = reader
+        .read_object_by_name("PTarget")
+        .expect("read_object_by_name")
+        .expect("target exists");
+    assert_eq!(obj.name, "PTarget");
+    assert_eq!(obj.references.len(), 1);
+    assert_eq!(obj.references[0].kind, ReferenceKind::Calls);
+    assert_eq!(obj.references[0].target, ObjectId::new("pcallee").unwrap());
+
+    let xr_queries: Vec<String> = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("FROM ModelCrossReference"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        xr_queries.len(),
+        1,
+        "expected exactly one scoped ModelCrossReference query: {xr_queries:?}"
+    );
+    assert!(
+        xr_queries[0].contains("JOIN (VALUES (38, 100)) AS k(t, i)"),
+        "expected scoped VALUES for target entity only: {}",
+        xr_queries[0]
+    );
+
+    // Only PTarget's cross-references were transferred into client storage; unrelated rows were not.
+    let stored_xrs = client
+        .storage_for_test()
+        .read()
+        .unwrap()
+        .model_cross_references
+        .clone();
+    assert_eq!(stored_xrs.len(), 1);
+    assert_eq!(stored_xrs[0].from_entity_id, 100);
+    assert_eq!(stored_xrs[0].to_entity_id, 200);
+
+    // Repeated read_object_by_name and read_object for the covered target issue zero new XR queries.
+    let obj_repeat = reader
+        .read_object_by_name("PTarget")
+        .expect("repeat read_object_by_name")
+        .expect("target exists");
+    let obj_by_id = reader.read_object(38, 100).expect("read_object");
+    assert_eq!(obj_repeat, obj);
+    assert_eq!(obj_by_id, obj);
+
+    let xr_queries_after: Vec<String> = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("FROM ModelCrossReference"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        xr_queries_after.len(),
+        1,
+        "covered entity must not re-query ModelCrossReference"
+    );
+}
+
+#[test]
+fn read_closure_by_name_scopes_cross_references_per_wave_and_skips_covered_entities() {
+    let objects = vec![
+        (38, 100, 1, "PEntry", "Call(PMiddle)"),
+        (38, 200, 1, "PMiddle", "Call(PLeaf)"),
+        (38, 300, 1, "PLeaf", "&done = 1"),
+        (38, 400, 1, "PUnrelatedA", "Call(PUnrelatedB)"),
+        (38, 500, 1, "PUnrelatedB", "&other = 2"),
+    ];
+    let cross_refs = vec![
+        (38, 100, 38, 200, 1), // PEntry -> PMiddle
+        (38, 200, 38, 300, 1), // PMiddle -> PLeaf
+        (38, 400, 38, 500, 1), // PUnrelatedA -> PUnrelatedB
+    ];
+
+    let (client, captured) = live_sql_capture_fixture(objects.clone(), cross_refs.clone());
+    let reader = UdmReader::new(Arc::clone(&client));
+
+    let (entry_id, closure_objs) = reader
+        .read_closure_by_name("PEntry")
+        .expect("read_closure_by_name")
+        .expect("entry exists");
+    assert_eq!(entry_id, ObjectId::new("pentry").unwrap());
+    let names: Vec<&str> = closure_objs.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, vec!["PEntry", "PLeaf", "PMiddle"]);
+
+    let xr_queries: Vec<String> = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("FROM ModelCrossReference"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        xr_queries.len(),
+        3,
+        "expected one scoped ModelCrossReference query per wave: {xr_queries:?}"
+    );
+    assert!(
+        xr_queries.iter().all(|q| q.contains("JOIN (VALUES ")),
+        "closure must execute zero full-table ModelCrossReference queries: {xr_queries:?}"
+    );
+    assert!(xr_queries[0].contains("VALUES (38, 100)"));
+    assert!(xr_queries[1].contains("VALUES (38, 200)"));
+    assert!(xr_queries[2].contains("VALUES (38, 300)"));
+
+    // Unrelated cross-references were never transferred.
+    let stored_xrs = client
+        .storage_for_test()
+        .read()
+        .unwrap()
+        .model_cross_references
+        .clone();
+    assert_eq!(stored_xrs.len(), 2);
+    assert!(stored_xrs.iter().all(|xr| xr.from_entity_id != 400));
+
+    // Repeating read_closure_by_name on the same client executes zero new ModelCrossReference queries.
+    let (entry_id_2, closure_objs_2) = reader
+        .read_closure_by_name("PEntry")
+        .expect("repeat read_closure_by_name")
+        .expect("entry exists");
+    assert_eq!(entry_id_2, entry_id);
+    assert_eq!(closure_objs_2, closure_objs);
+
+    let xr_queries_after: Vec<String> = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("FROM ModelCrossReference"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        xr_queries_after.len(),
+        3,
+        "repeated closure call must skip already-covered entities"
+    );
+
+    // Output parity check against in-memory client (which does not use live prefetch).
+    let mem_client = Arc::new(UdmClient::new_in_memory());
+    for (ty, id, ver, name, src) in &objects {
+        mem_client
+            .insert_model_entity_version(ModelEntityVersionRecord {
+                model_id: 1,
+                entity_type_id: *ty,
+                entity_id: *id,
+                entity_version_id: *ver,
+                name: (*name).to_string(),
+            })
+            .unwrap();
+        let comp_id = id * 10 + 1;
+        mem_client
+            .insert_entity_version(EntityVersionRecord {
+                entity_type_id: 100,
+                entity_id: comp_id,
+                entity_version_id: 1,
+                data: encode_blob(&build_token_data_list(src), true).unwrap(),
+                properties: None,
+            })
+            .unwrap();
+        mem_client
+            .insert_composition(EntityVersionCompositionRecord {
+                compound_entity_type_id: *ty,
+                compound_entity_id: *id,
+                compound_entity_version_id: *ver,
+                component_entity_type_id: 100,
+                component_entity_id: comp_id,
+                component_entity_version_id: 1,
+            })
+            .unwrap();
+    }
+    for (ft, fi, tt, ti, rt) in &cross_refs {
+        mem_client
+            .insert_cross_reference(ModelCrossReferenceRecord {
+                model_id: 1,
+                from_entity_type_id: *ft,
+                from_entity_id: *fi,
+                to_entity_type_id: *tt,
+                to_entity_id: *ti,
+                reference_type: *rt,
+            })
+            .unwrap();
+    }
+    let mem_reader = UdmReader::new(mem_client);
+    let (_, mem_closure) = mem_reader
+        .read_closure_by_name("PEntry")
+        .expect("in-memory closure")
+        .expect("entry exists");
+    assert_eq!(closure_objs, mem_closure);
+}

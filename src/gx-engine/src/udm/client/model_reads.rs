@@ -639,7 +639,7 @@ impl UdmClient {
         &self,
         model_id: i32,
     ) -> Result<Vec<ModelCrossReferenceRecord>, String> {
-        if self.connection_info.is_some() {
+        if self.connection_info.is_some() && !self.cross_reference_model_is_covered(model_id) {
             let sql = format!(
                 "SET NOCOUNT ON; SELECT FromEntityTypeId, FromEntityId, ToEntityTypeId, ToEntityId, ReferenceType FROM ModelCrossReference WHERE ModelId = {model_id}"
             );
@@ -656,22 +656,18 @@ impl UdmClient {
                     reference_type: parse_live_int(row[4], "ReferenceType")?,
                 });
             }
-            let mut store = self
-                .storage
+            {
+                let mut store = self
+                    .storage
+                    .write()
+                    .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+                Self::merge_cross_references(&mut store, fetched);
+            }
+            let mut bulk = self
+                .bulk
                 .write()
                 .map_err(|e| format!("Storage lock poisoned: {e}"))?;
-            for rec in fetched {
-                if !store.model_cross_references.iter().any(|x| {
-                    x.model_id == rec.model_id
-                        && x.from_entity_type_id == rec.from_entity_type_id
-                        && x.from_entity_id == rec.from_entity_id
-                        && x.to_entity_type_id == rec.to_entity_type_id
-                        && x.to_entity_id == rec.to_entity_id
-                        && x.reference_type == rec.reference_type
-                }) {
-                    store.model_cross_references.push(rec);
-                }
-            }
+            bulk.cross_reference_models.insert(model_id);
         }
 
         let store = self
