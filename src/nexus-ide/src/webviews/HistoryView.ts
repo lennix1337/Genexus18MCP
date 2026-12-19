@@ -3,7 +3,14 @@ import { GxFileSystemProvider } from "../gxFileSystem";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { GxUriParser } from "../utils/GxUriParser";
 import { escapeHtml } from "../utils/htmlEscape";
-import { createNonce, messagePage, scriptNonceCsp, webviewBaseStyles } from "../utils/webviewHtml";
+import {
+  accessibleButton,
+  accessibleControlsCss,
+  createNonce,
+  messagePage,
+  scriptNonceCsp,
+  webviewBaseStyles,
+} from "../utils/webviewHtml";
 
 /**
  * Validates a message posted by the history webview. Returns the revision to
@@ -67,25 +74,7 @@ export class HistoryView {
       });
 
       if (result && result.history) {
-        let rows = "";
-        if (Array.isArray(result.history)) {
-          const sortedHistory = [...result.history].reverse();
-          rows = sortedHistory
-            .map(
-              (rev: any) => `
-                <tr>
-                    <td class="rev-cell">#${escapeHtml(rev.version || rev.Id || "")}</td>
-                    <td class="date-cell">${escapeHtml(rev.date || rev.Date || "")}</td>
-                    <td>${escapeHtml(rev.user || rev.User || "")}</td>
-                    <td class="comment-cell">${rev.comment || rev.Comment ? escapeHtml(rev.comment || rev.Comment) : '<span class="nexus-muted">Sem comentario</span>'}</td>
-                    <td class="actions-cell">
-                        <button class="nexus-btn nexus-btn-primary diff-btn" data-version="${Number(rev.version ?? rev.Id) || 0}">Comparar (Diff)</button>
-                    </td>
-                </tr>
-            `,
-            )
-            .join("");
-        }
+        const rows = Array.isArray(result.history) ? this.renderRows(result.history) : "";
 
         panel.webview.html = this.getHtml(objName, rows, panel.webview.cspSource);
 
@@ -145,6 +134,37 @@ export class HistoryView {
     }
   }
 
+  /** Renders table rows for the given history entries. Exported for testing. */
+  static renderRows(history: unknown[]): string {
+    const sortedHistory = [...history].reverse();
+    return sortedHistory
+      .map((entry: any) => {
+        const rev = entry ?? {};
+        const rawRev =
+          rev.version !== undefined && rev.version !== null && rev.version !== ""
+            ? rev.version
+            : (rev.Id ?? "");
+        const diffBtn = accessibleButton({
+          label: "Comparar (Diff)",
+          ariaLabel: `Comparar (Diff) revisao #${rawRev}`,
+          className: "nexus-btn nexus-btn-primary diff-btn",
+          dataAttributes: { version: Number(rev.version ?? rev.Id) || 0 },
+        });
+        return `
+                <tr>
+                    <td class="rev-cell">#${escapeHtml(rawRev)}</td>
+                    <td class="date-cell">${escapeHtml(rev.date || rev.Date || "")}</td>
+                    <td>${escapeHtml(rev.user || rev.User || "")}</td>
+                    <td class="comment-cell">${rev.comment || rev.Comment ? escapeHtml(rev.comment || rev.Comment) : '<span class="nexus-muted">Sem comentario</span>'}</td>
+                    <td class="actions-cell">
+                        ${diffBtn}
+                    </td>
+                </tr>
+            `;
+      })
+      .join("");
+  }
+
   /** Exported for testing. */
   static getHtml(objName: string, rows: string, cspSource: string, nonce = createNonce()): string {
     return `
@@ -154,6 +174,7 @@ export class HistoryView {
           <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
           <style>
               ${webviewBaseStyles()}
+              ${accessibleControlsCss()}
               body { padding: 20px; }
               table { width: 100%; border-collapse: collapse; margin-top: 20px; background-color: var(--nexus-bg); border: 1px solid var(--nexus-border); border-radius: 4px; overflow: hidden; }
               th { background-color: var(--nexus-surface); color: var(--nexus-fg); text-align: left; padding: 12px 10px; font-size: 0.9em; text-transform: uppercase; letter-spacing: 1px; border-bottom: 1px solid var(--nexus-border); }
