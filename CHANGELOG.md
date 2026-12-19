@@ -11,6 +11,8 @@
 
 ### Changed
 
+- `preview` (`Render`, `Run`) and `crossbrowser` (`Run`) now execute on the parallel MTA lane with bounded browser concurrency (leaving MTA slots free for `ping`, `health`, and `control/Cancel`) and marshal only their short GeneXus SDK preflight calls onto the `SdkWorker` STA thread, eliminating `WorkerBusy` stalls for concurrent Knowledge Base commands during browser waits. When write-destination pins are configured, `preview` with `buildFirst=true` remains fenced on STA before building.
+
 ### Fixed
 
 ### Internal
