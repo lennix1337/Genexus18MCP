@@ -2,7 +2,13 @@ import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
 import { escapeHtml } from "../utils/htmlEscape";
-import { createNonce, scriptNonceCsp } from "../utils/webviewHtml";
+import {
+  createNonce,
+  flexShellCss,
+  liveRegionMarkup,
+  liveRegionScript,
+  scriptNonceCsp,
+} from "../utils/webviewHtml";
 
 export class IndexView {
   private static panels = new Map<string, vscode.WebviewPanel>();
@@ -66,11 +72,12 @@ export class IndexView {
             --hover-bg: var(--vscode-list-hoverBackground);
             --accent: var(--vscode-focusBorder);
           }
-          body { font-family: var(--vscode-font-family); padding: 0; margin: 0; background-color: var(--bg); font-size: 13px; color: var(--fg); overflow: hidden; }
+          ${flexShellCss()}
+          body { font-family: var(--vscode-font-family); background-color: var(--bg); font-size: 13px; color: var(--fg); }
           .toolbar { background: var(--header-bg); padding: 10px 15px; border-bottom: 1px solid var(--border); font-weight: 600; }
-          
-          .table-container { overflow: auto; height: calc(100vh - 40px); }
-          .tree-table { width: 100%; border-collapse: collapse; }
+
+          .table-container { flex: 1 1 auto; min-height: 0; overflow: auto; }
+          .tree-table { width: 100%; min-width: 480px; border-collapse: collapse; }
           .tree-table th { 
             text-align: left; background: var(--header-bg); padding: 10px; 
             border-bottom: 1px solid var(--border); border-right: 1px solid var(--border);
@@ -89,17 +96,22 @@ export class IndexView {
         </style>
       </head>
       <body>
-        <div class="toolbar">Indexes for ${escapeHtml(objName)}</div>
-        <div class="table-container">
+        <div class="toolbar webview-header">Indexes for ${escapeHtml(objName)}</div>
+        ${liveRegionMarkup()}
+        <div class="table-container webview-main">
           <div id="content">Loading Indexes...</div>
         </div>
 
         <script nonce="${nonce}">
+          ${liveRegionScript()}
+
           function esc(v) {
             return String(v == null ? '' : v)
               .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
               .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
           }
+
+          announceLive('Loading indexes...', 'polite');
 
           window.addEventListener('message', event => {
             const data = event.data;
@@ -107,6 +119,7 @@ export class IndexView {
               renderIndexes(data.data);
             } else if (data.type === 'error') {
               document.getElementById('content').innerHTML = '<h2 style="color:#f44; padding: 20px;">Error: ' + esc(data.message) + '</h2>';
+              announceLive('Error: ' + (data.message || 'Failed to load indexes'), 'assertive');
             }
           });
 
@@ -116,8 +129,9 @@ export class IndexView {
           };
 
           function renderIndexes(data) {
-            if (!data.indexes || data.indexes.length === 0) {
+            if (!data || !data.indexes || data.indexes.length === 0) {
               document.getElementById('content').innerHTML = '<p style="padding: 20px;">No indexes found.</p>';
+              announceLive('No indexes found.', 'polite');
               return;
             }
 
@@ -146,6 +160,7 @@ export class IndexView {
 
             html += '</tbody></table>';
             document.getElementById('content').innerHTML = html;
+            announceLive(data.indexes.length + (data.indexes.length === 1 ? ' index loaded.' : ' indexes loaded.'), 'polite');
           }
         </script>
       </body>
