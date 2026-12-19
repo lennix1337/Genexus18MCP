@@ -31,8 +31,23 @@ namespace GxMcp.Worker.Services
                     || string.Equals(args?["action"]?.ToString() ?? "list", "list", StringComparison.OrdinalIgnoreCase);
                 // Open has its own pre-SDK path fence in KbService.OpenKB.
                 case "kb": return action == "Open" || action == "GetIndexStatus" || action == "GetIndexState" || action == "GetNameTypeMap" || action == "ListEnvironments" || action == "GetActiveEnvironment";
+                // Browser automation: crossbrowser only reads the runtime URL; preview is an
+                // observation unless buildFirst=true (which triggers a KB build and must stay fenced).
+                case "crossbrowser": return string.Equals(action, "Run", StringComparison.OrdinalIgnoreCase);
+                case "preview": return (action == "Render" || action == "Run") && !IsPreviewBuildFirst(args);
                 default: return false;
             }
+        }
+
+        private static bool IsPreviewBuildFirst(JObject args)
+        {
+            if (args == null) return false;
+            JToken token = args["buildFirst"] ?? (args["params"] as JObject)?["buildFirst"];
+            if (token == null || token.Type == JTokenType.Null) return false;
+            if (token.Type == JTokenType.Boolean) return (bool)token;
+            if (token.Type == JTokenType.String && bool.TryParse(token.ToString(), out bool parsed)) return parsed;
+            // Fail closed on unparseable values so a malformed buildFirst stays fenced on STA.
+            return true;
         }
     }
 }

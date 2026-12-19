@@ -54,7 +54,9 @@ fn in_memory_with_parent(rows: Vec<ModelEntityVersionRecord>) -> UdmClient {
     {
         let mut store = client.storage_for_test().write().expect("store");
         store.model_parents.insert((1, 3, 5), (12, 17));
-        store.model_entity_versions.extend(rows);
+        for row in rows {
+            store.insert_model_entity_version_record(row);
+        }
     }
     client
 }
@@ -525,7 +527,7 @@ fn listing_page_batches_lifecycle_ticks_for_the_page_slice_only() {
             (4, 1, "Delta"),
             (3, 3, "Gamma"),
         ] {
-            store.model_entity_versions.push(ModelEntityVersionRecord {
+            store.insert_model_entity_version_record(ModelEntityVersionRecord {
                 model_id: 1,
                 entity_type_id: proc_type_id,
                 entity_id: id,

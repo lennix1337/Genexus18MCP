@@ -107,6 +107,15 @@ namespace GxMcp.Worker.Services
                 if (method == "system" && action == "GetSdkBusyStatus")
                     return true;
 
+                // Browser commands run external CLI/browser subprocesses (60s-120s) off STA and
+                // marshal only their short SDK preflight calls through Program.SdkExecutor.
+                // When write-destination pins are configured, WriteDestinationGuard.IsObservation
+                // above keeps preview with buildFirst=true on STA so CheckCommand runs before build.
+                if (method == "preview" && (action == "Render" || action == "Run"))
+                    return true;
+                if (method == "crossbrowser" && string.Equals(action, "Run", StringComparison.OrdinalIgnoreCase))
+                    return true;
+
                 // Any operation interacting with GeneXus SDK (COM objects) MUST run in the STA thread to prevent corruption
                 return false;
             }

@@ -126,6 +126,30 @@ namespace GxMcp.Worker.Tests
             (@"{""method"":""system"",""action"":""getsdkbusystatus""}", false, false),
             (@"{""method"":""system""}", false, false),
 
+            // preview: parallel on MTA (short STA preflight via SdkExecutor); when pins are
+            // configured, buildFirst=true stays on STA so WriteDestinationGuard runs before build.
+            (@"{""method"":""preview"",""action"":""Render""}", true, true),
+            (@"{""method"":""preview"",""action"":""Run""}", true, true),
+            (@"{""method"":""Preview"",""action"":""Render""}", true, true),
+            (@"{""method"":""Preview"",""action"":""Run""}", true, true),
+            (@"{""method"":""preview"",""action"":""Render"",""params"":{""buildFirst"":false}}", true, true),
+            (@"{""method"":""preview"",""action"":""Run"",""params"":{""buildFirst"":false}}", true, true),
+            (@"{""method"":""preview"",""action"":""Render"",""params"":{""buildFirst"":true}}", true, false),
+            (@"{""method"":""preview"",""action"":""Run"",""params"":{""buildFirst"":true}}", true, false),
+            (@"{""method"":""preview"",""action"":""Render"",""params"":{""params"":{""buildFirst"":true}}}", true, false),
+            (@"{""method"":""preview"",""action"":""Render"",""params"":{""params"":{""buildFirst"":false}}}", true, true),
+            (@"{""method"":""preview"",""action"":""render""}", false, false),
+            (@"{""method"":""preview"",""action"":""run""}", false, false),
+            (@"{""method"":""preview"",""action"":""Unknown""}", false, false),
+            (@"{""method"":""preview""}", false, false),
+
+            // crossbrowser: Run is parallel on MTA and a read-only observation when pinned.
+            (@"{""method"":""crossbrowser"",""action"":""Run""}", true, true),
+            (@"{""method"":""CrossBrowser"",""action"":""Run""}", true, true),
+            (@"{""method"":""crossbrowser"",""action"":""run""}", true, true),
+            (@"{""method"":""crossbrowser"",""action"":""Unknown""}", false, false),
+            (@"{""method"":""crossbrowser""}", false, false),
+
             // Observations and writes that touch the SDK stay on STA in both states.
             (@"{""method"":""read"",""action"":""ExtractSource""}", false, false),
             (@"{""method"":""read"",""action"":""ExtractFullObject""}", false, false),

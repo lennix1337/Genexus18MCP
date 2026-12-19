@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -20,14 +21,38 @@ namespace GxMcp.Worker.Services
     /// </summary>
     public class CrossBrowserService
     {
+        private const int DefaultCrossBrowserTimeoutMs = 120000;
         private readonly RunObjectService _runObject;
+        private readonly Func<Func<object>, CancellationToken, Task<object>> _invokeOnSta;
+        private readonly Func<string, string, CancellationToken, Task<JObject>> _browserRunner;
 
         public CrossBrowserService(RunObjectService runObject)
+            : this(runObject, null, null) { }
+
+        public CrossBrowserService(
+            RunObjectService runObject,
+            Func<Func<object>, CancellationToken, Task<object>> invokeOnSta,
+            Func<string, string, CancellationToken, Task<JObject>> browserRunner = null)
         {
             _runObject = runObject;
+            _invokeOnSta = invokeOnSta ?? ((op, ct) => Program.InvokeOnStaAsync(op, ct));
+            _browserRunner = browserRunner;
+        }
+
+        private async Task<T> InvokeOnStaAsync<T>(Func<T> operation, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            object value = await _invokeOnSta(() => (object)operation(), cancellationToken).ConfigureAwait(false);
+            return value == null ? default(T) : (T)value;
         }
 
         public string Run(string targetObject, JArray browsersArr, JArray captureArr)
+            => RunAsync(targetObject, browsersArr, captureArr).GetAwaiter().GetResult();
+
+        public async Task<string> RunAsync(
+            string targetObject,
+            JArray browsersArr,
+            JArray captureArr,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
             if (string.IsNullOrWhiteSpace(targetObject))
                 return McpResponse.Err(code: "MissingTarget", message: "target is required.", hint: "Pass target=<WebPanel or object name>.");
@@ -36,11 +61,13 @@ namespace GxMcp.Worker.Services
             if (browsersArr != null) foreach (var b in browsersArr) { var s = b?.ToString(); if (!string.IsNullOrEmpty(s)) browsers.Add(s.ToLowerInvariant()); }
             if (browsers.Count == 0) browsers.AddRange(new[] { "chrome", "firefox", "safari" });
 
-            // Resolve URL once via RunObjectService.
+            // Short STA preflight: resolve URL once via RunObjectService on the SDK STA thread.
             string url;
             try
             {
-                var urlJson = _runObject?.Resolve(targetObject, null, null);
+                string urlJson = _runObject == null
+                    ? null
+                    : await InvokeOnStaAsync(() => _runObject.Resolve(targetObject, null, null), cancellationToken).ConfigureAwait(false);
                 if (string.IsNullOrEmpty(urlJson))
                     return McpResponse.Err(
                         code: "RunObjectServiceUnavailable",
@@ -59,30 +86,52 @@ namespace GxMcp.Worker.Services
             }
             catch (Exception ex) { return McpResponse.Err(code: "CrossBrowserError", message: ex.Message, hint: "Check that RunObjectService is wired and the KB is open."); }
 
-            var tasks = new List<Task<JObject>>();
-            foreach (var b in browsers) tasks.Add(Task.Run(() => RunOne(b, url)));
-            try { Task.WhenAll(tasks).Wait(120000); } catch { }
-
-            var results = new JArray();
-            bool anyFailed = false;
-            foreach (var t in tasks)
+            // Off-STA browser phase: await all browser subprocesses bounded by the 120s budget.
+            using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
-                JObject r;
-                if (t.IsCompleted && !t.IsFaulted) r = t.Result;
-                else r = new JObject { ["browser"] = "?", ["ok"] = false, ["error"] = t.Exception?.Message ?? "timeout" };
-                if (!(r["ok"]?.Value<bool>() ?? false)) anyFailed = true;
-                results.Add(r);
-            }
-
-            return McpResponse.Ok(
-                target: targetObject,
-                code: "CrossBrowserCompleted",
-                result: new JObject
+                timeoutCts.CancelAfter(DefaultCrossBrowserTimeoutMs);
+                var tasks = new List<Task<JObject>>();
+                foreach (var b in browsers)
                 {
-                    ["url"] = url,
-                    ["results"] = results,
-                    ["anyFailed"] = anyFailed
-                });
+                    string browser = b;
+                    tasks.Add(_browserRunner != null
+                        ? Task.Run(() => _browserRunner(browser, url, timeoutCts.Token), timeoutCts.Token)
+                        : Task.Run(() => RunOne(browser, url)));
+                }
+
+                var allTasks = Task.WhenAll(tasks);
+                var delayTask = Task.Delay(DefaultCrossBrowserTimeoutMs, timeoutCts.Token);
+                try
+                {
+                    var finished = await Task.WhenAny(allTasks, delayTask).ConfigureAwait(false);
+                    if (finished == allTasks)
+                    {
+                        try { await allTasks.ConfigureAwait(false); } catch { }
+                    }
+                }
+                catch { }
+
+                var results = new JArray();
+                bool anyFailed = false;
+                foreach (var t in tasks)
+                {
+                    JObject r;
+                    if (t.Status == TaskStatus.RanToCompletion) r = t.Result;
+                    else r = new JObject { ["browser"] = "?", ["ok"] = false, ["error"] = t.Exception?.Message ?? "timeout" };
+                    if (!(r["ok"]?.Value<bool>() ?? false)) anyFailed = true;
+                    results.Add(r);
+                }
+
+                return McpResponse.Ok(
+                    target: targetObject,
+                    code: "CrossBrowserCompleted",
+                    result: new JObject
+                    {
+                        ["url"] = url,
+                        ["results"] = results,
+                        ["anyFailed"] = anyFailed
+                    });
+            }
         }
 
         private JObject RunOne(string browser, string url)

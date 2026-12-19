@@ -228,8 +228,8 @@ fn model_topology_in_view(
         .map_err(|error| format!("Storage lock poisoned: {error}"))?;
     let mut model_ids: BTreeSet<i32> = store
         .model_entity_versions
-        .iter()
-        .map(|record| record.model_id)
+        .keys()
+        .map(|&(model_id, _, _, _)| model_id)
         .collect();
     model_ids.insert(view.design_model_id());
     if model_ids.len() <= 1 {
@@ -246,12 +246,7 @@ fn model_topology_in_view(
         .map(|model_id| {
             let stored_properties = model_entity_type.and_then(|entity_type_id| {
                 store
-                    .entity_versions
-                    .iter()
-                    .filter(|record| {
-                        record.entity_type_id == entity_type_id && record.entity_id == model_id
-                    })
-                    .max_by_key(|record| record.entity_version_id)
+                    .latest_entity_version(entity_type_id, model_id)
                     .and_then(|record| record.properties.as_deref())
             });
             let kb_version = match stored_properties {

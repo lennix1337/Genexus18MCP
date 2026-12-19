@@ -98,9 +98,7 @@ impl UdmClient {
                 .read()
                 .map_err(|e| format!("Storage lock poisoned: {e}"))?;
             let in_memory: Vec<_> = store
-                .model_entity_versions
-                .iter()
-                .filter(|m| m.model_id == model_id)
+                .model_entity_versions_for_model(model_id)
                 .cloned()
                 .collect();
             if !in_memory.is_empty() {
@@ -132,18 +130,12 @@ impl UdmClient {
                 .write()
                 .map_err(|e| format!("Storage lock poisoned: {e}"))?;
             for rec in fetched {
-                if !store.model_entity_versions.iter().any(|m| {
-                    m.model_id == rec.model_id
-                        && m.entity_type_id == rec.entity_type_id
-                        && m.entity_id == rec.entity_id
-                }) {
-                    store.model_entity_versions.push(rec);
+                if !store.has_model_entity(rec.model_id, rec.entity_type_id, rec.entity_id) {
+                    store.insert_model_entity_version_record(rec);
                 }
             }
             return Ok(store
-                .model_entity_versions
-                .iter()
-                .filter(|m| m.model_id == model_id)
+                .model_entity_versions_for_model(model_id)
                 .cloned()
                 .collect());
         }
@@ -153,9 +145,7 @@ impl UdmClient {
             .read()
             .map_err(|e| format!("Storage lock poisoned: {e}"))?;
         Ok(store
-            .model_entity_versions
-            .iter()
-            .filter(|m| m.model_id == model_id)
+            .model_entity_versions_for_model(model_id)
             .cloned()
             .collect())
     }
@@ -241,13 +231,7 @@ impl UdmClient {
                     // Only the active model's own row of the parent is a candidate; any
                     // second row of it (even with the same name) is refused, like the live join.
                     let names = store
-                        .model_entity_versions
-                        .iter()
-                        .filter(|row| {
-                            row.model_id == model_id
-                                && row.entity_type_id == parent_type
-                                && row.entity_id == parent_id
-                        })
+                        .model_entity_versions_for_entity(model_id, parent_type, parent_id)
                         .map(|row| row.name.as_str())
                         .collect::<Vec<_>>();
                     match names.as_slice() {
@@ -374,18 +358,12 @@ impl UdmClient {
                 .storage
                 .read()
                 .map_err(|e| format!("Storage lock poisoned: {e}"))?;
-            let in_memory: Vec<_> = store
+            if let Some(in_memory) = store
                 .entity_version_compositions
-                .iter()
-                .filter(|c| {
-                    c.compound_entity_type_id == compound_type
-                        && c.compound_entity_id == compound_id
-                        && c.compound_entity_version_id == compound_ver
-                })
-                .cloned()
-                .collect();
-            if !in_memory.is_empty() {
-                return Ok(in_memory);
+                .get(&(compound_type, compound_id, compound_ver))
+                .filter(|comps| !comps.is_empty())
+            {
+                return Ok(in_memory.clone());
             }
         }
 
@@ -416,26 +394,13 @@ impl UdmClient {
                 .write()
                 .map_err(|e| format!("Storage lock poisoned: {e}"))?;
             for rec in fetched {
-                if !store.entity_version_compositions.iter().any(|c| {
-                    c.compound_entity_type_id == rec.compound_entity_type_id
-                        && c.compound_entity_id == rec.compound_entity_id
-                        && c.compound_entity_version_id == rec.compound_entity_version_id
-                        && c.component_entity_type_id == rec.component_entity_type_id
-                        && c.component_entity_id == rec.component_entity_id
-                }) {
-                    store.entity_version_compositions.push(rec);
-                }
+                store.insert_composition_if_absent_by_component(rec);
             }
             return Ok(store
                 .entity_version_compositions
-                .iter()
-                .filter(|c| {
-                    c.compound_entity_type_id == compound_type
-                        && c.compound_entity_id == compound_id
-                        && c.compound_entity_version_id == compound_ver
-                })
+                .get(&(compound_type, compound_id, compound_ver))
                 .cloned()
-                .collect());
+                .unwrap_or_default());
         }
 
         let store = self
@@ -444,14 +409,9 @@ impl UdmClient {
             .map_err(|e| format!("Storage lock poisoned: {e}"))?;
         Ok(store
             .entity_version_compositions
-            .iter()
-            .filter(|c| {
-                c.compound_entity_type_id == compound_type
-                    && c.compound_entity_id == compound_id
-                    && c.compound_entity_version_id == compound_ver
-            })
+            .get(&(compound_type, compound_id, compound_ver))
             .cloned()
-            .collect())
+            .unwrap_or_default())
     }
 
     /// Retrieves an entity version payload record.
@@ -466,11 +426,10 @@ impl UdmClient {
                 .storage
                 .read()
                 .map_err(|e| format!("Storage lock poisoned: {e}"))?;
-            if let Some(rec) = store.entity_versions.iter().find(|ev| {
-                ev.entity_type_id == entity_type
-                    && ev.entity_id == entity_id
-                    && ev.entity_version_id == version_id
-            }) {
+            if let Some(rec) = store
+                .entity_versions
+                .get(&(entity_type, entity_id, version_id))
+            {
                 return Ok(Some(rec.clone()));
             }
         }
@@ -502,7 +461,7 @@ impl UdmClient {
                         .storage
                         .write()
                         .map_err(|e| format!("Storage lock poisoned: {e}"))?;
-                    store.entity_versions.push(rec.clone());
+                    store.insert_entity_version_record(rec.clone());
                     return Ok(Some(rec));
                 }
                 _ => {
@@ -519,12 +478,7 @@ impl UdmClient {
             .map_err(|e| format!("Storage lock poisoned: {e}"))?;
         Ok(store
             .entity_versions
-            .iter()
-            .find(|ev| {
-                ev.entity_type_id == entity_type
-                    && ev.entity_id == entity_id
-                    && ev.entity_version_id == version_id
-            })
+            .get(&(entity_type, entity_id, version_id))
             .cloned())
     }
 
@@ -577,9 +531,7 @@ impl UdmClient {
             .storage
             .read()
             .map_err(|e| format!("Storage lock poisoned: {e}"))?;
-        let present = store.model_entity_versions.iter().any(|m| {
-            m.model_id == model_id && m.entity_type_id == module_type_id && m.entity_id == 1
-        });
+        let present = store.has_model_entity(model_id, module_type_id, 1);
         let parent_less = store.model_parents.get(&(model_id, module_type_id, 1)) == Some(&(0, 0));
         let guid_matches = store
             .entity_guids
@@ -621,14 +573,9 @@ impl UdmClient {
             .map_err(|e| format!("Storage lock poisoned: {e}"))?;
         Ok(store
             .model_cross_references
-            .iter()
-            .filter(|xr| {
-                xr.model_id == model_id
-                    && xr.from_entity_type_id == from_type_id
-                    && xr.from_entity_id == from_id
-            })
+            .get(&(model_id, from_type_id, from_id))
             .cloned()
-            .collect())
+            .unwrap_or_default())
     }
 
     /// Retrieves every cross-reference of a model. With a live connection the
@@ -676,9 +623,8 @@ impl UdmClient {
             .map_err(|e| format!("Storage lock poisoned: {e}"))?;
         Ok(store
             .model_cross_references
-            .iter()
-            .filter(|xr| xr.model_id == model_id)
-            .cloned()
+            .range((model_id, i32::MIN, i32::MIN)..=(model_id, i32::MAX, i32::MAX))
+            .flat_map(|(_, recs)| recs.iter().cloned())
             .collect())
     }
 }

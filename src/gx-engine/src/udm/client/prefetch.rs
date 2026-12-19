@@ -89,44 +89,14 @@ impl UdmClient {
                 .storage
                 .write()
                 .map_err(|e| format!("Storage lock poisoned: {e}"))?;
-            let mut known_compositions: std::collections::HashSet<(i32, i32, i32, i32, i32, i32)> =
-                store
-                    .entity_version_compositions
-                    .iter()
-                    .map(|c| {
-                        (
-                            c.compound_entity_type_id,
-                            c.compound_entity_id,
-                            c.compound_entity_version_id,
-                            c.component_entity_type_id,
-                            c.component_entity_id,
-                            c.component_entity_version_id,
-                        )
-                    })
-                    .collect();
             for rec in compositions {
-                let key = (
-                    rec.compound_entity_type_id,
-                    rec.compound_entity_id,
-                    rec.compound_entity_version_id,
-                    rec.component_entity_type_id,
-                    rec.component_entity_id,
-                    rec.component_entity_version_id,
-                );
-                if known_compositions.insert(key) {
-                    store.entity_version_compositions.push(rec);
-                }
+                store.insert_composition_if_absent_by_component_version(rec);
             }
-            let mut known_parts: std::collections::HashSet<(i32, i32, i32)> = store
-                .entity_versions
-                .iter()
-                .map(|ev| (ev.entity_type_id, ev.entity_id, ev.entity_version_id))
-                .collect();
             for rec in parts {
-                let key = (rec.entity_type_id, rec.entity_id, rec.entity_version_id);
-                if known_parts.insert(key) {
-                    store.entity_versions.push(rec);
-                }
+                store
+                    .entity_versions
+                    .entry((rec.entity_type_id, rec.entity_id, rec.entity_version_id))
+                    .or_insert(rec);
             }
         }
 
@@ -264,44 +234,14 @@ impl UdmClient {
                 .storage
                 .write()
                 .map_err(|e| format!("Storage lock poisoned: {e}"))?;
-            let mut known_compositions: std::collections::HashSet<(i32, i32, i32, i32, i32, i32)> =
-                store
-                    .entity_version_compositions
-                    .iter()
-                    .map(|c| {
-                        (
-                            c.compound_entity_type_id,
-                            c.compound_entity_id,
-                            c.compound_entity_version_id,
-                            c.component_entity_type_id,
-                            c.component_entity_id,
-                            c.component_entity_version_id,
-                        )
-                    })
-                    .collect();
             for rec in compositions {
-                let key = (
-                    rec.compound_entity_type_id,
-                    rec.compound_entity_id,
-                    rec.compound_entity_version_id,
-                    rec.component_entity_type_id,
-                    rec.component_entity_id,
-                    rec.component_entity_version_id,
-                );
-                if known_compositions.insert(key) {
-                    store.entity_version_compositions.push(rec);
-                }
+                store.insert_composition_if_absent_by_component_version(rec);
             }
-            let mut known_parts: std::collections::HashSet<(i32, i32, i32)> = store
-                .entity_versions
-                .iter()
-                .map(|ev| (ev.entity_type_id, ev.entity_id, ev.entity_version_id))
-                .collect();
             for rec in versions {
-                let key = (rec.entity_type_id, rec.entity_id, rec.entity_version_id);
-                if known_parts.insert(key) {
-                    store.entity_versions.push(rec);
-                }
+                store
+                    .entity_versions
+                    .entry((rec.entity_type_id, rec.entity_id, rec.entity_version_id))
+                    .or_insert(rec);
             }
         }
 
@@ -315,36 +255,28 @@ impl UdmClient {
     }
 
     /// Merges fetched `ModelCrossReference` rows into in-memory storage in O(R) time,
-    /// skipping rows already present.
+    /// skipping rows already present in each source entity's bucket.
     pub(super) fn merge_cross_references(
         store: &mut InMemoryDatabase,
         fetched: Vec<ModelCrossReferenceRecord>,
     ) {
-        let mut known: std::collections::HashSet<(i32, i32, i32, i32, i32, i32)> = store
-            .model_cross_references
-            .iter()
-            .map(|xr| {
-                (
-                    xr.model_id,
-                    xr.from_entity_type_id,
-                    xr.from_entity_id,
-                    xr.to_entity_type_id,
-                    xr.to_entity_id,
-                    xr.reference_type,
-                )
-            })
-            .collect();
+        type SourceKey = (i32, i32, i32);
+        type TargetKey = (i32, i32, i32);
+        let mut known_by_source: std::collections::HashMap<
+            SourceKey,
+            std::collections::HashSet<TargetKey>,
+        > = std::collections::HashMap::new();
         for rec in fetched {
-            let key = (
-                rec.model_id,
-                rec.from_entity_type_id,
-                rec.from_entity_id,
-                rec.to_entity_type_id,
-                rec.to_entity_id,
-                rec.reference_type,
-            );
-            if known.insert(key) {
-                store.model_cross_references.push(rec);
+            let source_key = (rec.model_id, rec.from_entity_type_id, rec.from_entity_id);
+            let bucket = store.model_cross_references.entry(source_key).or_default();
+            let known = known_by_source.entry(source_key).or_insert_with(|| {
+                bucket
+                    .iter()
+                    .map(|x| (x.to_entity_type_id, x.to_entity_id, x.reference_type))
+                    .collect()
+            });
+            if known.insert((rec.to_entity_type_id, rec.to_entity_id, rec.reference_type)) {
+                bucket.push(rec);
             }
         }
     }

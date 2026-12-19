@@ -711,12 +711,15 @@ fn read_object_by_name_and_read_object_scope_cross_reference_sql_to_target_entit
     );
 
     // Only PTarget's cross-references were transferred into client storage; unrelated rows were not.
-    let stored_xrs = client
+    let stored_xrs: Vec<ModelCrossReferenceRecord> = client
         .storage_for_test()
         .read()
         .unwrap()
         .model_cross_references
-        .clone();
+        .values()
+        .flatten()
+        .cloned()
+        .collect();
     assert_eq!(stored_xrs.len(), 1);
     assert_eq!(stored_xrs[0].from_entity_id, 100);
     assert_eq!(stored_xrs[0].to_entity_id, 200);
@@ -791,12 +794,15 @@ fn read_closure_by_name_scopes_cross_references_per_wave_and_skips_covered_entit
     assert!(xr_queries[2].contains("VALUES (38, 300)"));
 
     // Unrelated cross-references were never transferred.
-    let stored_xrs = client
+    let stored_xrs: Vec<ModelCrossReferenceRecord> = client
         .storage_for_test()
         .read()
         .unwrap()
         .model_cross_references
-        .clone();
+        .values()
+        .flatten()
+        .cloned()
+        .collect();
     assert_eq!(stored_xrs.len(), 2);
     assert!(stored_xrs.iter().all(|xr| xr.from_entity_id != 400));
 

@@ -93,8 +93,7 @@ fn a_rollback_drops_the_entity_version_coverage_of_a_prefetch_inside_the_transac
         .storage
         .write()
         .expect("storage")
-        .entity_versions
-        .push(EntityVersionRecord {
+        .insert_entity_version_record(EntityVersionRecord {
             entity_type_id: 47,
             entity_id: 3,
             entity_version_id: 1,
@@ -120,8 +119,7 @@ fn a_rollback_drops_the_composition_coverage_of_a_prefetch_inside_the_transactio
         .storage
         .write()
         .expect("storage")
-        .entity_version_compositions
-        .push(EntityVersionCompositionRecord {
+        .insert_composition_record(EntityVersionCompositionRecord {
             compound_entity_type_id: 47,
             compound_entity_id: 3,
             compound_entity_version_id: 1,
