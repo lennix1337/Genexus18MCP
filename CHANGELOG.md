@@ -13,6 +13,8 @@
 
 ### Fixed
 
+- Nexus IDE webviews (`StructureView`, `HistoryView`, `IndexView`, `PropertiesView`, `DiagramView`, and `messagePage`) now consume a shared VS Code theme stylesheet (`webviewBaseStyles`) with `--vscode-*` semantic tokens and high-contrast overrides, removing hardcoded hex colors and contrast-reducing opacity rules, and `DiagramView` dynamically adapts its Mermaid theme when VS Code themes change.
+
 ### Internal
 
 ## v4.9.1 - 2026-12-14

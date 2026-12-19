@@ -3,7 +3,7 @@ import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxTreeItem } from "../gxTreeProvider";
 import { GxUriParser } from "../utils/GxUriParser";
 import { escapeHtml } from "../utils/htmlEscape";
-import { createNonce, messagePage } from "../utils/webviewHtml";
+import { createNonce, messagePage, webviewBaseStyles } from "../utils/webviewHtml";
 
 // Vendored from npm `mermaid@12.3.0` into resources/mermaid.min.js; the
 // webview never fetches a script from a CDN. The devDependency pin supports
@@ -34,13 +34,134 @@ export class DiagramView {
             <html>
             <head>
                 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${scriptNonce}' ${webview.cspSource};">
+                <style>
+                  ${webviewBaseStyles()}
+                  body { padding: 16px; }
+                  pre.mermaid { margin: 0; background-color: var(--nexus-bg); color: var(--nexus-fg); }
+                  pre.mermaid svg { max-width: 100%; height: auto; }
+                </style>
                 <script nonce="${scriptNonce}" src="${mermaidUri}"></script>
-                <script nonce="${scriptNonce}">mermaid.initialize({ startOnLoad: true, layout: 'dagre', theme: 'default', look: 'classic' });</script>
             </head>
             <body>
                 <pre class="mermaid">
                     ${escapeHtml(mermaidSource)}
                 </pre>
+                <script nonce="${scriptNonce}">
+                  (function () {
+                    const diagramEl = document.querySelector('pre.mermaid');
+                    if (!diagramEl) return;
+                    const rawSource = diagramEl.textContent || '';
+
+                    function readCssVar(styles, names) {
+                      for (let i = 0; i < names.length; i++) {
+                        const value = styles.getPropertyValue(names[i]).trim();
+                        if (value) return value;
+                      }
+                      return '';
+                    }
+
+                    function getThemeSignature() {
+                      const cl = document.body.classList;
+                      if (cl.contains('vscode-high-contrast-light')) return 'hc-light';
+                      if (cl.contains('vscode-high-contrast')) return 'hc-dark';
+                      if (cl.contains('vscode-dark')) return 'dark';
+                      return 'light';
+                    }
+
+                    function buildMermaidConfig(sig) {
+                      const styles = getComputedStyle(document.body);
+                      const bg = readCssVar(styles, ['--vscode-editor-background']);
+                      const fg = readCssVar(styles, ['--vscode-editor-foreground']);
+                      const surface = readCssVar(styles, ['--vscode-editorWidget-background', '--vscode-sideBar-background', '--vscode-editor-background']);
+                      const contrastBorder = readCssVar(styles, ['--vscode-contrastBorder', '--vscode-focusBorder', '--vscode-editor-foreground']);
+                      const activeBorder = readCssVar(styles, ['--vscode-contrastActiveBorder', '--vscode-focusBorder', '--vscode-editor-foreground']);
+                      const border = (sig === 'hc-dark' || sig === 'hc-light')
+                        ? contrastBorder
+                        : readCssVar(styles, ['--vscode-focusBorder', '--vscode-editor-foreground']);
+                      const line = (sig === 'hc-dark' || sig === 'hc-light') ? activeBorder : fg;
+
+                      const themeVariables = {};
+                      if (bg) {
+                        themeVariables.background = bg;
+                        themeVariables.edgeLabelBackground = bg;
+                      }
+                      if (surface) {
+                        themeVariables.mainBkg = surface;
+                        themeVariables.primaryColor = surface;
+                        themeVariables.secondaryColor = surface;
+                        themeVariables.tertiaryColor = surface;
+                        themeVariables.clusterBkg = surface;
+                        themeVariables.actorBkg = surface;
+                      }
+                      if (fg) {
+                        themeVariables.textColor = fg;
+                        themeVariables.primaryTextColor = fg;
+                        themeVariables.secondaryTextColor = fg;
+                        themeVariables.tertiaryTextColor = fg;
+                        themeVariables.actorTextColor = fg;
+                        themeVariables.signalTextColor = fg;
+                        themeVariables.nodeTextColor = fg;
+                      }
+                      if (border) {
+                        themeVariables.primaryBorderColor = border;
+                        themeVariables.secondaryBorderColor = border;
+                        themeVariables.tertiaryBorderColor = border;
+                        themeVariables.nodeBorder = border;
+                        themeVariables.clusterBorder = border;
+                        themeVariables.actorBorder = border;
+                      }
+                      if (line) {
+                        themeVariables.lineColor = line;
+                        themeVariables.signalColor = line;
+                        themeVariables.arrowheadColor = line;
+                      }
+
+                      const isHighContrast = sig === 'hc-dark' || sig === 'hc-light';
+                      const theme = isHighContrast ? 'base' : (sig === 'dark' ? 'dark' : 'default');
+                      return {
+                        startOnLoad: false,
+                        layout: 'dagre',
+                        look: 'classic',
+                        theme: theme,
+                        themeVariables: themeVariables,
+                      };
+                    }
+
+                    let currentSig = '';
+                    let rendering = false;
+                    let pending = false;
+
+                    async function renderDiagram(force) {
+                      const sig = getThemeSignature();
+                      if (!force && sig === currentSig) return;
+                      if (rendering) {
+                        pending = true;
+                        return;
+                      }
+                      rendering = true;
+                      currentSig = sig;
+                      try {
+                        diagramEl.removeAttribute('data-processed');
+                        diagramEl.textContent = rawSource;
+                        mermaid.initialize(buildMermaidConfig(sig));
+                        await mermaid.run({ nodes: [diagramEl] });
+                      } finally {
+                        rendering = false;
+                        if (pending) {
+                          pending = false;
+                          renderDiagram(false);
+                        }
+                      }
+                    }
+
+                    renderDiagram(true);
+
+                    const observer = new MutationObserver(function () {
+                      renderDiagram(false);
+                    });
+                    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+                  })();
+                </script>
             </body>
             </html>
         `;

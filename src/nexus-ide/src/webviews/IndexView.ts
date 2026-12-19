@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
 import { escapeHtml } from "../utils/htmlEscape";
-import { createNonce, scriptNonceCsp } from "../utils/webviewHtml";
+import { createNonce, scriptNonceCsp, webviewBaseStyles } from "../utils/webviewHtml";
 
 export class IndexView {
   private static panels = new Map<string, vscode.WebviewPanel>();
@@ -58,34 +58,29 @@ export class IndexView {
       <head>
         <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
         <style>
-          :root {
-            --bg: var(--vscode-editor-background);
-            --fg: var(--vscode-editor-foreground);
-            --header-bg: var(--vscode-editorWidget-background);
-            --border: var(--vscode-panel-border);
-            --hover-bg: var(--vscode-list-hoverBackground);
-            --accent: var(--vscode-focusBorder);
-          }
-          body { font-family: var(--vscode-font-family); padding: 0; margin: 0; background-color: var(--bg); font-size: 13px; color: var(--fg); overflow: hidden; }
-          .toolbar { background: var(--header-bg); padding: 10px 15px; border-bottom: 1px solid var(--border); font-weight: 600; }
-          
+          ${webviewBaseStyles()}
+          body { overflow: hidden; }
+          .toolbar { background: var(--nexus-surface); padding: 10px 15px; border-bottom: 1px solid var(--nexus-border); font-weight: 600; }
+
           .table-container { overflow: auto; height: calc(100vh - 40px); }
           .tree-table { width: 100%; border-collapse: collapse; }
-          .tree-table th { 
-            text-align: left; background: var(--header-bg); padding: 10px; 
-            border-bottom: 1px solid var(--border); border-right: 1px solid var(--border);
+          .tree-table th {
+            text-align: left; background: var(--nexus-surface); color: var(--nexus-fg); padding: 10px;
+            border-bottom: 1px solid var(--nexus-border); border-right: 1px solid var(--nexus-border);
             font-weight: 600; position: sticky; top: 0; z-index: 10;
           }
-          .tree-table td { padding: 10px; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); vertical-align: top; }
-          .tree-table tr:hover { background-color: var(--hover-bg); }
-          
+          .tree-table td { padding: 10px; border-bottom: 1px solid var(--nexus-border); border-right: 1px solid var(--nexus-border); vertical-align: top; }
+          .tree-table tr:hover { background-color: var(--nexus-hover-bg); }
+
           .index-name { font-weight: bold; display: flex; align-items: center; gap: 8px; }
-          .primary-key { color: #d1b100; }
+          .primary-key { color: var(--nexus-icon-key); }
           .attr-list { margin: 0; padding: 0; list-style: none; }
-          .attr-item { padding: 4px 0; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; }
+          .attr-item { padding: 4px 0; border-bottom: 1px solid var(--nexus-border); display: flex; justify-content: space-between; }
           .attr-item:last-child { border-bottom: none; }
-          .order-tag { font-size: 10px; opacity: 0.6; background: var(--hover-bg); padding: 1px 4px; border-radius: 2px; }
-          .prop-tag { display: inline-block; font-size: 11px; padding: 2px 6px; border-radius: 10px; background: var(--accent); color: #fff; margin-right: 4px; }
+          .order-tag { font-size: 11px; color: var(--nexus-fg); background: var(--nexus-surface); border: 1px solid var(--nexus-border); padding: 1px 5px; border-radius: 2px; }
+          .prop-tag { margin-right: 4px; }
+          .prop-tag-unique { background-color: var(--nexus-bg); color: var(--nexus-status-success); border: 1px solid var(--nexus-status-success); }
+          .error-heading { padding: 20px; }
         </style>
       </head>
       <body>
@@ -106,7 +101,7 @@ export class IndexView {
             if (data.type === 'update') {
               renderIndexes(data.data);
             } else if (data.type === 'error') {
-              document.getElementById('content').innerHTML = '<h2 style="color:#f44; padding: 20px;">Error: ' + esc(data.message) + '</h2>';
+              document.getElementById('content').innerHTML = '<h2 class="nexus-error error-heading">Error: ' + esc(data.message) + '</h2>';
             }
           });
 
@@ -137,8 +132,8 @@ export class IndexView {
               html += '</ul></td>';
 
               html += '<td>';
-              if (idx.isPrimary) html += '<span class="prop-tag">Primary</span>';
-              if (idx.isUnique) html += '<span class="prop-tag" style="background: #2da44e">Unique</span>';
+              if (idx.isPrimary) html += '<span class="nexus-badge prop-tag">Primary</span>';
+              if (idx.isUnique) html += '<span class="nexus-badge prop-tag prop-tag-unique">Unique</span>';
               html += '</td>';
 
               html += '</tr>';

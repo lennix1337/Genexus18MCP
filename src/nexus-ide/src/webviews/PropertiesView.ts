@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { escapeHtml } from "../utils/htmlEscape";
-import { createNonce, messagePage, scriptNonceCsp } from "../utils/webviewHtml";
+import { createNonce, messagePage, scriptNonceCsp, webviewBaseStyles } from "../utils/webviewHtml";
 
 /**
  * Validates a message posted by the properties webview. Returns the property
@@ -102,11 +102,22 @@ export class PropertiesView {
       <head>
         <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
         <style>
-          body { font-family: sans-serif; padding: 10px; background-color: var(--vscode-editor-background); color: var(--vscode-editor-foreground); }
-          .prop-row { display: flex; padding: 4px 0; border-bottom: 1px solid #333; align-items: center; }
-          .prop-name { flex: 1; font-weight: bold; font-size: 11px; }
+          ${webviewBaseStyles()}
+          body { padding: 10px; }
+          .prop-row { display: flex; padding: 4px 0; border-bottom: 1px solid var(--nexus-border); align-items: center; gap: 8px; }
+          .prop-name { flex: 1; font-weight: bold; font-size: 12px; color: var(--nexus-fg); }
           .prop-value { flex: 1; }
-          input, select { width: 100%; background: #333; color: white; border: 1px solid #555; font-size: 11px; }
+          input, select {
+            width: 100%; box-sizing: border-box;
+            background: var(--nexus-input-bg); color: var(--nexus-input-fg);
+            border: 1px solid var(--nexus-input-border);
+            padding: 3px 6px; border-radius: 2px; font-family: inherit; font-size: 12px;
+          }
+          input:focus, select:focus {
+            border-color: var(--nexus-focus);
+            outline: 1px solid var(--nexus-focus);
+            outline-offset: -1px;
+          }
         </style>
       </head>
       <body>

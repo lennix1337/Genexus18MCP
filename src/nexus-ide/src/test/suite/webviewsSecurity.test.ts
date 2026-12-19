@@ -5,7 +5,7 @@ import { HistoryView, parseViewDiffMessage } from "../../webviews/HistoryView";
 import { IndexView } from "../../webviews/IndexView";
 import { PropertiesView, parseSetPropertyMessage } from "../../webviews/PropertiesView";
 import { StructureView, parseSaveMessage } from "../../webviews/StructureView";
-import { messagePage } from "../../utils/webviewHtml";
+import { messagePage, webviewBaseStyles } from "../../utils/webviewHtml";
 
 const CSP_SOURCE = "vscode-webview://test";
 const NONCE = "TESTNONCE123==";
@@ -90,7 +90,54 @@ suite("Webviews - script CSP, escaping and message validation", () => {
     assert.ok(!html.includes("<script>"));
     assert.ok(/default-src 'none'/.test(html));
     assert.strictEqual(directive(html, "script-src"), "");
+    assert.ok(html.includes("--vscode-editor-background"), "messagePage must include shared theme tokens");
+    assert.ok(html.includes("body.vscode-high-contrast"), "messagePage must include high-contrast overrides");
   });
+
+  test("webviewBaseStyles maps required VS Code theme and high-contrast tokens without hardcoded hex colors", () => {
+    const css = webviewBaseStyles();
+    const requiredTokens = [
+      "--vscode-editor-foreground",
+      "--vscode-editor-background",
+      "--vscode-descriptionForeground",
+      "--vscode-input-border",
+      "--vscode-errorForeground",
+      "--vscode-testing-iconPassed",
+      "--vscode-symbolIcon-keyForeground",
+      "--vscode-focusBorder",
+      "--vscode-contrastBorder",
+      "--vscode-contrastActiveBorder",
+      "body.vscode-high-contrast",
+      "body.vscode-high-contrast-light",
+    ];
+    for (const token of requiredTokens) {
+      assert.ok(css.includes(token), `expected shared stylesheet to reference ${token}`);
+    }
+    assert.ok(!/#[0-9a-f]{3,8}\b/i.test(css), "shared stylesheet must not contain hardcoded hex colors");
+    assert.ok(!/opacity\s*:\s*0?\.[0-9]+/i.test(css), "shared stylesheet must not contain contrast-reducing opacity");
+  });
+
+  for (const [name, html] of pages) {
+    test(`${name}: uses shared VS Code theme tokens with no hardcoded hex colors or low opacity`, () => {
+      assert.ok(html.includes("--vscode-editor-background"), `${name}: missing shared --vscode-editor-background`);
+      assert.ok(html.includes("--vscode-editor-foreground"), `${name}: missing shared --vscode-editor-foreground`);
+      assert.ok(html.includes("body.vscode-high-contrast"), `${name}: missing high-contrast dark override`);
+      assert.ok(html.includes("body.vscode-high-contrast-light"), `${name}: missing high-contrast light override`);
+
+      const styleBlocks = html.match(/<style\b[^>]*>[\s\S]*?<\/style>/gi) ?? [];
+      assert.ok(styleBlocks.length > 0, `${name}: expected a <style> block`);
+      for (const block of styleBlocks) {
+        assert.ok(!/#[0-9a-f]{3,8}\b/i.test(block), `${name}: hardcoded hex color found in <style>`);
+        assert.ok(!/opacity\s*:\s*0?\.[0-9]+/i.test(block), `${name}: low opacity found in <style>`);
+      }
+
+      const inlineStyles = html.match(/style="[^"]*"/gi) ?? [];
+      for (const attr of inlineStyles) {
+        assert.ok(!/#[0-9a-f]{3,8}\b/i.test(attr), `${name}: hardcoded hex color found in inline ${attr}`);
+        assert.ok(!/opacity\s*:\s*0?\.[0-9]+/i.test(attr), `${name}: low opacity found in inline ${attr}`);
+      }
+    });
+  }
 
   test("parseViewDiffMessage accepts only a viewDiff for the panel's object with an integer version", () => {
     assert.strictEqual(parseViewDiffMessage({ command: "viewDiff", versionId: 4, objName: "A" }, "A"), 4);
