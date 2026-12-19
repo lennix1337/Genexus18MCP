@@ -7,6 +7,23 @@
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Internal
+
+## v4.10.0 - 2026-12-19
+
+
+### Tracked issues
+
+- [#1181](https://github.com/lennix1337/Genexus18MCP/issues/1181) — Skill nexa embutida está atrás da versão do GeneXus for Agents, e a fonte citada no NOTICE não está mais pública
+
+
+
+### Added
+
 - The Gateway prefers a newer, locally installed Nexa skill and reports its source and version in MCP metadata. The Gateway serves nested Markdown references, and the override accepts NTFS short names and local SUBST drives. The bundled skill remains the fallback. [#1181](https://github.com/lennix1337/Genexus18MCP/issues/1181)
 
 ### Changed
