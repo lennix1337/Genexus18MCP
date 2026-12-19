@@ -19,6 +19,8 @@
 
 ### Internal
 
+- `gx-engine`'s `InMemoryDatabase` now stores `model_entity_versions`, `entity_version_compositions`, `entity_versions`, and `model_cross_references` in primary keyed `BTreeMap` and `HashMap` collections instead of flat `Vec` tables, eliminating quadratic O(N^2) deduplication and hydration lookups during full catalog reads while preserving `gxe-mock-udm.json` array serialization and transaction snapshot semantics.
+
 ## v4.9.1 - 2026-12-14
 
 
