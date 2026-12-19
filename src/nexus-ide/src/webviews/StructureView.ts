@@ -1,7 +1,14 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
-import { createNonce, messagePage, scriptNonceCsp } from "../utils/webviewHtml";
+import {
+  createNonce,
+  flexShellCss,
+  liveRegionMarkup,
+  liveRegionScript,
+  messagePage,
+  scriptNonceCsp,
+} from "../utils/webviewHtml";
 
 function isStructureItem(item: unknown): boolean {
   if (typeof item !== "object" || item === null) return false;
@@ -120,29 +127,29 @@ export class StructureView {
             --input-fg: var(--vscode-input-foreground);
             --tree-indent: 20px;
           }
-          body { font-family: var(--vscode-font-family); padding: 0; margin: 0; background-color: var(--bg); font-size: 13px; color: var(--fg); overflow: hidden; }
-          .toolbar { 
-            background: var(--header-bg); padding: 8px 12px; border-bottom: 1px solid var(--border); 
-            display: flex; gap: 8px; align-items: center; 
+          ${flexShellCss()}
+          body { font-family: var(--vscode-font-family); background-color: var(--bg); font-size: 13px; color: var(--fg); }
+          .toolbar {
+            background: var(--header-bg); padding: 8px 12px; border-bottom: 1px solid var(--border);
           }
-          .toolbar button { 
+          .toolbar button {
             background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
-            border: none; padding: 4px 10px; cursor: pointer; border-radius: 2px; 
+            border: none; padding: 4px 10px; cursor: pointer; border-radius: 2px;
             display: flex; align-items: center; gap: 6px; font-size: 12px;
           }
           .toolbar button:hover { background: var(--vscode-button-secondaryHoverBackground); }
           .toolbar button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
           .toolbar button.primary:hover { background: var(--vscode-button-hoverBackground); }
-          
-          .search-container { position: relative; flex: 1; max-width: 300px; }
+
+          .search-container { position: relative; flex: 1 1 140px; min-width: 120px; max-width: 300px; }
           .search-input {
             width: 100%; background: var(--input-bg); color: var(--input-fg); border: 1px solid var(--border);
             padding: 4px 8px; border-radius: 2px; outline: none; font-size: 12px;
           }
           .search-input:focus { border-color: var(--accent); }
 
-          .table-container { overflow: auto; height: calc(100vh - 42px); }
-          .tree-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+          .table-container { flex: 1 1 auto; min-height: 0; overflow: auto; }
+          .tree-table { width: 100%; min-width: 600px; border-collapse: collapse; table-layout: fixed; }
           .tree-table th { 
             text-align: left; background: var(--header-bg); padding: 8px 10px; 
             border-bottom: 1px solid var(--border); border-right: 1px solid var(--border);
@@ -194,7 +201,7 @@ export class StructureView {
         </style>
       </head>
       <body>
-        <div class="toolbar">
+        <div class="toolbar webview-header">
           ${
             !isReadOnly
               ? '<button id="btn-add-attr"><span>➕</span> Attr</button><button id="btn-add-level"><span>📁</span> Level</button>'
@@ -204,9 +211,10 @@ export class StructureView {
             <input type="text" class="search-input" placeholder="Filter..." id="filter-input">
           </div>
           ${!isReadOnly ? '<button class="primary" id="btn-save"><span>💾</span> Save</button>' : ""}
-          <div id="status">Ready</div>
+          <div id="status">Loading...</div>
         </div>
-        
+        ${liveRegionMarkup()}
+
         <datalist id="gx-types">
           <option value="NUMERIC"></option><option value="CHARACTER"></option><option value="VARCHAR"></option>
           <option value="LONGVARCHAR"></option><option value="DATE"></option><option value="DATETIME"></option>
@@ -214,7 +222,7 @@ export class StructureView {
           <option value="BLOB"></option><option value="VIDEO"></option><option value="AUDIO"></option>
         </datalist>
 
-        <div class="table-container">
+        <div class="table-container webview-main">
           <div id="content">Loading Structure...</div>
         </div>
 
@@ -224,34 +232,44 @@ export class StructureView {
           let currentData = null;
           let filterText = "";
 
+          ${liveRegionScript()}
+
           function esc(v) {
             return String(v == null ? '' : v)
               .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
               .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
           }
-          
+
+          function setStatus(text, type = '', announceText) {
+            const el = document.getElementById('status');
+            if (el) {
+              el.innerText = text;
+              el.className = type;
+            }
+            announceLive(announceText || text, type === 'error' ? 'assertive' : 'polite');
+          }
+
           window.onerror = function(msg, url, line, col, error) {
             const errStr = msg + " at " + line + ":" + col;
-            document.getElementById('status').innerText = "JS Error: " + errStr;
-            document.getElementById('status').className = 'error';
+            setStatus("JS Error: " + errStr, 'error');
             console.error(errStr, error);
             return false;
           };
 
-          function setStatus(text, type = '') {
-            const el = document.getElementById('status');
-            el.innerText = text;
-            el.className = type;
-          }
+          announceLive('Loading structure...', 'polite');
 
           window.addEventListener('message', event => {
             const data = event.data;
             if (data.type === 'update') {
               currentData = data.structure;
               renderStructure();
-              setStatus('Loaded', 'success');
+              if (!currentData || !currentData.children || currentData.children.length === 0) {
+                setStatus('No structure data available', '');
+              } else {
+                setStatus('Loaded', 'success', 'Structure loaded');
+              }
             } else if (data.type === 'error') {
-              setStatus('Error', 'error');
+              setStatus('Error', 'error', data.message ? 'Error: ' + data.message : 'Error');
               console.error('Error:', data.message);
             } else if (data.type === 'success') {
               setStatus('Saved', 'success');

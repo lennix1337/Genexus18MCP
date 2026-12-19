@@ -3,7 +3,7 @@ import { GxFileSystemProvider } from "../gxFileSystem";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { GxUriParser } from "../utils/GxUriParser";
 import { escapeHtml } from "../utils/htmlEscape";
-import { createNonce, messagePage, scriptNonceCsp } from "../utils/webviewHtml";
+import { createNonce, flexShellCss, messagePage, scriptNonceCsp } from "../utils/webviewHtml";
 
 /**
  * Validates a message posted by the history webview. Returns the revision to
@@ -153,28 +153,32 @@ export class HistoryView {
       <head>
           <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
           <style>
-              body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; padding: 20px; background-color: #1e1e1e; color: #ccc; }
-              table { width: 100%; border-collapse: collapse; margin-top: 20px; background: #252526; box-shadow: 0 4px 6px rgba(0,0,0,0.3); border-radius: 4px; overflow: hidden; }
+              ${flexShellCss()}
+              body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; padding: 20px; background-color: #1e1e1e; color: #ccc; overflow: auto; }
+              .history-table-wrap { margin-top: 20px; }
+              table { width: 100%; border-collapse: collapse; background: #252526; box-shadow: 0 4px 6px rgba(0,0,0,0.3); border-radius: 4px; }
               th { background-color: #333333; color: #fff; text-align: left; padding: 12px 10px; font-size: 0.9em; text-transform: uppercase; letter-spacing: 1px; }
               tr:hover { background-color: #2d2d2d; }
-              h2 { color: #fff; border-bottom: 1px solid #444; padding-bottom: 10px; }
+              h2 { color: #fff; border-bottom: 1px solid #444; padding-bottom: 10px; overflow-wrap: anywhere; }
               .badge { background: #007acc; color: white; padding: 2px 6px; border-radius: 3px; font-size: 0.8em; margin-left: 10px; }
           </style>
       </head>
       <body>
           <h2>Historico de revisoes: ${escapeHtml(objName)} <span class="badge">SDK Nativo</span></h2>
-          <table>
-              <thead>
-                  <tr>
-                      <th>Rev</th>
-                      <th>Data / Hora</th>
-                      <th>Autor</th>
-                      <th>Comentario de Commit</th>
-                      <th>Acoes</th>
-                  </tr>
-              </thead>
-              <tbody>${rows || '<tr><td colspan="5" style="padding: 20px; text-align: center;">Nenhuma revisao encontrada.</td></tr>'}</tbody>
-          </table>
+          <div class="table-scroll-wrapper history-table-wrap">
+              <table>
+                  <thead>
+                      <tr>
+                          <th>Rev</th>
+                          <th>Data / Hora</th>
+                          <th>Autor</th>
+                          <th>Comentario de Commit</th>
+                          <th>Acoes</th>
+                      </tr>
+                  </thead>
+                  <tbody>${rows || '<tr><td colspan="5" style="padding: 20px; text-align: center;">Nenhuma revisao encontrada.</td></tr>'}</tbody>
+              </table>
+          </div>
           <script nonce="${nonce}">
               const vscode = acquireVsCodeApi();
               const objName = ${JSON.stringify(objName).replace(/</g, "\\u003c")};

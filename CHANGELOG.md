@@ -13,6 +13,8 @@
 
 ### Fixed
 
+- **Nexus IDE webviews now conform to WCAG 2.2 Level A and AA for status announcements, reflow, text resize, and embedded content alternatives.** Added a shared flex-column shell and pre-mounted polite/assertive ARIA live-region helpers in `webviewHtml.ts` and adopted them across `StructureView`, `IndexView`, `PropertiesView`, `LayoutView`, `HistoryView`, and `DiagramView`, removing fixed `calc(100vh - ...)` heights and `body`/`table` `overflow: hidden` clipping, posting property save feedback back to `PropertiesView`, adding an HTML-escaped `title` attribute to the sandboxed `LayoutView` `<iframe>`, and adding SVG `role="img"`/`<title>`/`<desc>`/`aria-describedby` labeling plus a collapsible `<details>` text summary to `DiagramView`.
+
 ### Internal
 
 ## v4.9.1 - 2026-12-14
