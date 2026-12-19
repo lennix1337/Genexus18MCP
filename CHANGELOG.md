@@ -13,6 +13,8 @@
 
 ### Fixed
 
+- **Nexus IDE `StructureView` keyboard access, focus indicators, and focus preservation.** Primary key toggles on editable attribute rows now render as native `<button type="button">` controls with `aria-pressed` and per-row `aria-label` (with decorative SVGs marked `aria-hidden="true"`), inline inputs/selects and action buttons display `:focus-visible` outlines using `--vscode-focusBorder`, icon and delete buttons meet the 24×24 CSS px minimum target size with accessible labels, read-only `type` inputs emit a valid `data-field="type" readonly` attribute, and keyboard focus is preserved across table re-renders.
+
 ### Internal
 
 ## v4.9.1 - 2026-12-14
