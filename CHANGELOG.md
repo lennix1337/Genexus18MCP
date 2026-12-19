@@ -11,6 +11,7 @@
 
 ### Changed
 
+- `gx-engine` now scopes live `ModelCrossReference` queries to the requested entity or closure wave (chunked up to 500 keys per `VALUES` batch), tracks model and per-entity cross-reference coverage in `BulkCoverage` (invalidated on writes and rollbacks), and merges rows in O(R) time with a `HashSet` instead of an O(R^2) scan.
 - `preview` (`Render`, `Run`) and `crossbrowser` (`Run`) now execute on the parallel MTA lane with bounded browser concurrency (leaving MTA slots free for `ping`, `health`, and `control/Cancel`) and marshal only their short GeneXus SDK preflight calls onto the `SdkWorker` STA thread, eliminating `WorkerBusy` stalls for concurrent Knowledge Base commands during browser waits. When write-destination pins are configured, `preview` with `buildFirst=true` remains fenced on STA before building.
 
 ### Fixed
