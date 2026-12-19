@@ -13,6 +13,8 @@
 
 ### Fixed
 
+- **Nexus IDE webviews now expose accessible form-control labels and 24px minimum target sizes.** Shared accessibility CSS (`.sr-only`, `min-height: 24px` for form controls and buttons, and `min-width: 24px` for icon buttons), escaped `aria-label`/button builders, and a nonce-compatible client DOM helper in `src/nexus-ide/src/utils/webviewHtml.ts` now back `PropertiesView` (`<label for>` paired to unique control IDs), `StructureView` (visually hidden label on `#filter-input`, `role="textbox"` and contextual `aria-label` on editable cells, contextual `aria-label` on `.type-input`/`.nullable-select`/`.btn-del`, and `aria-hidden="true"` on the decorative `×` glyph), and `HistoryView` (revision-specific `aria-label` on each `.diff-btn`).
+
 ### Internal
 
 ## v4.9.1 - 2026-12-14

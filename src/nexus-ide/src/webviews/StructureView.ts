@@ -1,7 +1,14 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
-import { createNonce, messagePage, scriptNonceCsp } from "../utils/webviewHtml";
+import {
+  accessibleControlsCss,
+  createNonce,
+  messagePage,
+  scriptNonceCsp,
+  visuallyHiddenLabel,
+  webviewA11yClientScript,
+} from "../utils/webviewHtml";
 
 function isStructureItem(item: unknown): boolean {
   if (typeof item !== "object" || item === null) return false;
@@ -109,6 +116,7 @@ export class StructureView {
       <head>
         <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
         <style>
+          ${accessibleControlsCss()}
           :root {
             --bg: var(--vscode-editor-background);
             --fg: var(--vscode-editor-foreground);
@@ -155,7 +163,7 @@ export class StructureView {
           .tree-table tr:hover { background-color: var(--hover-bg); }
           .tree-table tr.selected { background-color: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
           
-          .item-name-cell { display: flex; align-items: center; position: relative; }
+          .item-name-cell { display: flex; align-items: center; position: relative; min-height: 24px; }
           .indent { display: inline-block; width: var(--tree-indent); flex-shrink: 0; }
           .icon { margin-right: 6px; width: 16px; height: 16px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
           
@@ -166,7 +174,7 @@ export class StructureView {
           .level-row { font-weight: 600; background: var(--vscode-sideBar-background); }
           .formula-text { color: #4ec9b0; font-style: italic; }
           
-          .actions-cell { width: 30px; text-align: center; border-right: none !important; }
+          .actions-cell { width: 44px; text-align: center; border-right: none !important; }
           .btn-del { 
             cursor: pointer; color: var(--fg); opacity: 0.4; font-size: 16px; border: none; 
             background: transparent; padding: 2px; border-radius: 2px;
@@ -201,6 +209,7 @@ export class StructureView {
               : '<span class="readonly-badge">READ-ONLY (Edit in Transaction)</span>'
           }
           <div class="search-container">
+            ${visuallyHiddenLabel("filter-input", "Filter structure items")}
             <input type="text" class="search-input" placeholder="Filter..." id="filter-input">
           </div>
           ${!isReadOnly ? '<button class="primary" id="btn-save"><span>💾</span> Save</button>' : ""}
@@ -224,11 +233,8 @@ export class StructureView {
           let currentData = null;
           let filterText = "";
 
-          function esc(v) {
-            return String(v == null ? '' : v)
-              .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-              .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-          }
+          ${webviewA11yClientScript()}
+          const esc = gxA11y.esc;
           
           window.onerror = function(msg, url, line, col, error) {
             const errStr = msg + " at " + line + ":" + col;
@@ -333,30 +339,33 @@ export class StructureView {
                 let iconHtml = item.isLevel ? icons.level : (item.isKey ? icons.key : icons.attr);
                 let iconClass = item.isLevel ? 'level-icon' : (item.isKey ? 'key-icon' : 'attr-icon');
 
-                const nameEditable = !isReadOnly ? 'contenteditable="true"' : '';
-                html += \`<td class="item-name-cell">\${indentSpace}<span class="icon \${iconClass}" data-action="toggle-key">\${iconHtml}</span><span class="editable" data-field="name" \${nameEditable}>\${esc(item.name)}</span></td>\`;
+                const itemLabel = item.name || (item.isLevel ? 'Level' : 'Attribute');
+                const nameEditableAttrs = gxA11y.editableCellAttrs(!isReadOnly, 'Name for ' + itemLabel);
+                html += \`<td class="item-name-cell">\${indentSpace}<span class="icon \${iconClass}" data-action="toggle-key">\${iconHtml}</span><span class="editable" data-field="name"\${nameEditableAttrs ? ' ' + nameEditableAttrs : ''}>\${esc(item.name)}</span></td>\`;
 
-                const typeDisabled = isReadOnly || item.isLevel ? "readonly" : "";
-                html += \`<td style="position: relative"><input type="text" list="gx-types" class="type-input" value="\${esc(item.type || '')}" data-field="type"\${typeDisabled} autocomplete="off"/></td>\`;
+                const typeDisabled = isReadOnly || item.isLevel ? ' readonly' : '';
+                html += \`<td style="position: relative"><input type="text" list="gx-types" class="type-input" value="\${esc(item.type || '')}" data-field="type"\${typeDisabled} \${gxA11y.ariaLabelAttr('Type for ' + itemLabel)} autocomplete="off"/></td>\`;
 
                 const descEditable = !isReadOnly && !item.isLevel;
-                html += '<td class="editable" data-field="description" contenteditable="' + descEditable + '">' + esc(item.description || '') + '</td>';
+                const descEditableAttrs = gxA11y.editableCellAttrs(descEditable, 'Description for ' + itemLabel);
+                html += '<td class="editable" data-field="description"' + (descEditableAttrs ? ' ' + descEditableAttrs : '') + '>' + esc(item.description || '') + '</td>';
 
                 const formulaEditable = !isReadOnly && !item.isLevel;
-                html += '<td class="editable formula-text" data-field="formula" contenteditable="' + formulaEditable + '">' + esc(item.formula || '') + '</td>';
-                
+                const formulaEditableAttrs = gxA11y.editableCellAttrs(formulaEditable, 'Formula for ' + itemLabel);
+                html += '<td class="editable formula-text" data-field="formula"' + (formulaEditableAttrs ? ' ' + formulaEditableAttrs : '') + '>' + esc(item.formula || '') + '</td>';
+
                 if (item.isLevel) {
                   html += '<td></td>';
                 } else {
                   const val = item.nullable || 'No';
-                  html += '<td><select class="nullable-select" ' + (isReadOnly ? 'disabled' : '') + ' data-field="nullable">' +
+                  html += '<td><select class="nullable-select" ' + (isReadOnly ? 'disabled ' : '') + 'data-field="nullable" ' + gxA11y.ariaLabelAttr('Nullable for ' + itemLabel) + '>' +
                       '<option value="No" ' + (val === 'No' ? 'selected' : '') + '>No</option>' +
                       '<option value="Yes" ' + (val === 'Yes' ? 'selected' : '') + '>Yes</option>' +
                       '<option value="Managed" ' + (val === 'Managed' || val === 'Compatible' ? 'selected' : '') + '>Mng</option>' +
                     '</select></td>';
                 }
-                
-                html += '<td class="actions-cell">' + (!isReadOnly ? '<button class="btn-del" data-action="delete-row">×</button>' : '') + '</td>';
+
+                html += '<td class="actions-cell">' + (!isReadOnly ? '<button type="button" class="btn-del" data-action="delete-row" ' + gxA11y.ariaLabelAttr('Delete ' + itemLabel) + '><span aria-hidden="true">×</span></button>' : '') + '</td>';
                 html += '</tr>';
                 
                 if (item.children && item.children.length > 0) {
