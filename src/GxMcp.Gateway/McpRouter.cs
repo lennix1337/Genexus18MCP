@@ -488,15 +488,16 @@ namespace GxMcp.Gateway
             new System.Collections.Concurrent.ConcurrentDictionary<string, JObject>(StringComparer.Ordinal);
 
         /// <summary>tools/list for the adaptive profile: core + meta tool + the session's enabled groups.</summary>
-        internal static JObject BuildAdaptiveToolsList(IReadOnlyCollection<string> enabledGroups)
+        internal static JObject BuildAdaptiveToolsList(IReadOnlyCollection<string> enabledGroups, bool sessionScoped = true)
         {
-            return _adaptiveListResponses.GetOrAdd(string.Join(",", enabledGroups), _ => new JObject
+            string key = (sessionScoped ? "session:" : "stateless:") + string.Join(",", enabledGroups);
+            return _adaptiveListResponses.GetOrAdd(key, _ => new JObject
             {
                 ["resultType"] = "complete",
                 ["tools"] = ToolProfileFilter.FilterAdaptive(_toolDefinitions, AdaptiveTools.ToolsOf(enabledGroups)),
                 ["profile"] = AdaptiveTools.ProfileName,
-                ["ttlMs"] = 0,
-                ["cacheScope"] = "private"
+                ["ttlMs"] = sessionScoped ? 0 : PublicResourceTtlMs,
+                ["cacheScope"] = sessionScoped ? "private" : "public"
             });
         }
 

@@ -559,11 +559,8 @@ namespace GxMcp.Gateway
                         }
                         if (method == "tools/list" || method == "resources/list" || method == "prompts/list")
                         {
-                            // Adaptive and capability-specific tool lists must not be cached across callers.
-                            request.HttpContext.Response.Headers["Cache-Control"] =
-                                method == "tools/list" && response["result"]?["cacheScope"]?.Value<string>() == "private"
-                                    ? "no-store"
-                                    : "public, max-age=3600";
+                            // Adaptive session-scoped and capability-specific tool lists must not be cached across callers.
+                            request.HttpContext.Response.Headers["Cache-Control"] = ResolveListCacheControl(method, response);
                         }
                         return Results.Content(jsonResponse, "application/json; charset=utf-8", Encoding.UTF8);
                     }
@@ -584,6 +581,11 @@ namespace GxMcp.Gateway
                 }
             }
         }
+
+        internal static string ResolveListCacheControl(string? method, JObject response) =>
+            method == "tools/list" && response["result"]?["cacheScope"]?.Value<string>() == "private"
+                ? "no-store"
+                : "public, max-age=3600";
 
         internal static string LogValue(string value)
         {

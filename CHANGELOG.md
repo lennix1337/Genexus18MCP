@@ -9,6 +9,8 @@
 
 ### Changed
 
+- `GxMcp.Gateway` now defaults `Server.ToolProfile` and `ToolProfileFilter.ResolveActiveProfile` to `adaptive` (16 core tools plus `genexus_tools`, 26,321 wire bytes vs 117,916 wire bytes for `all`) while keeping direct execution of every published tool by name and explicit `GXMCP_PROFILE=all` / `Server.ToolProfile: "all"` opt-in intact. `McpFileUploadsProtocol.ProjectToolsList` now checks for `genexus_transfer` before cloning, memoizes projected responses per baseline `JObject` via `ConditionalWeakTable`, and preserves public HTTP caching (`Cache-Control: public, max-age=3600`) on deterministic non-session responses when no private projection applies.
+
 ### Fixed
 
 ### Internal
