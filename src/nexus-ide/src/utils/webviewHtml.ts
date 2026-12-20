@@ -195,6 +195,7 @@ export function flexShellCss(): string {
       flex: 1 1 auto;
       min-height: 0;
       overflow: auto;
+      scroll-padding-top: var(--nexus-scroll-padding-top, 0px);
     }
     .table-scroll-wrapper {
       overflow-x: auto;
