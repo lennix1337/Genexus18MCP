@@ -9,6 +9,8 @@
 
 ### Changed
 
+- Replaced unfiltered `Objects.GetAll()` full-Knowledge-Base scans on the `SdkWorker` STA thread in `StructureService` (`CaptureSubtypeGroups`, `CaptureGlobalAttributeIds`, `RemoveOrphanedGlobalAttributes`), `ModuleService` (`CountModules`, `ListModules`), and `DesignSystemService` (`Run`) with type-filtered `Objects.GetAll(typeGuid)` / `Objects.Get(typeGuid, name)` SDK queries (preserving `GXMCP_SDK_EV3` compatibility when `DesignSystem` resolves to `Guid.Empty`), and deferred `CaptureTransactionSnapshot` in `UpdateVisualStructure` until after `expectedVersion` and `dryRun` checks.
+
 ### Fixed
 
 ### Internal
