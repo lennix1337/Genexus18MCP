@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
+import { escapeHtml } from "../utils/htmlEscape";
 import {
   accessibleControlsCss,
   createNonce,
@@ -8,6 +9,7 @@ import {
   liveRegionMarkup,
   liveRegionScript,
   messagePage,
+  renderWebviewShell,
   scriptNonceCsp,
   webviewBaseStyles,
   visuallyHiddenLabel,
@@ -77,7 +79,10 @@ export class StructureView {
       if (result && !result.error) {
         panel.webview.postMessage({ type: "update", structure: result });
       } else {
-        panel.webview.html = messagePage(`Error: ${result?.error || "Unknown error"}`);
+        panel.webview.html = messagePage(`Error: ${result?.error || "Unknown error"}`, {
+          lang: "en",
+          title: `${objName} - Structure Error`,
+        });
       }
 
       panel.webview.onDidReceiveMessage(async (message) => {
@@ -108,130 +113,134 @@ export class StructureView {
         }
       });
     } catch (e) {
-      panel.webview.html = messagePage(`Critical Error: ${String(e)}`);
+      panel.webview.html = messagePage(`Critical Error: ${String(e)}`, {
+        lang: "en",
+        title: `${objName} - Structure Error`,
+      });
     }
   }
 
   /** Exported for testing. */
   static getHtml(objName: string, isReadOnly: boolean, cspSource: string, nonce = createNonce()): string {
-    return `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
-        <style>
-          ${flexShellCss()}
-          ${webviewBaseStyles()}
-          ${accessibleControlsCss()}
-          :root {
-            --tree-indent: 20px;
-          }
-          .toolbar {
-            background: var(--nexus-surface); padding: 8px 12px; border-bottom: 1px solid var(--nexus-border);
-          }
-          .toolbar button {
-            background: var(--nexus-btn-secondary-bg); color: var(--nexus-btn-secondary-fg);
-            border: 1px solid transparent; padding: 4px 10px; cursor: pointer; border-radius: 2px;
-            display: flex; align-items: center; gap: 6px; font-size: 12px;
-          }
-          .toolbar button:hover { background: var(--nexus-btn-secondary-hover-bg); }
-          .toolbar button.primary { background: var(--nexus-btn-primary-bg); color: var(--nexus-btn-primary-fg); }
-          .toolbar button.primary:hover { background: var(--nexus-btn-primary-hover-bg); }
+    return renderWebviewShell({
+      lang: "en",
+      title: `${objName} - Structure`,
+      csp: scriptNonceCsp(cspSource, nonce),
+      styles: `
+        ${flexShellCss()}
+        ${webviewBaseStyles()}
+        ${accessibleControlsCss()}
+        :root {
+          --tree-indent: 20px;
+        }
+        .toolbar {
+          background: var(--nexus-surface); padding: 8px 12px; border-bottom: 1px solid var(--nexus-border);
+        }
+        .toolbar button {
+          background: var(--nexus-btn-secondary-bg); color: var(--nexus-btn-secondary-fg);
+          border: 1px solid transparent; padding: 4px 10px; cursor: pointer; border-radius: 2px;
+          display: flex; align-items: center; gap: 6px; font-size: 12px;
+        }
+        .toolbar button:hover { background: var(--nexus-btn-secondary-hover-bg); }
+        .toolbar button.primary { background: var(--nexus-btn-primary-bg); color: var(--nexus-btn-primary-fg); }
+        .toolbar button.primary:hover { background: var(--nexus-btn-primary-hover-bg); }
 
-          .search-container { position: relative; flex: 1 1 140px; min-width: 120px; max-width: 300px; }
-          .search-input {
-            width: 100%; box-sizing: border-box; background: var(--nexus-input-bg); color: var(--nexus-input-fg);
-            border: 1px solid var(--nexus-input-border); padding: 4px 8px; border-radius: 2px; font-size: 12px;
-          }
-          .search-input:focus { border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
+        .search-container { position: relative; flex: 1 1 140px; min-width: 120px; max-width: 300px; }
+        .search-input {
+          width: 100%; box-sizing: border-box; background: var(--nexus-input-bg); color: var(--nexus-input-fg);
+          border: 1px solid var(--nexus-input-border); padding: 4px 8px; border-radius: 2px; font-size: 12px;
+        }
+        .search-input:focus { border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
 
-          .table-container { flex: 1 1 auto; min-height: 0; overflow: auto; }
-          .tree-table { width: 100%; min-width: 600px; border-collapse: collapse; table-layout: fixed; }
-          .tree-table th {
-            text-align: left; background: var(--nexus-surface); padding: 8px 10px;
-            border-bottom: 1px solid var(--nexus-border); border-right: 1px solid var(--nexus-border);
-            font-weight: 600; color: var(--nexus-fg); position: sticky; top: 0; z-index: 20;
-          }
-          .tree-table td {
-            padding: 4px 10px; border-bottom: 1px solid var(--nexus-border); border-right: 1px solid var(--nexus-border);
-            vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-          }
-          .tree-table tr:hover { background-color: var(--nexus-hover-bg); }
-          .tree-table tr.selected { background-color: var(--nexus-selection-bg); color: var(--nexus-selection-fg); }
+        .table-container { flex: 1 1 auto; min-height: 0; overflow: auto; }
+        .tree-table { width: 100%; min-width: 600px; border-collapse: collapse; table-layout: fixed; }
+        .tree-table th {
+          text-align: left; background: var(--nexus-surface); padding: 8px 10px;
+          border-bottom: 1px solid var(--nexus-border); border-right: 1px solid var(--nexus-border);
+          font-weight: 600; color: var(--nexus-fg); position: sticky; top: 0; z-index: 20;
+        }
+        .tree-table td {
+          padding: 4px 10px; border-bottom: 1px solid var(--nexus-border); border-right: 1px solid var(--nexus-border);
+          vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .tree-table tr:hover { background-color: var(--nexus-hover-bg); }
+        .tree-table tr.selected { background-color: var(--nexus-selection-bg); color: var(--nexus-selection-fg); }
 
-          .item-name-cell { display: flex; align-items: center; position: relative; min-height: 24px; }
-          .indent { display: inline-block; width: var(--tree-indent); flex-shrink: 0; }
-          .icon { margin-right: 6px; width: 16px; height: 16px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
-          button.icon {
-            background: transparent; border: none; padding: 0; cursor: pointer; border-radius: 2px;
-            min-width: 24px; min-height: 24px;
-          }
-          button.icon:hover { background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); }
+        .item-name-cell { display: flex; align-items: center; position: relative; min-height: 24px; }
+        .indent { display: inline-block; width: var(--tree-indent); flex-shrink: 0; }
+        .icon { margin-right: 6px; width: 16px; height: 16px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+        button.icon {
+          background: transparent; border: none; padding: 0; cursor: pointer; border-radius: 2px;
+          min-width: 24px; min-height: 24px;
+        }
+        button.icon:hover { background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); }
 
-          .key-icon { color: var(--nexus-icon-key); cursor: pointer; }
-          .attr-icon { color: var(--nexus-icon-attr); }
-          .level-icon { color: var(--nexus-icon-level); }
+        .key-icon { color: var(--nexus-icon-key); cursor: pointer; }
+        .attr-icon { color: var(--nexus-icon-attr); }
+        .level-icon { color: var(--nexus-icon-level); }
 
-          .level-row { font-weight: 600; background: var(--nexus-sidebar-bg); }
-          .formula-text { color: var(--nexus-status-success); font-style: italic; }
+        .level-row { font-weight: 600; background: var(--nexus-sidebar-bg); }
+        .formula-text { color: var(--nexus-status-success); font-style: italic; }
 
-          .actions-cell { width: 36px; text-align: center; border-right: none !important; }
-          .btn-del {
-            cursor: pointer; color: var(--nexus-muted-fg); font-size: 16px; border: 1px solid transparent;
-            background: transparent; padding: 2px; border-radius: 2px;
-            min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center;
-          }
-          .btn-del:hover { background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); color: var(--nexus-status-error); }
-          .btn-del:focus-visible { opacity: 1; background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); color: var(--nexus-status-error); }
+        .actions-cell { width: 36px; text-align: center; border-right: none !important; }
+        .btn-del {
+          cursor: pointer; color: var(--nexus-muted-fg); font-size: 16px; border: 1px solid transparent;
+          background: transparent; padding: 2px; border-radius: 2px;
+          min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center;
+        }
+        .btn-del:hover { background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); color: var(--nexus-status-error); }
+        .btn-del:focus-visible { opacity: 1; background: var(--vscode-toolbar-hoverBackground, var(--nexus-hover-bg)); color: var(--nexus-status-error); }
 
-          #status { margin-left: auto; font-size: 11px; color: var(--nexus-fg); }
-          #status.error { color: var(--nexus-status-error); }
-          #status.success { color: var(--nexus-status-success); }
+        #status { margin-left: auto; font-size: 11px; color: var(--nexus-fg); }
+        #status.error { color: var(--nexus-status-error); }
+        #status.success { color: var(--nexus-status-success); }
 
-          .editable { cursor: text; transition: background 0.1s; }
-          .editable:focus { background: var(--nexus-input-bg) !important; outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
+        .editable { cursor: text; transition: background 0.1s; }
+        .editable:focus { background: var(--nexus-input-bg) !important; outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
 
-          select.nullable-select {
-             width: 100%; border: 1px solid transparent; background: transparent; font-family: inherit; font-size: inherit; color: inherit; appearance: none;
-             cursor: pointer;
-          }
-          select.nullable-select:focus { border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
-          .type-input {
-            width: 100%; box-sizing: border-box; border: 1px solid transparent; background: transparent; font-family: inherit; font-size: inherit; color: inherit;
-          }
-          .type-input:focus { background: var(--nexus-input-bg); color: var(--nexus-input-fg); border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
-          .type-input:focus-visible,
-          select.nullable-select:focus-visible,
-          .btn-del:focus-visible,
-          button.icon:focus-visible {
-            outline: 2px solid var(--vscode-focusBorder);
-            outline-offset: -2px;
-          }
-          .toolbar button:focus-visible {
-            outline: 2px solid var(--vscode-focusBorder);
-            outline-offset: 2px;
-          }
-          .readonly-badge {
-            margin-left: 10px;
-          }
-        </style>
-      </head>
-      <body>
-        <div class="toolbar webview-header">
+        select.nullable-select {
+           width: 100%; border: 1px solid transparent; background: transparent; font-family: inherit; font-size: inherit; color: inherit; appearance: none;
+           cursor: pointer;
+        }
+        select.nullable-select:focus { border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
+        .type-input {
+          width: 100%; box-sizing: border-box; border: 1px solid transparent; background: transparent; font-family: inherit; font-size: inherit; color: inherit;
+        }
+        .type-input:focus { background: var(--nexus-input-bg); color: var(--nexus-input-fg); border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
+        .type-input:focus-visible,
+        select.nullable-select:focus-visible,
+        .btn-del:focus-visible,
+        button.icon:focus-visible {
+          outline: 2px solid var(--vscode-focusBorder);
+          outline-offset: -2px;
+        }
+        .toolbar button:focus-visible {
+          outline: 2px solid var(--vscode-focusBorder);
+          outline-offset: 2px;
+        }
+        .readonly-badge {
+          margin-left: 10px;
+        }
+      `,
+      headerHtml: `
+        <header class="toolbar webview-header">
+          <h1 class="sr-only">${escapeHtml(objName)} Structure</h1>
           ${
             !isReadOnly
-              ? '<button id="btn-add-attr"><span>➕</span> Attr</button><button id="btn-add-level"><span>📁</span> Level</button>'
+              ? '<button id="btn-add-attr"><span aria-hidden="true">➕</span> Attr</button><button id="btn-add-level"><span aria-hidden="true">📁</span> Level</button>'
               : '<span class="nexus-badge readonly-badge">READ-ONLY (Edit in Transaction)</span>'
           }
           <div class="search-container">
             ${visuallyHiddenLabel("filter-input", "Filter structure items")}
             <input type="text" class="search-input" placeholder="Filter..." id="filter-input">
           </div>
-          ${!isReadOnly ? '<button class="primary" id="btn-save"><span>💾</span> Save</button>' : ""}
+          ${!isReadOnly ? '<button class="primary" id="btn-save"><span aria-hidden="true">💾</span> Save</button>' : ""}
           <div id="status">Loading...</div>
-        </div>
-        ${liveRegionMarkup()}
-
+        </header>
+      `,
+      bodyPrefix: liveRegionMarkup(),
+      mainClass: "table-container webview-main",
+      bodyHtml: `
         <datalist id="gx-types">
           <option value="NUMERIC"></option><option value="CHARACTER"></option><option value="VARCHAR"></option>
           <option value="LONGVARCHAR"></option><option value="DATE"></option><option value="DATETIME"></option>
@@ -239,305 +248,302 @@ export class StructureView {
           <option value="BLOB"></option><option value="VIDEO"></option><option value="AUDIO"></option>
         </datalist>
 
-        <div class="table-container webview-main">
-          <div id="content">Loading Structure...</div>
-        </div>
+        <div id="content">Loading Structure...</div>
+      `,
+      scripts: `<script nonce="${nonce}">
+        const vscode = acquireVsCodeApi();
+        const isReadOnly = ${isReadOnly};
+        const objName = ${JSON.stringify(objName).replace(/</g, "\\u003c")};
+        let currentData = null;
+        let filterText = "";
 
-        <script nonce="${nonce}">
-          const vscode = acquireVsCodeApi();
-          const isReadOnly = ${isReadOnly};
-          let currentData = null;
-          let filterText = "";
+        ${webviewA11yClientScript()}
+        const esc = gxA11y.esc;
+        ${liveRegionScript()}
 
-          ${webviewA11yClientScript()}
-          const esc = gxA11y.esc;
-          ${liveRegionScript()}
-
-          function setStatus(text, type = '', announceText) {
-            const el = document.getElementById('status');
-            if (el) {
-              el.innerText = text;
-              el.className = type;
-            }
-            announceLive(announceText || text, type === 'error' ? 'assertive' : 'polite');
+        function setStatus(text, type = '', announceText) {
+          const el = document.getElementById('status');
+          if (el) {
+            el.innerText = text;
+            el.className = type;
           }
+          announceLive(announceText || text, type === 'error' ? 'assertive' : 'polite');
+        }
 
-          window.onerror = function(msg, url, line, col, error) {
-            const errStr = msg + " at " + line + ":" + col;
-            setStatus("JS Error: " + errStr, 'error');
-            console.error(errStr, error);
-            return false;
-          };
+        window.onerror = function(msg, url, line, col, error) {
+          const errStr = msg + " at " + line + ":" + col;
+          setStatus("JS Error: " + errStr, 'error');
+          console.error(errStr, error);
+          return false;
+        };
 
-          announceLive('Loading structure...', 'polite');
+        announceLive('Loading structure...', 'polite');
 
-          window.addEventListener('message', event => {
-            const data = event.data;
-            if (data.type === 'update') {
-              currentData = data.structure;
-              renderStructure();
-              if (!currentData || !currentData.children || currentData.children.length === 0) {
-                setStatus('No structure data available', '');
-              } else {
-                setStatus('Loaded', 'success', 'Structure loaded');
-              }
-            } else if (data.type === 'error') {
-              setStatus('Error', 'error', data.message ? 'Error: ' + data.message : 'Error');
-              console.error('Error:', data.message);
-            } else if (data.type === 'success') {
-              setStatus('Saved', 'success');
-            }
-          });
-
-          // Handlers are wired here (the CSP forbids inline onclick/oninput/...).
-          // Row events are delegated because the table is re-rendered on change.
-          const contentEl = document.getElementById('content');
-          function rowIdOf(el) {
-            const row = el.closest('tr[data-id]');
-            return row ? row.dataset.id : null;
-          }
-          function isFormControl(el) {
-            return el.tagName === 'INPUT' || el.tagName === 'SELECT';
-          }
-          contentEl.addEventListener('click', event => {
-            const el = event.target.closest('[data-action]');
-            const id = el ? rowIdOf(el) : null;
-            if (id === null) return;
-            if (el.dataset.action === 'toggle-key') toggleKey(id);
-            else if (el.dataset.action === 'delete-row') deleteRow(id);
-          });
-          // contenteditable cells: focusout bubbles (blur does not).
-          contentEl.addEventListener('focusout', event => {
-            const el = event.target;
-            if (!el.dataset || !el.dataset.field || isFormControl(el)) return;
-            const id = rowIdOf(el);
-            if (id !== null) updateLocalData(id, el.dataset.field, el.innerText);
-          });
-          contentEl.addEventListener('change', event => {
-            const el = event.target;
-            if (!el.dataset || !el.dataset.field || !isFormControl(el)) return;
-            const id = rowIdOf(el);
-            if (id !== null) updateLocalData(id, el.dataset.field, el.value);
-          });
-          const addAttrBtn = document.getElementById('btn-add-attr');
-          if (addAttrBtn) addAttrBtn.addEventListener('click', () => addRow(false));
-          const addLevelBtn = document.getElementById('btn-add-level');
-          if (addLevelBtn) addLevelBtn.addEventListener('click', () => addRow(true));
-          const saveBtn = document.getElementById('btn-save');
-          if (saveBtn) saveBtn.addEventListener('click', requestSave);
-          document.getElementById('filter-input').addEventListener('input', event => filterRows(event.target.value));
-
-          function filterRows(text) {
-            filterText = text.toLowerCase();
+        window.addEventListener('message', event => {
+          const data = event.data;
+          if (data.type === 'update') {
+            currentData = data.structure;
             renderStructure();
-          }
-
-          const icons = {
-            key: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M11.5 1a3.49 3.49 0 0 0-3.3 2.33l-.1.3L1 11.06V15h3.94l1.37-1.37.13-.53-.53-.13L5 13.06V12h1v-1H5v-1h1V9h1v1h1.06l3.11-3.11.3-.1A3.5 3.5 0 1 0 11.5 1zm0 5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>',
-            attr: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 2v12h14V2H1zm13 11H2V3h12v10zM4 5h8v1H4V5zm0 3h8v1H4V8zm0 3h5v1H4v-1z"/></svg>',
-            level: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M14.5 3H7.71l-2-2H1.5l-.5.5v11l.5.5h13l.5-.5v-9l-.5-.5zM14 12H2V2h3.29l2 2H14v8z"/></svg>'
-          };
-
-          function getActiveFocusTarget() {
-            const active = document.activeElement;
-            if (!active || !contentEl.contains(active)) return null;
-            const rowId = rowIdOf(active);
-            if (rowId === null) return null;
-            if (active.dataset && active.dataset.action) {
-              return { rowId, action: active.dataset.action };
+            if (!currentData || !currentData.children || currentData.children.length === 0) {
+              setStatus('No structure data available', '');
+            } else {
+              setStatus('Loaded', 'success', 'Structure loaded');
             }
-            if (active.dataset && active.dataset.field) {
-              return { rowId, field: active.dataset.field };
-            }
-            return null;
+          } else if (data.type === 'error') {
+            setStatus('Error', 'error', data.message ? 'Error: ' + data.message : 'Error');
+            console.error('Error:', data.message);
+          } else if (data.type === 'success') {
+            setStatus('Saved', 'success');
           }
+        });
 
-          function findRowById(rowId) {
-            const rows = contentEl.querySelectorAll('tr[data-id]');
-            for (const row of rows) {
-              if (row.dataset.id === rowId) return row;
-            }
-            return null;
+        // Handlers are wired here (the CSP forbids inline onclick/oninput/...).
+        // Row events are delegated because the table is re-rendered on change.
+        const contentEl = document.getElementById('content');
+        function rowIdOf(el) {
+          const row = el.closest('tr[data-id]');
+          return row ? row.dataset.id : null;
+        }
+        function isFormControl(el) {
+          return el.tagName === 'INPUT' || el.tagName === 'SELECT';
+        }
+        contentEl.addEventListener('click', event => {
+          const el = event.target.closest('[data-action]');
+          const id = el ? rowIdOf(el) : null;
+          if (id === null) return;
+          if (el.dataset.action === 'toggle-key') toggleKey(id);
+          else if (el.dataset.action === 'delete-row') deleteRow(id);
+        });
+        // contenteditable cells: focusout bubbles (blur does not).
+        contentEl.addEventListener('focusout', event => {
+          const el = event.target;
+          if (!el.dataset || !el.dataset.field || isFormControl(el)) return;
+          const id = rowIdOf(el);
+          if (id !== null) updateLocalData(id, el.dataset.field, el.innerText);
+        });
+        contentEl.addEventListener('change', event => {
+          const el = event.target;
+          if (!el.dataset || !el.dataset.field || !isFormControl(el)) return;
+          const id = rowIdOf(el);
+          if (id !== null) updateLocalData(id, el.dataset.field, el.value);
+        });
+        const addAttrBtn = document.getElementById('btn-add-attr');
+        if (addAttrBtn) addAttrBtn.addEventListener('click', () => addRow(false));
+        const addLevelBtn = document.getElementById('btn-add-level');
+        if (addLevelBtn) addLevelBtn.addEventListener('click', () => addRow(true));
+        const saveBtn = document.getElementById('btn-save');
+        if (saveBtn) saveBtn.addEventListener('click', requestSave);
+        document.getElementById('filter-input').addEventListener('input', event => filterRows(event.target.value));
+
+        function filterRows(text) {
+          filterText = text.toLowerCase();
+          renderStructure();
+        }
+
+        const icons = {
+          key: '<svg aria-hidden="true" focusable="false" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M11.5 1a3.49 3.49 0 0 0-3.3 2.33l-.1.3L1 11.06V15h3.94l1.37-1.37.13-.53-.53-.13L5 13.06V12h1v-1H5v-1h1V9h1v1h1.06l3.11-3.11.3-.1A3.5 3.5 0 1 0 11.5 1zm0 5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>',
+          attr: '<svg aria-hidden="true" focusable="false" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 2v12h14V2H1zm13 11H2V3h12v10zM4 5h8v1H4V5zm0 3h8v1H4V8zm0 3h5v1H4v-1z"/></svg>',
+          level: '<svg aria-hidden="true" focusable="false" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M14.5 3H7.71l-2-2H1.5l-.5.5v11l.5.5h13l.5-.5v-9l-.5-.5zM14 12H2V2h3.29l2 2H14v8z"/></svg>'
+        };
+
+        function getActiveFocusTarget() {
+          const active = document.activeElement;
+          if (!active || !contentEl.contains(active)) return null;
+          const rowId = rowIdOf(active);
+          if (rowId === null) return null;
+          if (active.dataset && active.dataset.action) {
+            return { rowId, action: active.dataset.action };
           }
+          if (active.dataset && active.dataset.field) {
+            return { rowId, field: active.dataset.field };
+          }
+          return null;
+        }
 
-          function restoreFocus(target) {
-            if (!target) return;
-            if (target.elementId) {
-              const el = document.getElementById(target.elementId);
-              if (el) el.focus();
+        function findRowById(rowId) {
+          const rows = contentEl.querySelectorAll('tr[data-id]');
+          for (const row of rows) {
+            if (row.dataset.id === rowId) return row;
+          }
+          return null;
+        }
+
+        function restoreFocus(target) {
+          if (!target) return;
+          if (target.elementId) {
+            const el = document.getElementById(target.elementId);
+            if (el) el.focus();
+            return;
+          }
+          if (target.rowId == null) return;
+          const row = findRowById(String(target.rowId));
+          if (!row) return;
+          let el = null;
+          if (target.action) {
+            el = row.querySelector('[data-action="' + target.action + '"]');
+          } else if (target.field) {
+            el = row.querySelector('[data-field="' + target.field + '"]');
+          }
+          if (el) el.focus();
+        }
+
+        function collectVisibleRowIds(items, parentId, out) {
+          items.forEach((item, index) => {
+            const id = (parentId ? parentId + '-' : '') + index;
+            if (filterText && !String(item.name || '').toLowerCase().includes(filterText)) {
+              if (item.children) collectVisibleRowIds(item.children, id, out);
               return;
             }
-            if (target.rowId == null) return;
-            const row = findRowById(String(target.rowId));
-            if (!row) return;
-            let el = null;
-            if (target.action) {
-              el = row.querySelector('[data-action="' + target.action + '"]');
-            } else if (target.field) {
-              el = row.querySelector('[data-field="' + target.field + '"]');
+            out.push(id);
+            if (item.children && item.children.length > 0) {
+              collectVisibleRowIds(item.children, id, out);
             }
-            if (el) el.focus();
-          }
+          });
+        }
 
-          function collectVisibleRowIds(items, parentId, out) {
+        function renderStructure(focusTarget) {
+          if (!currentData) return;
+          if (!currentData.children) {
+            contentEl.innerHTML = "<p>No structure data available.</p>";
+            return;
+          }
+          const target = focusTarget !== undefined ? focusTarget : getActiveFocusTarget();
+          let html = '<table class="tree-table"><caption class="sr-only">' + esc(objName) + ' structure</caption><thead><tr>';
+          html += '<th scope="col" style="width: 40%">Name</th><th scope="col" style="width: 20%">Type</th><th scope="col" style="width: 20%">Description</th><th scope="col" style="width: 15%">Formula</th><th scope="col" style="width: 80px">Null</th><th class="actions-cell" scope="col"><span class="sr-only">Actions</span></th>';
+          html += '</tr></thead><tbody>';
+
+          function renderLevel(items, levelNum, parentId) {
             items.forEach((item, index) => {
               const id = (parentId ? parentId + '-' : '') + index;
-              if (filterText && !String(item.name || '').toLowerCase().includes(filterText)) {
-                if (item.children) collectVisibleRowIds(item.children, id, out);
-                return;
+              if (filterText && !item.name.toLowerCase().includes(filterText)) {
+                 if (item.children) renderLevel(item.children, levelNum + 1, id);
+                 return;
               }
-              out.push(id);
+
+              const indentSpace = '<span class="indent"></span>'.repeat(levelNum);
+              const rowClass = item.isLevel ? 'level-row' : '';
+
+              html += '<tr class="' + rowClass + '" data-id="' + id + '">';
+
+              let iconHtml = item.isLevel ? icons.level : (item.isKey ? icons.key : icons.attr);
+              let iconClass = item.isLevel ? 'level-icon' : (item.isKey ? 'key-icon' : 'attr-icon');
+
+              const itemLabel = item.name || (item.isLevel ? 'Level' : 'Attribute');
+              const iconControl = !isReadOnly && !item.isLevel
+                ? \`<button type="button" class="icon \${iconClass}" data-action="toggle-key" aria-pressed="\${item.isKey ? 'true' : 'false'}" aria-label="Toggle primary key for \${esc(item.name)}">\${iconHtml}</button>\`
+                : \`<span class="icon \${iconClass}" aria-hidden="true">\${iconHtml}</span>\`;
+              const nameEditableAttrs = gxA11y.editableCellAttrs(!isReadOnly, 'Name for ' + itemLabel);
+              html += \`<td class="item-name-cell">\${indentSpace}\${iconControl}<span class="editable" data-field="name"\${nameEditableAttrs ? ' ' + nameEditableAttrs : ''}>\${esc(item.name)}</span></td>\`;
+
+              const typeDisabled = isReadOnly || item.isLevel ? " readonly" : "";
+              html += \`<td style="position: relative"><input type="text" list="gx-types" class="type-input" value="\${esc(item.type || '')}" data-field="type"\${typeDisabled} \${gxA11y.ariaLabelAttr('Type for ' + itemLabel)} autocomplete="off"/></td>\`;
+
+              const descEditable = !isReadOnly && !item.isLevel;
+              const descEditableAttrs = gxA11y.editableCellAttrs(descEditable, 'Description for ' + itemLabel);
+              html += '<td class="editable" data-field="description"' + (descEditableAttrs ? ' ' + descEditableAttrs : '') + '>' + esc(item.description || '') + '</td>';
+
+              const formulaEditable = !isReadOnly && !item.isLevel;
+              const formulaEditableAttrs = gxA11y.editableCellAttrs(formulaEditable, 'Formula for ' + itemLabel);
+              html += '<td class="editable formula-text" data-field="formula"' + (formulaEditableAttrs ? ' ' + formulaEditableAttrs : '') + '>' + esc(item.formula || '') + '</td>';
+
+              if (item.isLevel) {
+                html += '<td></td>';
+              } else {
+                const val = item.nullable || 'No';
+                html += '<td><select class="nullable-select" ' + (isReadOnly ? 'disabled ' : '') + 'data-field="nullable" ' + gxA11y.ariaLabelAttr('Nullable for ' + itemLabel) + '>' +
+                    '<option value="No" ' + (val === 'No' ? 'selected' : '') + '>No</option>' +
+                    '<option value="Yes" ' + (val === 'Yes' ? 'selected' : '') + '>Yes</option>' +
+                    '<option value="Managed" ' + (val === 'Managed' || val === 'Compatible' ? 'selected' : '') + '>Mng</option>' +
+                  '</select></td>';
+              }
+              html += '<td class="actions-cell">' + (!isReadOnly ? \`<button type="button" class="btn-del" data-action="delete-row" aria-label="Delete \${esc(item.name)}"><span aria-hidden="true">×</span></button>\` : '') + '</td>';
+              html += '</tr>';
+
               if (item.children && item.children.length > 0) {
-                collectVisibleRowIds(item.children, id, out);
+                renderLevel(item.children, levelNum + 1, id);
               }
             });
           }
 
-          function renderStructure(focusTarget) {
-            if (!currentData) return;
-            if (!currentData.children) {
-              contentEl.innerHTML = "<h1>No structure data available.</h1>";
-              return;
-            }
-            const target = focusTarget !== undefined ? focusTarget : getActiveFocusTarget();
-            let html = '<table class="tree-table"><thead><tr>';
-            html += '<th style="width: 40%">Name</th><th style="width: 20%">Type</th><th style="width: 20%">Description</th><th style="width: 15%">Formula</th><th style="width: 80px">Null</th><th class="actions-cell"></th>';
-            html += '</tr></thead><tbody>';
-            
-            function renderLevel(items, levelNum, parentId) {
-              items.forEach((item, index) => {
-                const id = (parentId ? parentId + '-' : '') + index;
-                if (filterText && !item.name.toLowerCase().includes(filterText)) {
-                   if (item.children) renderLevel(item.children, levelNum + 1, id);
-                   return;
-                }
+          renderLevel(currentData.children, 0, "");
+          html += '</tbody></table>';
+          contentEl.innerHTML = html;
+          restoreFocus(target);
+        }
 
-                const indentSpace = '<span class="indent"></span>'.repeat(levelNum);
-                const rowClass = item.isLevel ? 'level-row' : '';
-                
-                html += '<tr class="' + rowClass + '" data-id="' + id + '">';
-                
-                let iconHtml = item.isLevel ? icons.level : (item.isKey ? icons.key : icons.attr);
-                let iconClass = item.isLevel ? 'level-icon' : (item.isKey ? 'key-icon' : 'attr-icon');
-
-                const itemLabel = item.name || (item.isLevel ? 'Level' : 'Attribute');
-                const iconControl = !isReadOnly && !item.isLevel
-                  ? \`<button type="button" class="icon \${iconClass}" data-action="toggle-key" aria-pressed="\${item.isKey ? 'true' : 'false'}" aria-label="Toggle primary key for \${esc(item.name)}">\${iconHtml}</button>\`
-                  : \`<span class="icon \${iconClass}" aria-hidden="true">\${iconHtml}</span>\`;
-                const nameEditableAttrs = gxA11y.editableCellAttrs(!isReadOnly, 'Name for ' + itemLabel);
-                html += \`<td class="item-name-cell">\${indentSpace}\${iconControl}<span class="editable" data-field="name"\${nameEditableAttrs ? ' ' + nameEditableAttrs : ''}>\${esc(item.name)}</span></td>\`;
-
-                const typeDisabled = isReadOnly || item.isLevel ? " readonly" : "";
-                html += \`<td style="position: relative"><input type="text" list="gx-types" class="type-input" value="\${esc(item.type || '')}" data-field="type"\${typeDisabled} \${gxA11y.ariaLabelAttr('Type for ' + itemLabel)} autocomplete="off"/></td>\`;
-
-                const descEditable = !isReadOnly && !item.isLevel;
-                const descEditableAttrs = gxA11y.editableCellAttrs(descEditable, 'Description for ' + itemLabel);
-                html += '<td class="editable" data-field="description"' + (descEditableAttrs ? ' ' + descEditableAttrs : '') + '>' + esc(item.description || '') + '</td>';
-
-                const formulaEditable = !isReadOnly && !item.isLevel;
-                const formulaEditableAttrs = gxA11y.editableCellAttrs(formulaEditable, 'Formula for ' + itemLabel);
-                html += '<td class="editable formula-text" data-field="formula"' + (formulaEditableAttrs ? ' ' + formulaEditableAttrs : '') + '>' + esc(item.formula || '') + '</td>';
-
-                if (item.isLevel) {
-                  html += '<td></td>';
-                } else {
-                  const val = item.nullable || 'No';
-                  html += '<td><select class="nullable-select" ' + (isReadOnly ? 'disabled ' : '') + 'data-field="nullable" ' + gxA11y.ariaLabelAttr('Nullable for ' + itemLabel) + '>' +
-                      '<option value="No" ' + (val === 'No' ? 'selected' : '') + '>No</option>' +
-                      '<option value="Yes" ' + (val === 'Yes' ? 'selected' : '') + '>Yes</option>' +
-                      '<option value="Managed" ' + (val === 'Managed' || val === 'Compatible' ? 'selected' : '') + '>Mng</option>' +
-                    '</select></td>';
-                }
-                html += '<td class="actions-cell">' + (!isReadOnly ? \`<button type="button" class="btn-del" data-action="delete-row" aria-label="Delete \${esc(item.name)}"><span aria-hidden="true">×</span></button>\` : '') + '</td>';
-                html += '</tr>';
-                
-                if (item.children && item.children.length > 0) {
-                  renderLevel(item.children, levelNum + 1, id);
-                }
-              });
-            }
-
-            renderLevel(currentData.children, 0, "");
-            html += '</tbody></table>';
-            contentEl.innerHTML = html;
-            restoreFocus(target);
+        function getItemById(id) {
+          const parts = id.split('-').map(Number);
+          let current = currentData.children;
+          let target = null;
+          for (let i = 0; i < parts.length; i++) {
+            target = current[parts[i]];
+            if (i < parts.length - 1) current = target.children;
           }
+          return target;
+        }
 
-          function getItemById(id) {
-            const parts = id.split('-').map(Number);
-            let current = currentData.children;
-            let target = null;
-            for (let i = 0; i < parts.length; i++) {
-              target = current[parts[i]];
-              if (i < parts.length - 1) current = target.children;
-            }
-            return target;
+        function updateLocalData(id, field, value) {
+          if (isReadOnly) return;
+          const item = getItemById(id);
+          if (item) item[field] = value;
+        }
+
+        function toggleKey(id) {
+          if (isReadOnly) return;
+          const item = getItemById(id);
+          if (item && !item.isLevel) {
+            item.isKey = !item.isKey;
+            renderStructure({ rowId: id, action: 'toggle-key' });
           }
+        }
 
-          function updateLocalData(id, field, value) {
-            if (isReadOnly) return;
-            const item = getItemById(id);
-            if (item) item[field] = value;
+        function addRow(isLevel) {
+          if (isReadOnly || !currentData) return;
+          if (!Array.isArray(currentData.children)) currentData.children = [];
+          const newItem = {
+            name: isLevel ? 'NewLevel' : 'NewAttribute',
+            isLevel: isLevel, isKey: false,
+            type: isLevel ? '' : 'Character(20)',
+            description: '', formula: '', nullable: 'No', children: []
+          };
+          currentData.children.push(newItem);
+          const newRowId = String(currentData.children.length - 1);
+          renderStructure({ rowId: newRowId, field: 'name' });
+        }
+
+        function deleteRow(id) {
+          if (isReadOnly || !currentData || !Array.isArray(currentData.children)) return;
+          const beforeIds = [];
+          collectVisibleRowIds(currentData.children, '', beforeIds);
+          const deletedIndex = beforeIds.indexOf(id);
+
+          const parts = id.split('-').map(Number);
+          let current = currentData.children;
+          for (let i = 0; i < parts.length - 1; i++) {
+            current = current[parts[i]].children;
           }
+          current.splice(parts[parts.length - 1], 1);
 
-          function toggleKey(id) {
-            if (isReadOnly) return;
-            const item = getItemById(id);
-            if (item && !item.isLevel) {
-              item.isKey = !item.isKey;
-              renderStructure({ rowId: id, action: 'toggle-key' });
-            }
+          const afterIds = [];
+          collectVisibleRowIds(currentData.children, '', afterIds);
+          let focusTarget;
+          if (afterIds.length === 0) {
+            focusTarget = { elementId: 'btn-add-attr' };
+          } else {
+            const nextIndex = deletedIndex >= 0 && deletedIndex < afterIds.length
+              ? deletedIndex
+              : afterIds.length - 1;
+            focusTarget = { rowId: afterIds[nextIndex], action: 'delete-row' };
           }
+          renderStructure(focusTarget);
+        }
 
-          function addRow(isLevel) {
-            if (isReadOnly || !currentData) return;
-            if (!Array.isArray(currentData.children)) currentData.children = [];
-            const newItem = {
-              name: isLevel ? 'NewLevel' : 'NewAttribute',
-              isLevel: isLevel, isKey: false,
-              type: isLevel ? '' : 'Character(20)',
-              description: '', formula: '', nullable: 'No', children: []
-            };
-            currentData.children.push(newItem);
-            const newRowId = String(currentData.children.length - 1);
-            renderStructure({ rowId: newRowId, field: 'name' });
-          }
-
-          function deleteRow(id) {
-            if (isReadOnly || !currentData || !Array.isArray(currentData.children)) return;
-            const beforeIds = [];
-            collectVisibleRowIds(currentData.children, '', beforeIds);
-            const deletedIndex = beforeIds.indexOf(id);
-
-            const parts = id.split('-').map(Number);
-            let current = currentData.children;
-            for (let i = 0; i < parts.length - 1; i++) {
-              current = current[parts[i]].children;
-            }
-            current.splice(parts[parts.length - 1], 1);
-
-            const afterIds = [];
-            collectVisibleRowIds(currentData.children, '', afterIds);
-            let focusTarget;
-            if (afterIds.length === 0) {
-              focusTarget = { elementId: 'btn-add-attr' };
-            } else {
-              const nextIndex = deletedIndex >= 0 && deletedIndex < afterIds.length
-                ? deletedIndex
-                : afterIds.length - 1;
-              focusTarget = { rowId: afterIds[nextIndex], action: 'delete-row' };
-            }
-            renderStructure(focusTarget);
-          }
-
-          function requestSave() {
-            if (isReadOnly) return;
-            setStatus('Saving...', '');
-            vscode.postMessage({ command: 'save', structure: currentData });
-          }
-        </script>
-      </body>
-      </html>
-    `;
+        function requestSave() {
+          if (isReadOnly) return;
+          setStatus('Saving...', '');
+          vscode.postMessage({ command: 'save', structure: currentData });
+        }
+      </script>`,
+    });
   }
 }

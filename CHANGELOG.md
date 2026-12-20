@@ -11,6 +11,8 @@
 
 ### Fixed
 
+- **Nexus IDE webviews now render through a shared `renderWebviewShell()` helper with WCAG 2.2 Level A document semantics.** Added `renderWebviewShell()` (with required `lang`, escaped `<title>`, `<main>` landmark, and `.sr-only` utility) in `src/nexus-ide/src/utils/webviewHtml.ts`, updated `messagePage()` and all six webviews (`LayoutView`, `DiagramView`, `PropertiesView`, `HistoryView`, `IndexView`, `StructureView`) to use it, replaced raw `<h1>` loading/error fragments in `LayoutView` with `pt-BR` `messagePage()` documents, standardized heading hierarchies starting at `<h1>`, added `<caption>` and `scope="col"` (plus a visually hidden `Actions` header) to data tables, and marked purely decorative SVGs and toolbar emojis `aria-hidden="true"`.
+
 ### Internal
 
 ## v4.10.0 - 2026-12-19

@@ -9,6 +9,7 @@ import {
   liveRegionMarkup,
   liveRegionScript,
   messagePage,
+  renderWebviewShell,
   scriptNonceCsp,
   webviewBaseStyles,
   webviewA11yClientScript,
@@ -104,123 +105,129 @@ export class PropertiesView {
           }
         });
       } else {
-        this.currentPanel.webview.html = messagePage(formatMcpErrorMessage("Properties Error:", result));
+        this.currentPanel.webview.html = messagePage(
+          formatMcpErrorMessage("Properties Error:", result),
+          { lang: "en", title: `${controlName || target} - Properties Error` },
+        );
       }
     } catch (e) {
-      this.currentPanel.webview.html = messagePage(formatMcpErrorMessage("Critical Error:", e));
+      this.currentPanel.webview.html = messagePage(
+        formatMcpErrorMessage("Critical Error:", e),
+        { lang: "en", title: `${controlName || target} - Properties Error` },
+      );
     }
   }
 
   /** Exported for testing. */
   static getHtml(target: string, controlName: string | null, cspSource: string, nonce = createNonce()): string {
-    return `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
-        <style>
-          ${flexShellCss()}
-          ${webviewBaseStyles()}
-          ${accessibleControlsCss()}
-          .props-header { padding: 10px 10px 6px; border-bottom: 1px solid var(--nexus-border); }
-          .props-header h3 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
-          #status { margin-left: auto; font-size: 12px; color: var(--nexus-muted-fg); }
-          #status.error { color: var(--nexus-status-error); }
-          #status.success { color: var(--nexus-status-success); }
-          #props { padding: 0 10px 10px; }
-          .prop-row { display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 6px 0; border-bottom: 1px solid var(--nexus-border); align-items: center; }
-          .prop-name { flex: 1 1 120px; font-weight: bold; font-size: 12px; color: var(--nexus-fg); overflow-wrap: anywhere; cursor: pointer; }
-          .prop-value { flex: 1 1 140px; min-width: 0; }
-          input, select {
-            width: 100%; box-sizing: border-box;
-            background: var(--nexus-input-bg); color: var(--nexus-input-fg);
-            border: 1px solid var(--nexus-input-border);
-            padding: 3px 6px; border-radius: 2px; font-family: inherit; font-size: 12px;
-          }
-          input:focus, select:focus {
-            border-color: var(--nexus-focus);
-            outline: 1px solid var(--nexus-focus);
-            outline-offset: -1px;
-          }
-        </style>
-      </head>
-      <body>
-        <div class="webview-header props-header">
-          <h3>${escapeHtml(controlName || target)}</h3>
+    const headingText = controlName || target;
+    return renderWebviewShell({
+      lang: "en",
+      title: `${headingText} - Properties`,
+      csp: scriptNonceCsp(cspSource, nonce),
+      styles: `
+        ${flexShellCss()}
+        ${webviewBaseStyles()}
+        ${accessibleControlsCss()}
+        .props-header { padding: 10px 10px 6px; border-bottom: 1px solid var(--nexus-border); }
+        .props-header h1 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+        #status { margin-left: auto; font-size: 12px; color: var(--nexus-muted-fg); }
+        #status.error { color: var(--nexus-status-error); }
+        #status.success { color: var(--nexus-status-success); }
+        #props { padding: 0 10px 10px; }
+        .prop-row { display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 6px 0; border-bottom: 1px solid var(--nexus-border); align-items: center; }
+        .prop-name { flex: 1 1 120px; font-weight: bold; font-size: 12px; color: var(--nexus-fg); overflow-wrap: anywhere; cursor: pointer; }
+        .prop-value { flex: 1 1 140px; min-width: 0; }
+        input, select {
+          width: 100%; box-sizing: border-box;
+          background: var(--nexus-input-bg); color: var(--nexus-input-fg);
+          border: 1px solid var(--nexus-input-border);
+          padding: 3px 6px; border-radius: 2px; font-family: inherit; font-size: 12px;
+        }
+        input:focus, select:focus {
+          border-color: var(--nexus-focus);
+          outline: 1px solid var(--nexus-focus);
+          outline-offset: -1px;
+        }
+      `,
+      headerHtml: `
+        <header class="webview-header props-header">
+          <h1>${escapeHtml(headingText)}</h1>
           <div id="status">Loading...</div>
-        </div>
-        ${liveRegionMarkup()}
-        <div id="props" class="webview-main">Loading...</div>
-        <script nonce="${nonce}">
-          const vscode = acquireVsCodeApi();
-          ${webviewA11yClientScript()}
-          ${liveRegionScript()}
+        </header>
+      `,
+      bodyPrefix: liveRegionMarkup(),
+      mainId: "props",
+      mainClass: "webview-main",
+      bodyHtml: "Loading...",
+      scripts: `<script nonce="${nonce}">
+        const vscode = acquireVsCodeApi();
+        ${webviewA11yClientScript()}
+        ${liveRegionScript()}
 
-          function setStatus(text, type, announceText) {
-            const el = document.getElementById('status');
-            if (el) {
-              el.innerText = text;
-              el.className = type || '';
-            }
-            announceLive(announceText || text, type === 'error' ? 'assertive' : 'polite');
+        function setStatus(text, type, announceText) {
+          const el = document.getElementById('status');
+          if (el) {
+            el.innerText = text;
+            el.className = type || '';
           }
+          announceLive(announceText || text, type === 'error' ? 'assertive' : 'polite');
+        }
 
-          announceLive('Loading properties...', 'polite');
+        announceLive('Loading properties...', 'polite');
 
-          window.addEventListener('message', event => {
-            const data = event.data;
-            if (data.type === 'update') {
-              const container = document.getElementById('props');
-              container.innerHTML = '';
-              const properties = Array.isArray(data.properties) ? data.properties : [];
-              if (properties.length === 0) {
-                const empty = document.createElement('p');
-                empty.innerText = 'No properties available.';
-                container.appendChild(empty);
-                setStatus('Empty', '', 'No properties available.');
-                return;
-              }
-              properties.forEach((p, index) => {
-                const controlId = gxA11y.createControlId('prop', p.name, index);
-                let control;
-                if (p.options) {
-                  const select = document.createElement('select');
-                  p.options.forEach(opt => {
-                    const o = document.createElement('option');
-                    o.value = opt;
-                    o.innerText = opt;
-                    if (opt === p.value) o.selected = true;
-                    select.appendChild(o);
-                  });
-                  select.addEventListener('change', () => {
-                    setStatus('Saving...', '', 'Saving ' + p.name + '...');
-                    vscode.postMessage({ command: 'setProperty', name: p.name, value: select.value });
-                  });
-                  control = select;
-                } else {
-                  const input = document.createElement('input');
-                  input.value = p.value ?? '';
-                  input.addEventListener('blur', () => {
-                    setStatus('Saving...', '', 'Saving ' + p.name + '...');
-                    vscode.postMessage({ command: 'setProperty', name: p.name, value: input.value });
-                  });
-                  control = input;
-                }
-
-                container.appendChild(gxA11y.createLabeledPropertyRow(controlId, p.name, control));
-              });
-              setStatus('Loaded', 'success', properties.length + (properties.length === 1 ? ' property loaded.' : ' properties loaded.'));
-            } else if (data.type === 'saveSuccess') {
-              setStatus('Saved', 'success', data.name ? 'Saved ' + data.name : 'Saved');
-            } else if (data.type === 'saveError') {
-              setStatus('Error', 'error', data.message || (data.name ? 'Failed to save ' + data.name : 'Save failed'));
-            } else if (data.type === 'error') {
-              setStatus('Error', 'error', data.message || 'Failed to load properties');
+        window.addEventListener('message', event => {
+          const data = event.data;
+          if (data.type === 'update') {
+            const container = document.getElementById('props');
+            container.innerHTML = '';
+            const properties = Array.isArray(data.properties) ? data.properties : [];
+            if (properties.length === 0) {
+              const empty = document.createElement('p');
+              empty.innerText = 'No properties available.';
+              container.appendChild(empty);
+              setStatus('Empty', '', 'No properties available.');
+              return;
             }
-          });
-        </script>
-      </body>
-      </html>
-    `;
+            properties.forEach((p, index) => {
+              const controlId = gxA11y.createControlId('prop', p.name, index);
+              let control;
+              if (p.options) {
+                const select = document.createElement('select');
+                p.options.forEach(opt => {
+                  const o = document.createElement('option');
+                  o.value = opt;
+                  o.innerText = opt;
+                  if (opt === p.value) o.selected = true;
+                  select.appendChild(o);
+                });
+                select.addEventListener('change', () => {
+                  setStatus('Saving...', '', 'Saving ' + p.name + '...');
+                  vscode.postMessage({ command: 'setProperty', name: p.name, value: select.value });
+                });
+                control = select;
+              } else {
+                const input = document.createElement('input');
+                input.value = p.value ?? '';
+                input.addEventListener('blur', () => {
+                  setStatus('Saving...', '', 'Saving ' + p.name + '...');
+                  vscode.postMessage({ command: 'setProperty', name: p.name, value: input.value });
+                });
+                control = input;
+              }
+
+              container.appendChild(gxA11y.createLabeledPropertyRow(controlId, p.name, control));
+            });
+            setStatus('Loaded', 'success', properties.length + (properties.length === 1 ? ' property loaded.' : ' properties loaded.'));
+          } else if (data.type === 'saveSuccess') {
+            setStatus('Saved', 'success', data.name ? 'Saved ' + data.name : 'Saved');
+          } else if (data.type === 'saveError') {
+            setStatus('Error', 'error', data.message || (data.name ? 'Failed to save ' + data.name : 'Save failed'));
+          } else if (data.type === 'error') {
+            setStatus('Error', 'error', data.message || 'Failed to load properties');
+          }
+        });
+      </script>`,
+    });
   }
 }
