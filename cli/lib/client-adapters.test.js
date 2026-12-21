@@ -6,6 +6,7 @@ const os = require('node:os');
 const {
     getClientAdapter,
     McpServersJsonAdapter,
+    CopilotCliAdapter,
     VsCodeServersAdapter,
     OpenCodeJsoncAdapter,
     CodexTomlAdapter,
@@ -13,11 +14,13 @@ const {
 } = require('./client-adapters');
 const {
     generateNeutralConfig,
-    applyLauncherConfigOrExit
+    applyLauncherConfigOrExit,
+    readClientCommandEntry
 } = require('./config');
 
 test('getClientAdapter returns correct strategy for each format', () => {
     assert.ok(getClientAdapter('mcpServers') instanceof McpServersJsonAdapter);
+    assert.ok(getClientAdapter('copilot-cli') instanceof CopilotCliAdapter);
     assert.ok(getClientAdapter('vscode-servers') instanceof VsCodeServersAdapter);
     assert.ok(getClientAdapter('opencode') instanceof OpenCodeJsoncAdapter);
     assert.ok(getClientAdapter('codex-toml') instanceof CodexTomlAdapter);
@@ -51,6 +54,55 @@ test('ClientConfigManager applies and reads mcpServers format cleanly without GX
         const readEntry = manager.read(client, 'genexus18mcp');
         assert.ok(readEntry);
         assert.equal(readEntry.command, 'node');
+
+        const wasRemoved = manager.remove(client, { serverName: 'genexus18mcp' });
+        assert.equal(wasRemoved, true);
+
+        const afterRemove = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+        assert.equal(afterRemove.mcpServers.genexus18mcp, undefined);
+    } finally {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { }
+    }
+});
+
+test('ClientConfigManager applies, reads, and removes copilot-cli format cleanly', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gx-cli-copilot-test-'));
+    const configPath = path.join(tmpDir, 'mcp-config.json');
+    const client = { id: 'copilot-cli', name: 'GitHub Copilot CLI', format: 'copilot-cli', path: configPath };
+    const launcher = { command: 'npx.cmd', args: ['-y', 'genexus-mcp@latest'] };
+
+    try {
+        const manager = new ClientConfigManager();
+        // Decoupled default
+        manager.apply(client, launcher, 'C:\\MyKb\\config.json', { serverName: 'genexus18mcp' });
+
+        let parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+        assert.ok(parsed.mcpServers);
+        assert.deepEqual(parsed.mcpServers.genexus18mcp, {
+            type: 'local',
+            command: 'npx.cmd',
+            args: ['-y', 'genexus-mcp@latest'],
+            tools: ['*']
+        });
+
+        // With globalConfig: true
+        manager.apply(client, launcher, 'C:\\MyKb\\config.json', { serverName: 'genexus18mcp', globalConfig: true, force: true });
+        parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+        assert.equal(parsed.mcpServers.genexus18mcp.type, 'local');
+        assert.deepEqual(parsed.mcpServers.genexus18mcp.tools, ['*']);
+        assert.equal(parsed.mcpServers.genexus18mcp.env.GX_CONFIG_PATH, 'C:\\MyKb\\config.json');
+
+        const readEntry = manager.read(client, 'genexus18mcp');
+        assert.ok(readEntry);
+        assert.equal(readEntry.command, 'npx.cmd');
+        assert.deepEqual(readEntry.args, ['-y', 'genexus-mcp@latest']);
+        assert.equal(readEntry.env.GX_CONFIG_PATH, 'C:\\MyKb\\config.json');
+
+        const cmdEntry = readClientCommandEntry(client, 'genexus18mcp');
+        assert.ok(cmdEntry);
+        assert.equal(cmdEntry.command, 'npx.cmd');
+        assert.equal(cmdEntry.type, 'local');
+        assert.deepEqual(cmdEntry.raw.tools, ['*']);
 
         const wasRemoved = manager.remove(client, { serverName: 'genexus18mcp' });
         assert.equal(wasRemoved, true);
@@ -164,6 +216,7 @@ test('all client adapters preserve unrelated servers and emit no structural KB o
         { format: 'mcpServers', file: 'claude.json', root: { mcpServers: { unrelated: { command: 'other' } } } },
         { format: 'mcpServers', file: 'gemini.json', root: { mcpServers: { unrelated: { command: 'other' } } } },
         { format: 'mcpServers', file: 'antigravity.json', root: { mcpServers: { unrelated: { command: 'other' } } } },
+        { format: 'copilot-cli', file: 'mcp-config.json', root: { mcpServers: { unrelated: { type: 'local', command: 'other', tools: ['*'] } } } },
         { format: 'vscode-servers', file: 'vscode.json', root: { servers: { unrelated: { type: 'stdio', command: 'other' } } } },
         { format: 'opencode', file: 'opencode.json', root: { $schema: 'custom', mcp: { unrelated: { type: 'local', command: ['other'] } } } },
         { format: 'codex-toml', file: 'config.toml', root: '[mcp_servers.unrelated]\ncommand = "other"\n' }

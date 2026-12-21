@@ -3686,3 +3686,166 @@ test('init --pin registers the pinned launcher through the init flow too', () =>
         removeTempPath(tempRoot, { recursive: true, force: true });
     }
 });
+
+test('clients detects, registers, preserves unrelated servers, and removes Windsurf', () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'genexus-mcp-windsurf-'));
+    try {
+        const env = sandboxHomeEnv(tempRoot);
+        const cfgPath = path.join(tempRoot, 'config.json');
+        fs.writeFileSync(cfgPath, JSON.stringify({ Environment: { KBPath: tempRoot } }));
+
+        const windsurfDir = path.join(tempRoot, '.codeium', 'windsurf');
+        const windsurfCfg = path.join(windsurfDir, 'mcp_config.json');
+        fs.mkdirSync(windsurfDir, { recursive: true });
+
+        const detected = runCli(['clients', '--format', 'json'], { env });
+        assert.equal(detected.status, 0);
+        const row = JSON.parse(detected.stdout).ok.clients.find((c) => c.id === 'windsurf');
+        assert.ok(row, 'windsurf should be listed');
+        assert.equal(row.installed, true);
+        assert.equal(row.registered, false);
+        assert.equal(row.configPath, windsurfCfg);
+
+        // Pre-populate unrelated server to verify preservation
+        fs.writeFileSync(windsurfCfg, JSON.stringify({
+            mcpServers: { other: { command: 'other-mcp', args: ['--stdio'] } }
+        }, null, 2));
+
+        const added = runCli(['clients', 'add', '--clients', 'windsurf', '--format', 'json'], {
+            env: { ...env, GX_CONFIG_PATH: cfgPath }
+        });
+        assert.equal(added.status, 0, added.stderr + added.stdout);
+        assert.ok(JSON.parse(added.stdout).ok.patchedClients.includes('Windsurf'));
+
+        const written = JSON.parse(fs.readFileSync(windsurfCfg, 'utf8'));
+        assert.deepEqual(written.mcpServers.other, { command: 'other-mcp', args: ['--stdio'] });
+        assert.ok(written.mcpServers.genexus18mcp);
+
+        const listed = runCli(['clients', '--format', 'json'], { env });
+        const rowAfter = JSON.parse(listed.stdout).ok.clients.find((c) => c.id === 'windsurf');
+        assert.equal(rowAfter.registered, true);
+
+        const removed = runCli(['clients', 'remove', '--clients', 'windsurf', '--format', 'json'], {
+            env: { ...env, GX_CONFIG_PATH: cfgPath }
+        });
+        assert.equal(removed.status, 0);
+        const afterRemove = JSON.parse(fs.readFileSync(windsurfCfg, 'utf8'));
+        assert.equal(afterRemove.mcpServers.genexus18mcp, undefined);
+        assert.deepEqual(afterRemove.mcpServers.other, { command: 'other-mcp', args: ['--stdio'] });
+    } finally {
+        removeTempPath(tempRoot, { recursive: true, force: true });
+    }
+});
+
+test('clients detects Cline only via globalStorage/saoudrizwan.claude-dev and registers cleanly', () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'genexus-mcp-cline-'));
+    try {
+        const env = sandboxHomeEnv(tempRoot);
+        const cfgPath = path.join(tempRoot, 'config.json');
+        fs.writeFileSync(cfgPath, JSON.stringify({ Environment: { KBPath: tempRoot } }));
+
+        const vscodeUser = process.platform === 'win32'
+            ? path.join(env.APPDATA, 'Code', 'User')
+            : process.platform === 'darwin'
+                ? path.join(env.HOME, 'Library', 'Application Support', 'Code', 'User')
+                : path.join(env.XDG_CONFIG_HOME, 'Code', 'User');
+
+        // VS Code installed alone must NOT false-positive Cline
+        fs.mkdirSync(vscodeUser, { recursive: true });
+        const vscodeOnly = runCli(['clients', '--format', 'json'], { env });
+        assert.equal(vscodeOnly.status, 0);
+        const vscodeOnlyClients = JSON.parse(vscodeOnly.stdout).ok.clients;
+        assert.equal(vscodeOnlyClients.find((c) => c.id === 'vscode').installed, true);
+        assert.equal(vscodeOnlyClients.find((c) => c.id === 'cline').installed, false, 'VS Code alone must not detect Cline');
+
+        // Creating the Cline extension storage directory detects Cline
+        const clineStorage = path.join(vscodeUser, 'globalStorage', 'saoudrizwan.claude-dev');
+        const clineCfg = path.join(clineStorage, 'settings', 'cline_mcp_settings.json');
+        fs.mkdirSync(path.dirname(clineCfg), { recursive: true });
+        fs.writeFileSync(clineCfg, JSON.stringify({
+            mcpServers: { other: { command: 'other-cline-mcp', args: [] } }
+        }, null, 2));
+
+        const detected = runCli(['clients', '--format', 'json'], { env });
+        assert.equal(detected.status, 0);
+        const clineRow = JSON.parse(detected.stdout).ok.clients.find((c) => c.id === 'cline');
+        assert.equal(clineRow.installed, true);
+        assert.equal(clineRow.registered, false);
+        assert.equal(clineRow.configPath, clineCfg);
+
+        const added = runCli(['clients', 'add', '--clients', 'cline', '--format', 'json'], {
+            env: { ...env, GX_CONFIG_PATH: cfgPath }
+        });
+        assert.equal(added.status, 0, added.stderr + added.stdout);
+        assert.ok(JSON.parse(added.stdout).ok.patchedClients.includes('Cline'));
+
+        const written = JSON.parse(fs.readFileSync(clineCfg, 'utf8'));
+        assert.deepEqual(written.mcpServers.other, { command: 'other-cline-mcp', args: [] });
+        assert.ok(written.mcpServers.genexus18mcp);
+
+        const listed = runCli(['clients', '--format', 'json'], { env });
+        assert.equal(JSON.parse(listed.stdout).ok.clients.find((c) => c.id === 'cline').registered, true);
+
+        const removed = runCli(['clients', 'remove', '--clients', 'cline', '--format', 'json'], {
+            env: { ...env, GX_CONFIG_PATH: cfgPath }
+        });
+        assert.equal(removed.status, 0);
+        const afterRemove = JSON.parse(fs.readFileSync(clineCfg, 'utf8'));
+        assert.equal(afterRemove.mcpServers.genexus18mcp, undefined);
+        assert.deepEqual(afterRemove.mcpServers.other, { command: 'other-cline-mcp', args: [] });
+    } finally {
+        removeTempPath(tempRoot, { recursive: true, force: true });
+    }
+});
+
+test('clients detects, registers with local type and tools wildcard, and removes GitHub Copilot CLI', () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'genexus-mcp-copilot-cli-'));
+    try {
+        const env = sandboxHomeEnv(tempRoot);
+        const cfgPath = path.join(tempRoot, 'config.json');
+        fs.writeFileSync(cfgPath, JSON.stringify({ Environment: { KBPath: tempRoot } }));
+
+        const copilotDir = path.join(tempRoot, '.copilot');
+        const copilotCfg = path.join(copilotDir, 'mcp-config.json');
+        fs.mkdirSync(copilotDir, { recursive: true });
+
+        const detected = runCli(['clients', '--format', 'json'], { env });
+        assert.equal(detected.status, 0);
+        const row = JSON.parse(detected.stdout).ok.clients.find((c) => c.id === 'copilot-cli');
+        assert.ok(row, 'copilot-cli should be listed');
+        assert.equal(row.installed, true);
+        assert.equal(row.registered, false);
+        assert.equal(row.configPath, copilotCfg);
+
+        fs.writeFileSync(copilotCfg, JSON.stringify({
+            mcpServers: { other: { type: 'local', command: 'other-cli', args: [], tools: ['*'] } }
+        }, null, 2));
+
+        const added = runCli(['clients', 'add', '--clients', 'copilot-cli', '--format', 'json'], {
+            env: { ...env, GX_CONFIG_PATH: cfgPath }
+        });
+        assert.equal(added.status, 0, added.stderr + added.stdout);
+        assert.ok(JSON.parse(added.stdout).ok.patchedClients.includes('GitHub Copilot CLI'));
+
+        const written = JSON.parse(fs.readFileSync(copilotCfg, 'utf8'));
+        assert.deepEqual(written.mcpServers.other, { type: 'local', command: 'other-cli', args: [], tools: ['*'] });
+        assert.equal(written.mcpServers.genexus18mcp.type, 'local');
+        assert.deepEqual(written.mcpServers.genexus18mcp.tools, ['*']);
+        assert.ok(written.mcpServers.genexus18mcp.command);
+
+        const listed = runCli(['clients', '--format', 'json'], { env });
+        const rowAfter = JSON.parse(listed.stdout).ok.clients.find((c) => c.id === 'copilot-cli');
+        assert.equal(rowAfter.registered, true);
+        assert.equal(rowAfter.command, written.mcpServers.genexus18mcp.command);
+
+        const removed = runCli(['clients', 'remove', '--clients', 'copilot-cli', '--format', 'json'], {
+            env: { ...env, GX_CONFIG_PATH: cfgPath }
+        });
+        assert.equal(removed.status, 0);
+        const afterRemove = JSON.parse(fs.readFileSync(copilotCfg, 'utf8'));
+        assert.equal(afterRemove.mcpServers.genexus18mcp, undefined);
+        assert.deepEqual(afterRemove.mcpServers.other, { type: 'local', command: 'other-cli', args: [], tools: ['*'] });
+    } finally {
+        removeTempPath(tempRoot, { recursive: true, force: true });
+    }
+});
