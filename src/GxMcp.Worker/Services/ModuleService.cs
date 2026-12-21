@@ -475,7 +475,7 @@ namespace GxMcp.Worker.Services
                 KnowledgeBase kb = _kb != null ? _kb.GetKB() as KnowledgeBase : null;
                 if (kb == null) return -1;
                 int count = 0;
-                foreach (KBObject obj in kb.DesignModel.Objects.GetAll())
+                foreach (KBObject obj in kb.DesignModel.Objects.GetAll(global::Artech.Architecture.Common.KBObjectClasses.Module))
                 {
                     if (obj != null && string.Equals(obj.TypeDescriptor != null ? obj.TypeDescriptor.Name : null, "Module", StringComparison.OrdinalIgnoreCase))
                         count++;
@@ -918,7 +918,7 @@ namespace GxMcp.Worker.Services
             try
             {
                 var modules = new Dictionary<string, JObject>(StringComparer.OrdinalIgnoreCase);
-                foreach (KBObject obj in kb.DesignModel.Objects.GetAll())
+                foreach (KBObject obj in kb.DesignModel.Objects.GetAll(global::Artech.Architecture.Common.KBObjectClasses.Module))
                 {
                     if (obj == null || !string.Equals(obj.TypeDescriptor?.Name, "Module", StringComparison.OrdinalIgnoreCase)) continue;
                     string guid = SafeString(() => obj.Guid == Guid.Empty ? string.Empty : obj.Guid.ToString());

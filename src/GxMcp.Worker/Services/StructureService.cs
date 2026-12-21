@@ -149,14 +149,6 @@ namespace GxMcp.Worker.Services
                     target: targetName, extra: new JObject { ["persisted"] = false });
 
                 JArray before = _visualStructureService.SerializeVisualLevel(trn.Structure.Root);
-                TransactionSnapshot snapshot;
-                try { snapshot = CaptureTransactionSnapshot(trn); }
-                catch (Exception ex)
-                {
-                    return Models.McpResponse.Err(code: "SnapshotFailed", message: ex.Message,
-                        hint: "No structure write was attempted because a lossless snapshot could not be captured.",
-                        target: targetName, extra: new JObject { ["persisted"] = false });
-                }
                 string versionBefore = WriteService.ComputeVersionToken(trn);
                 if (!string.IsNullOrWhiteSpace(expectedVersion)
                     && !string.Equals(expectedVersion, versionBefore, StringComparison.Ordinal))
@@ -184,6 +176,15 @@ namespace GxMcp.Worker.Services
                         ["diff"] = previewDiff,
                         ["implicitLifecycleActions"] = new JArray()
                     });
+
+                TransactionSnapshot snapshot;
+                try { snapshot = CaptureTransactionSnapshot(trn); }
+                catch (Exception ex)
+                {
+                    return Models.McpResponse.Err(code: "SnapshotFailed", message: ex.Message,
+                        hint: "No structure write was attempted because a lossless snapshot could not be captured.",
+                        target: targetName, extra: new JObject { ["persisted"] = false });
+                }
 
                 bool committed = false;
                 try
@@ -1273,8 +1274,10 @@ namespace GxMcp.Worker.Services
             if (attribute == null) return memberships;
             var kb = _objectService.GetKbService().GetKB();
             if (kb == null) return memberships;
+            Guid groupTypeGuid = ObjectService.ResolveObjectTypeGuid("Group");
+            if (groupTypeGuid == Guid.Empty) return memberships;
 
-            foreach (KBObject candidate in kb.DesignModel.Objects.GetAll())
+            foreach (KBObject candidate in kb.DesignModel.Objects.GetAll(groupTypeGuid))
             {
                 var group = candidate as Group;
                 if (group == null) continue;
@@ -1423,7 +1426,9 @@ namespace GxMcp.Worker.Services
             if (trn?.Model?.Objects == null || ids == null) return false;
             try
             {
-                foreach (var obj in ((System.Collections.IEnumerable)trn.Model.Objects.GetAll()).Cast<KBObject>())
+                Guid attributeTypeGuid = ObjectService.ResolveObjectTypeGuid("Attribute");
+                if (attributeTypeGuid == Guid.Empty) return false;
+                foreach (var obj in ((System.Collections.IEnumerable)trn.Model.Objects.GetAll(attributeTypeGuid)).Cast<KBObject>())
                 {
                     if (obj is Artech.Genexus.Common.Objects.Attribute attribute)
                         ids.Add(attribute.Guid);
@@ -1763,9 +1768,11 @@ namespace GxMcp.Worker.Services
         private static void RemoveOrphanedGlobalAttributes(Transaction trn, TransactionSnapshot snapshot)
         {
             if (trn?.Model?.Objects == null || snapshot == null || !snapshot.GlobalAttributeIdsCaptured) return;
+            Guid attributeTypeGuid = ObjectService.ResolveObjectTypeGuid("Attribute");
+            if (attributeTypeGuid == Guid.Empty) return;
             var referenced = new HashSet<Guid>();
             CollectReferencedGlobalAttributes(trn.Structure?.Root, referenced);
-            var all = ((System.Collections.IEnumerable)trn.Model.Objects.GetAll())
+            var all = ((System.Collections.IEnumerable)trn.Model.Objects.GetAll(attributeTypeGuid))
                 .Cast<KBObject>()
                 .OfType<Artech.Genexus.Common.Objects.Attribute>()
                 .ToList();
