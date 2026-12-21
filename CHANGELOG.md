@@ -15,6 +15,8 @@
 
 ### Internal
 
+- Consolidated `LogRedaction` and `SafePathSegment` into single linked source files under `src/GxMcp.Shared/` (`GxMcp.Common`) compiled into `GxMcp.Gateway`, `GxMcp.Worker`, and `GxMcp.SharedHost.TestHost`, removing the duplicated Gateway/Worker copies and redundant cross-assembly drift tests.
+
 ## v4.10.0 - 2026-12-19
 
 
