@@ -14,25 +14,39 @@ on:
 
 permissions:
   contents: read
-  checks: read
-  id-token: write
 
 concurrency:
   group: release-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      commit: ${{ steps.source.outputs.commit }}
+      name: ${{ steps.pkg.outputs.name }}
+      version: ${{ steps.pkg.outputs.version }}
+      modern: ${{ steps.pkg.outputs.modern }}
+      already_published: ${{ steps.npm_check.outputs.already_published }}
     steps:
       - name: Resolve tag
         id: tag
         shell: bash
+        env:
+          RAW_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -euo pipefail
-          TAG="${{ github.event.release.tag_name || inputs.tag }}"
+          TAG="$RAW_TAG"
           if [[ -z "$TAG" ]]; then
             echo "::error::No release tag resolved from event or workflow_dispatch input."
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Invalid release tag format: '$TAG'."
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -81,19 +95,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not read check runs for the release commit.' }
           ./scripts/ci/verify-release-commit.ps1 -Commit $env:RELEASE_COMMIT -Tag $env:RELEASE_TAG -CheckRunsPath $runs
 
-      - name: Upgrade npm for Trusted Publishing
-        run: |
-          npm install -g npm@11.16.0
-          npm --version
-
       - name: Resolve package metadata
         id: pkg
         shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           NAME="$(node -p "require('./package.json').name")"
           VERSION="$(node -p "require('./package.json').version")"
-          TAG="${{ steps.tag.outputs.tag }}"
+          TAG="$RELEASE_TAG"
           EXPECTED="v$VERSION"
           if [[ "$TAG" != "$EXPECTED" ]]; then
             echo "::error::Release tag $TAG does not match package.json version $EXPECTED."
@@ -111,15 +122,16 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+          MODERN_RELEASE: ${{ steps.pkg.outputs.modern }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.tag.outputs.tag }}"
-          VERSION="${{ steps.pkg.outputs.version }}"
           VSIX="nexus-ide-${VERSION}.vsix"
           CHECKSUM_REQUIRED=false
           VSIX_REQUIRED=false
           MODERN_ASSETS=false
-          if [[ "${{ steps.pkg.outputs.modern }}" == "true" ]]; then CHECKSUM_REQUIRED=true; VSIX_REQUIRED=true; MODERN_ASSETS=true; fi
+          if [[ "$MODERN_RELEASE" == "true" ]]; then CHECKSUM_REQUIRED=true; VSIX_REQUIRED=true; MODERN_ASSETS=true; fi
           RELEASE_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
           jq -e \
             --arg tag "$TAG" \
@@ -143,16 +155,21 @@ jobs:
       - name: Check npm registry
         id: npm_check
         shell: bash
+        env:
+          PACKAGE_NAME: ${{ steps.pkg.outputs.name }}
+          PACKAGE_VERSION: ${{ steps.pkg.outputs.version }}
+          MODERN_RELEASE: ${{ steps.pkg.outputs.modern }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           set -euo pipefail
           CHECK_STARTED_EPOCH="$(date +%s)"
-          OBSERVED_JSON="$(npm view "${{ steps.pkg.outputs.name }}@${{ steps.pkg.outputs.version }}" version gitHead --json --fetch-retries=0 --fetch-timeout=5000 2>/dev/null || true)"
+          OBSERVED_JSON="$(npm view "${PACKAGE_NAME}@${PACKAGE_VERSION}" version gitHead --json --fetch-retries=0 --fetch-timeout=5000 2>/dev/null || true)"
           OBSERVED_VERSION="$(jq -r 'if type == "array" then .[0].version // empty else .version // empty end' <<<"$OBSERVED_JSON" 2>/dev/null || true)"
           OBSERVED_GIT_HEAD="$(jq -r 'if type == "array" then .[0].gitHead // empty else .gitHead // empty end' <<<"$OBSERVED_JSON" 2>/dev/null || true)"
           CHECK_ELAPSED_SECONDS=$(( $(date +%s) - CHECK_STARTED_EPOCH ))
-          if [[ "$OBSERVED_VERSION" == "${{ steps.pkg.outputs.version }}" ]]; then
-            if [[ "${{ steps.pkg.outputs.modern }}" == "true" && "$OBSERVED_GIT_HEAD" != "${{ steps.source.outputs.commit }}" ]]; then
-              echo "::error::npm version $OBSERVED_VERSION is bound to '$OBSERVED_GIT_HEAD', expected '${{ steps.source.outputs.commit }}'."
+          if [[ "$OBSERVED_VERSION" == "$PACKAGE_VERSION" ]]; then
+            if [[ "$MODERN_RELEASE" == "true" && "$OBSERVED_GIT_HEAD" != "$RELEASE_COMMIT" ]]; then
+              echo "::error::npm version $OBSERVED_VERSION is bound to '$OBSERVED_GIT_HEAD', expected '$RELEASE_COMMIT'."
               exit 1
             fi
             echo "already_published=true" >> "$GITHUB_OUTPUT"
@@ -166,8 +183,12 @@ jobs:
           fi
 
       - name: Download release artifacts
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          PACKAGE_VERSION: ${{ steps.pkg.outputs.version }}
+          MODERN_RELEASE: ${{ steps.pkg.outputs.modern }}
         run: |
           set -euo pipefail
           # v2.6.8: spell out the contract so a missing asset gives an actionable
@@ -176,42 +197,44 @@ jobs:
           # references Artech.* DLLs from a GeneXus 18 install which the
           # ubuntu runner doesn't have) — release.ps1 automates the full
           # sequence: build → zip → tag → push → gh release create with asset.
-          ASSETS="$(gh release view "${{ steps.tag.outputs.tag }}" --json assets --jq '.assets[].name')"
+          ASSETS="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
           if ! grep -qx 'publish.zip' <<<"$ASSETS"; then
-            echo "::error title=publish.zip missing::Release ${{ steps.tag.outputs.tag }} has no publish.zip asset. Use ./release.ps1 to create releases (builds + zips + uploads in one step), or run 'gh release upload ${{ steps.tag.outputs.tag }} publish.zip' from a machine that has the Worker artefacts."
+            echo "::error title=publish.zip missing::Release $RELEASE_TAG has no publish.zip asset. Use ./release.ps1 to create releases (builds + zips + uploads in one step), or run 'gh release upload $RELEASE_TAG publish.zip' from a machine that has the Worker artefacts."
             exit 1
           fi
-          VERSION="${{ steps.pkg.outputs.version }}"
+          VERSION="$PACKAGE_VERSION"
           VSIX="nexus-ide-${VERSION}.vsix"
-          if [[ "${{ steps.pkg.outputs.modern }}" == "true" ]] && ! grep -qx 'publish.zip.sha256' <<<"$ASSETS"; then
-            echo "::error title=checksum missing::Release ${{ steps.tag.outputs.tag }} must publish publish.zip.sha256 as an asset."
+          if [[ "$MODERN_RELEASE" == "true" ]] && ! grep -qx 'publish.zip.sha256' <<<"$ASSETS"; then
+            echo "::error title=checksum missing::Release $RELEASE_TAG must publish publish.zip.sha256 as an asset."
             exit 1
           fi
-          if [[ "${{ steps.pkg.outputs.modern }}" == "true" ]] && ! grep -qx "$VSIX" <<<"$ASSETS"; then
-            echo "::error title=VSIX missing::Release ${{ steps.tag.outputs.tag }} must publish $VSIX as an asset."
+          if [[ "$MODERN_RELEASE" == "true" ]] && ! grep -qx "$VSIX" <<<"$ASSETS"; then
+            echo "::error title=VSIX missing::Release $RELEASE_TAG must publish $VSIX as an asset."
             exit 1
           fi
-          gh release download "${{ steps.tag.outputs.tag }}" \
+          gh release download "$RELEASE_TAG" \
             --pattern publish.zip \
             --dir .
-          if [[ "${{ steps.pkg.outputs.modern }}" == "true" ]]; then
-            gh release download "${{ steps.tag.outputs.tag }}" \
+          if [[ "$MODERN_RELEASE" == "true" ]]; then
+            gh release download "$RELEASE_TAG" \
               --pattern publish.zip.sha256 \
               --dir .
-            gh release download "${{ steps.tag.outputs.tag }}" \
+            gh release download "$RELEASE_TAG" \
               --pattern "$VSIX" \
               --dir .
           fi
 
       - name: Verify publish.zip integrity
         shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           # The checksum is a release asset so the source commit remains the
           # exact commit recorded by gxmcp-manifest.json.
           SHA_FILE="publish.zip.sha256"
           if [[ ! -f "$SHA_FILE" ]]; then
-            echo "::warning::$SHA_FILE not found for tag ${{ steps.tag.outputs.tag }} — skipping integrity check for a legacy release."
+            echo "::warning::$SHA_FILE not found for tag $RELEASE_TAG — skipping integrity check for a legacy release."
           else
             EXPECTED=$(awk '{print $1}' "$SHA_FILE")
             ACTUAL=$(sha256sum publish.zip | awk '{print $1}')
@@ -224,6 +247,7 @@ jobs:
           fi
 
       - name: Unpack publish/
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p publish
@@ -238,11 +262,14 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          PACKAGE_VERSION: ${{ steps.pkg.outputs.version }}
+          MODERN_RELEASE: ${{ steps.pkg.outputs.modern }}
         run: |
           set -euo pipefail
-          VERSION="${{ steps.pkg.outputs.version }}"
+          VERSION="$PACKAGE_VERSION"
           VSIX="nexus-ide-${VERSION}.vsix"
-          RELEASE_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${{ steps.tag.outputs.tag }}")"
+          RELEASE_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}")"
           verify_asset() {
             local name="$1"
             local path="$2"
@@ -264,7 +291,7 @@ jobs:
               [[ "$digest" =~ ^sha256:[0-9a-fA-F]{64}$ ]] || { echo "::error::$name has an invalid digest."; exit 1; }
             fi
           }
-          if [[ "${{ steps.pkg.outputs.modern }}" == "true" ]]; then
+          if [[ "$MODERN_RELEASE" == "true" ]]; then
             verify_asset publish.zip publish.zip true
             verify_asset publish.zip.sha256 publish.zip.sha256 true
             verify_asset "$VSIX" "$VSIX" true
@@ -278,23 +305,28 @@ jobs:
 
       - name: Verify release manifest artifacts
         shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.pkg.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           set -euo pipefail
           POLICY="$(python -c 'import json; print(json.load(open("publish/gxmcp-manifest.json", encoding="utf-8")).get("sourceCommitPolicy", "legacy"))')"
           if [[ "$POLICY" == "exact-tag" ]]; then
-            python scripts/verify-release-manifest.py publish --version "${{ steps.pkg.outputs.version }}" --source-commit "${{ steps.source.outputs.commit }}"
+            python scripts/verify-release-manifest.py publish --version "$PACKAGE_VERSION" --source-commit "$RELEASE_COMMIT"
           else
             echo "::warning::Release manifest uses legacy sourceCommit policy; verifying artifact hashes without tag binding."
-            python scripts/verify-release-manifest.py publish --version "${{ steps.pkg.outputs.version }}"
+            python scripts/verify-release-manifest.py publish --version "$PACKAGE_VERSION"
           fi
 
       - name: Verify release metadata parity
         shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.pkg.outputs.version }}
         run: |
           set -euo pipefail
           POLICY="$(python -c 'import json; print(json.load(open("publish/gxmcp-manifest.json", encoding="utf-8")).get("sourceCommitPolicy", "legacy"))')"
           if [[ "$POLICY" == "exact-tag" ]]; then
-            python scripts/verify-release-metadata.py --root . --version "${{ steps.pkg.outputs.version }}"
+            python scripts/verify-release-metadata.py --root . --version "$PACKAGE_VERSION"
           else
             echo "::warning::Skipping strict package/lockfile parity for a legacy release manifest."
           fi
@@ -302,14 +334,52 @@ jobs:
       - name: Require all v3 plans to be integrated
         run: python scripts/validate-v3-plan.py --require-ready
 
-      - name: Install dependencies
+      - name: Upload verified publish payload
         if: steps.npm_check.outputs.already_published == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-publish-payload
+          path: publish/
+          if-no-files-found: error
+          retention-days: 1
+          include-hidden-files: true
+
+  publish:
+    needs: [verify]
+    if: ${{ needs.verify.outputs.already_published == 'false' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Upgrade npm for Trusted Publishing
+        run: |
+          npm install -g npm@11.16.0
+          npm --version
+
+      - name: Download verified publish payload
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-publish-payload
+          path: publish
+
+      - name: Install dependencies
         # --force: package.json declares os=win32 (correct for end users);
         # the linux publish runner only needs devDependencies to run npm publish.
         run: npm install --force --no-audit --no-fund
 
       - name: Enforce OIDC-only npm auth
-        if: steps.npm_check.outputs.already_published == 'false'
         shell: bash
         run: |
           set -euo pipefail
@@ -324,13 +394,17 @@ jobs:
           echo "NPM_CONFIG_USERCONFIG=$OIDC_NPMRC" >> "$GITHUB_ENV"
 
       - name: Publish to npm with provenance
-        if: steps.npm_check.outputs.already_published == 'false'
         shell: bash
+        env:
+          PACKAGE_NAME: ${{ needs.verify.outputs.name }}
+          PACKAGE_VERSION: ${{ needs.verify.outputs.version }}
+          MODERN_RELEASE: ${{ needs.verify.outputs.modern }}
+          RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
         run: |
           set -euo pipefail
           unset NODE_AUTH_TOKEN NPM_TOKEN
-          TARGET_SPEC="${{ steps.pkg.outputs.name }}@${{ steps.pkg.outputs.version }}"
-          VERSION="${{ steps.pkg.outputs.version }}"
+          TARGET_SPEC="${PACKAGE_NAME}@${PACKAGE_VERSION}"
+          VERSION="$PACKAGE_VERSION"
           PUBLISH_STARTED_EPOCH="$(date +%s)"
           PUBLISH_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -368,7 +442,7 @@ jobs:
             OBSERVED_JSON="$(npm view "${TARGET_SPEC}" version gitHead --json --fetch-retries=0 --fetch-timeout=$((REQUEST_TIMEOUT_SECONDS * 1000)) 2>/dev/null || true)"
             OBSERVED_VERSION="$(jq -r 'if type == "array" then .[0].version // empty else .version // empty end' <<<"$OBSERVED_JSON" 2>/dev/null || true)"
             OBSERVED_GIT_HEAD="$(jq -r 'if type == "array" then .[0].gitHead // empty else .gitHead // empty end' <<<"$OBSERVED_JSON" 2>/dev/null || true)"
-            if [[ "$OBSERVED_VERSION" == "$VERSION" && ( "${{ steps.pkg.outputs.modern }}" != "true" || "$OBSERVED_GIT_HEAD" == "${{ steps.source.outputs.commit }}" ) ]]; then
+            if [[ "$OBSERVED_VERSION" == "$VERSION" && ( "$MODERN_RELEASE" != "true" || "$OBSERVED_GIT_HEAD" == "$RELEASE_COMMIT" ) ]]; then
               AVAILABLE=true
               REGISTRY_VISIBLE_EPOCH="$(date +%s)"
               REGISTRY_VISIBLE_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
