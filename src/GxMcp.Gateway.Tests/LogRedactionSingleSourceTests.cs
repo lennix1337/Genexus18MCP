@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using GxMcp.Common;
 using GxMcp.TestSupport;
 using Xunit;
 
@@ -15,27 +16,25 @@ namespace GxMcp.Gateway.Tests
     /// That divergence is the whole argument for this file. Four of the five
     /// masking paths logged a connection string only in part, because the one
     /// author who thought of connection strings updated the copy in front of them.
-    /// These tests hold the single rule and assert the drift cannot come back.
-    ///
-    /// The Worker holds the same helper under the same name; the assemblies cannot
-    /// share a type, so <see cref="TheTwoAssemblyCopiesCarryTheSamePattern"/>
-    /// compares the literals.
+    /// These tests hold the single shared rule in <c>GxMcp.Shared</c> and assert
+    /// the drift cannot come back.
     /// </summary>
     public class LogRedactionSingleSourceTests
     {
         [Fact]
-        public void ThePatternExistsOncePerAssembly()
+        public void ThePatternExistsOnceInSharedSource()
         {
             // The needle is the declaration, not the key list. The key list is
             // expected to change whenever a credential shape is added - that is
             // the point of the rule - and pinning it made this test fail for a
             // correct change, which is how a real leak would get waved through.
-            // One "internal const string Pattern" per assembly is the invariant the
-            // name actually claims.
+            // One "internal const string Pattern" in GxMcp.Shared and zero in
+            // GxMcp.Gateway or GxMcp.Worker is the single-source invariant.
             const string declaration = "internal const string Pattern =";
 
-            Assert.Equal(1, CountOccurrences(AllSource("GxMcp.Gateway"), declaration));
-            Assert.Equal(1, CountOccurrences(AllSource("GxMcp.Worker"), declaration));
+            Assert.Equal(1, CountOccurrences(AllSource("GxMcp.Shared"), declaration));
+            Assert.Equal(0, CountOccurrences(AllSource("GxMcp.Gateway"), declaration));
+            Assert.Equal(0, CountOccurrences(AllSource("GxMcp.Worker"), declaration));
         }
 
         [Fact]
@@ -144,27 +143,15 @@ namespace GxMcp.Gateway.Tests
         }
 
         [Fact]
-        public void TheTwoAssemblyCopiesCarryTheSamePattern()
+        public void EveryAssemblyLinksTheSharedLogRedactionSource()
         {
-            // The two assemblies cannot share a type. They can still be asserted
-            // equal - which is the check the five divergent copies never had.
-            string? gwPattern = ExtractPattern(RepoSource.Read("src", "GxMcp.Gateway", "Helpers", "LogRedaction.cs"));
-            string? wkPattern =ExtractPattern(RepoSource.Read("src", "GxMcp.Worker", "Helpers", "LogRedaction.cs"));
+            const string linkedCompile = @"..\GxMcp.Shared\LogRedaction.cs";
 
-            Assert.NotNull(gwPattern);
-            Assert.NotNull(wkPattern);
-            Assert.Equal(wkPattern, gwPattern);
-        }
-
-        private static string? ExtractPattern(string helperSource)
-        {
-            const string marker = "internal const string Pattern =";
-            int at = helperSource.IndexOf(marker, StringComparison.Ordinal);
-            if (at < 0) return null;
-
-            int start = helperSource.IndexOf("@\"", at, StringComparison.Ordinal);
-            int end = helperSource.IndexOf("\";", start, StringComparison.Ordinal);
-            return helperSource.Substring(start, end + 2 - start);
+            Assert.Contains(linkedCompile, RepoSource.Read("src", "GxMcp.Gateway", "GxMcp.Gateway.csproj"));
+            Assert.Contains(linkedCompile, RepoSource.Read("src", "GxMcp.Worker", "GxMcp.Worker.csproj"));
+            Assert.Contains(linkedCompile, RepoSource.Read("src", "GxMcp.SharedHost.TestHost", "GxMcp.SharedHost.TestHost.csproj"));
+            Assert.False(File.Exists(Path.Combine(RepoSource.DirectoryOf("src", "GxMcp.Gateway", "Helpers"), "LogRedaction.cs")));
+            Assert.False(File.Exists(Path.Combine(RepoSource.DirectoryOf("src", "GxMcp.Worker", "Helpers"), "LogRedaction.cs")));
         }
 
         private static int CountOccurrences(string haystack, string needle)
@@ -179,8 +166,9 @@ namespace GxMcp.Gateway.Tests
         }
 
         /// <summary>
-        /// Every production source file of one assembly, concatenated. Bin and obj
-        /// are excluded so a stale build artefact cannot satisfy or break the count.
+        /// Every production source file of one project directory, concatenated. Bin
+        /// and obj are excluded so a stale build artefact cannot satisfy or break
+        /// the count.
         /// </summary>
         private static string AllSource(string projectName)
         {
@@ -195,13 +183,14 @@ namespace GxMcp.Gateway.Tests
             var builder = new System.Text.StringBuilder();
             foreach (string file in Directory.GetFiles(dir.FullName, "*.cs", SearchOption.AllDirectories)
                 .Where(f => f.IndexOf(@"\bin\", StringComparison.OrdinalIgnoreCase) < 0
-                         && f.IndexOf(@"\obj\", StringComparison.OrdinalIgnoreCase) < 0)
+                         && f.IndexOf(@"\obj\", StringComparison.OrdinalIgnoreCase) < 0
+                         && f.IndexOf("/bin/", StringComparison.OrdinalIgnoreCase) < 0
+                         && f.IndexOf("/obj/", StringComparison.OrdinalIgnoreCase) < 0)
                 .OrderBy(f => f, StringComparer.Ordinal))
             {
                 builder.Append(File.ReadAllText(file));
             }
             return builder.ToString();
         }
-
-            }
+    }
 }

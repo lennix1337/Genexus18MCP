@@ -150,18 +150,247 @@ body.vscode-high-contrast-light [contenteditable="true"]:focus-visible {
 `;
 }
 
-/** A static, script-less page (loading/error) with the given text, HTML-escaped. */
-export function messagePage(text: unknown): string {
+const SR_ONLY_CSS = `
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+`;
+
+export interface WebviewShellOptions {
+  /** BCP 47 language tag for <html lang="..."> (e.g. "en", "pt-BR"). */
+  lang: string;
+  /** Descriptive document <title> (HTML-escaped automatically). */
+  title: string;
+  /** Content-Security-Policy header value. */
+  csp: string;
+  /** Primary page HTML wrapped inside the <main> landmark. */
+  bodyHtml: string;
+  /** Optional CSS appended after the shared .sr-only utility inside <style>. */
+  styles?: string;
+  /** Optional CSP nonce applied to the <style> element. */
+  styleNonce?: string;
+  /** Optional extra <head> elements (e.g. vendored <script nonce="..." src="...">). */
+  headExtra?: string;
+  /** Optional top-level <header> markup rendered before <main>. */
+  headerHtml?: string;
+  /** Optional markup rendered between headerHtml and <main> (e.g. pre-mounted live regions). */
+  bodyPrefix?: string;
+  /** Optional id attribute for the <main> landmark. */
+  mainId?: string;
+  /** Optional class attribute for the <main> landmark. */
+  mainClass?: string;
+  /** Optional markup rendered after <main> and before scripts. */
+  afterMainHtml?: string;
+  /** Optional nonce-protected <script> block(s) rendered at the end of <body>. */
+  scripts?: string;
+}
+
+/**
+ * Renders a complete WCAG 2.2 Level A HTML shell with `<html lang>`, an
+ * escaped `<title>`, a `<main>` landmark, and a shared `.sr-only` utility.
+ */
+export function renderWebviewShell(options: WebviewShellOptions): string {
+  const safeLang = escapeHtml(options.lang);
+  const safeTitle = escapeHtml(options.title);
+  const safeCsp = options.csp.replace(/"/g, "&quot;");
+  const styleNonceAttr = options.styleNonce
+    ? ` nonce="${escapeHtml(options.styleNonce)}"`
+    : "";
+
+  const mainAttrs: string[] = [];
+  if (options.mainId) {
+    mainAttrs.push(`id="${escapeHtml(options.mainId)}"`);
+  }
+  if (options.mainClass) {
+    mainAttrs.push(`class="${escapeHtml(options.mainClass)}"`);
+  }
+  const mainOpenTag = mainAttrs.length > 0 ? `<main ${mainAttrs.join(" ")}>` : "<main>";
+
+  const styleContent = options.styles ? `${SR_ONLY_CSS}\n${options.styles}` : SR_ONLY_CSS;
+
   return `<!DOCTYPE html>
-<html>
+<html lang="${safeLang}">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
-<style>${webviewBaseStyles()}
-body { padding: 16px; }
-</style>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="${safeCsp}">
+  <title>${safeTitle}</title>
+  ${options.headExtra ?? ""}
+  <style${styleNonceAttr}>${styleContent}</style>
 </head>
-<body><h1>${escapeHtml(text)}</h1></body>
+<body>
+  ${options.headerHtml ?? ""}
+  ${options.bodyPrefix ?? ""}
+  ${mainOpenTag}
+    ${options.bodyHtml}
+  </main>
+  ${options.afterMainHtml ?? ""}
+  ${options.scripts ?? ""}
+</body>
 </html>`;
+}
+
+export interface MessagePageOptions {
+  /** BCP 47 language tag for the message copy (defaults to "en"). */
+  lang?: string;
+  /** Descriptive document <title> (defaults to the message text). */
+  title?: string;
+}
+
+/** A static, script-less page (loading/error) with the given text, HTML-escaped. */
+export function messagePage(text: unknown, options: MessagePageOptions = {}): string {
+  const textStr = String(text ?? "").trim();
+  return renderWebviewShell({
+    lang: options.lang ?? "en",
+    title: options.title ?? (textStr || "Nexus IDE"),
+    csp: "default-src 'none'; style-src 'unsafe-inline';",
+    styles: `${webviewBaseStyles()}\nbody { padding: 16px; }`,
+    bodyHtml: `<h1>${escapeHtml(text)}</h1>`,
+  });
+}
+
+/**
+ * Validates a retry message posted by a webview error state.
+ * Only accepts an object with `{ command: "retry" }`.
+ */
+export function isRetryMessage(message: unknown): boolean {
+  if (typeof message !== "object" || message === null) return false;
+  return (message as { command?: unknown }).command === "retry";
+}
+
+export interface RetryableErrorPageOptions {
+  /** BCP 47 language tag (defaults to "en"). */
+  lang?: string;
+  /** Heading text (defaults to "Error", HTML-escaped). */
+  title?: unknown;
+  /** Formatted error details shown to the user (HTML-escaped). */
+  message: unknown;
+  /** Visible text for the retry button (defaults to "Retry", HTML-escaped). */
+  retryLabel?: unknown;
+  /** Accessible name for the retry button (defaults to "Retry loading", HTML-escaped). */
+  retryAriaLabel?: unknown;
+  /** Webview CSP source (`panel.webview.cspSource`). */
+  cspSource: string;
+  /** Optional per-render CSP nonce (generated automatically if omitted). */
+  nonce?: string;
+}
+
+/**
+ * Renders a CSP-hardened, WCAG-compliant retryable error page for Nexus IDE
+ * webviews. Announces the error assertively via ARIA live regions, focuses the
+ * Retry button, and posts `{ command: "retry" }` on activation without inline
+ * event-handler attributes.
+ */
+export function retryableErrorPage(options: RetryableErrorPageOptions): string {
+  const nonce = options.nonce ?? createNonce();
+  const title = options.title ?? "Error";
+  const titleStr = String(title).trim() || "Error";
+  const retryLabel = options.retryLabel ?? "Retry";
+  const retryAriaLabel = options.retryAriaLabel ?? "Retry loading";
+  const messageText = String(options.message ?? "Unknown error");
+  const safeAnnounceJson = JSON.stringify(messageText).replace(/</g, "\\u003c");
+  const retryBtn = accessibleButton({
+    id: "btn-retry",
+    label: retryLabel,
+    ariaLabel: retryAriaLabel,
+    className: "nexus-btn nexus-btn-primary retry-btn",
+  });
+
+  return renderWebviewShell({
+    lang: options.lang ?? "en",
+    title: titleStr,
+    csp: scriptNonceCsp(options.cspSource, nonce),
+    styles: `
+${flexShellCss()}
+${webviewBaseStyles()}
+${accessibleControlsCss()}
+.error-main {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.error-card {
+  width: 100%;
+  max-width: 640px;
+  background-color: var(--nexus-surface);
+  border: 1px solid var(--nexus-border);
+  border-left: 3px solid var(--nexus-status-error);
+  border-radius: 4px;
+  padding: 16px;
+}
+.error-title {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--nexus-status-error);
+  overflow-wrap: anywhere;
+}
+.error-message {
+  margin: 0 0 16px;
+  color: var(--nexus-fg);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.retry-btn {
+  min-width: 80px;
+  min-height: 28px;
+  padding: 4px 14px;
+}
+.retry-btn:disabled {
+  cursor: wait;
+}
+`,
+    bodyPrefix: liveRegionMarkup(),
+    mainClass: "webview-main error-main",
+    bodyHtml: `
+  <section class="error-card" role="alert" aria-labelledby="error-title">
+    <h1 id="error-title" class="error-title">${escapeHtml(title)}</h1>
+    <p id="error-message" class="error-message">${escapeHtml(messageText)}</p>
+    <div class="error-actions">
+      ${retryBtn}
+    </div>
+  </section>
+`,
+    scripts: `<script nonce="${nonce}">
+(function () {
+  const vscode = acquireVsCodeApi();
+  ${liveRegionScript()}
+  const retryBtn = document.getElementById('btn-retry');
+  let retrying = false;
+
+  announceLive(${safeAnnounceJson}, 'assertive');
+
+  if (retryBtn) {
+    retryBtn.focus();
+    retryBtn.addEventListener('click', function () {
+      if (retrying) return;
+      retrying = true;
+      retryBtn.disabled = true;
+      retryBtn.setAttribute('aria-busy', 'true');
+      retryBtn.textContent = 'Retrying...';
+      announceLive('Retrying...', 'polite');
+      vscode.postMessage({ command: 'retry' });
+    });
+  }
+})();
+</script>`,
+  });
 }
 
 /**

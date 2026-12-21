@@ -590,14 +590,9 @@ namespace GxMcp.Worker.Services
             }
         }
 
-        // Public so PatternApplyService.TryDirectAttachPatternInstance can reuse the
-        // same Dirty/Mode bookkeeping when seeding a freshly-constructed PatternInstance.
+        // Public so pattern and API write services (WwpActionService, ApiIntrospectService)
+        // can reuse the same Dirty/Mode bookkeeping when mutating a KBObjectPart directly.
         public static void ForcePatternPartDirty(global::Artech.Architecture.Common.Objects.KBObjectPart part) => InvalidatePartLastModification(part);
-
-        // Public for the same reason — direct-attach needs to seed the pattern data
-        // via the same DeserializeDataFrom(XmlElement) path used by the regular write.
-        public static bool ApplyPatternDataFromXml(global::Artech.Architecture.Common.Objects.KBObjectPart resolvedPart, string innerXml) =>
-            TryApplyPatternDataFromXml(resolvedPart, innerXml);
 
         private static void InvalidatePartLastModification(global::Artech.Architecture.Common.Objects.KBObjectPart part)
         {

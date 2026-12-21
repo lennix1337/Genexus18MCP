@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using GxMcp.Common;
 
 namespace GxMcp.Gateway
 {

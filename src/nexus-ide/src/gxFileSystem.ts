@@ -14,8 +14,259 @@ import {
   DEFAULT_STATUS_BAR_TIMEOUT,
   ROOT_PARENT_NAME,
 } from "./constants";
+import {
+  CancellationInput,
+  isAbortError,
+  throwIfCancelled,
+  toAbortSignal,
+} from "./utils/cancellation";
 
 export { TYPE_SUFFIX };
+
+export const DEFAULT_TYPED_QUERY_CONCURRENCY = 4;
+
+export interface ListObjectsPageMeta {
+  hasMore?: boolean;
+  nextOffset?: number;
+  total?: number;
+  partial?: boolean;
+  totalIsPartial?: boolean;
+  indexNotReady?: boolean;
+  retryAfterMs?: number;
+  truncated?: boolean;
+  suggestedLimit?: number;
+}
+
+export const LIST_OBJECTS_PAGE_META = Symbol("ListObjectsPageMeta");
+
+export function getListObjectsPageMeta(value: unknown): ListObjectsPageMeta | undefined {
+  if (!value || typeof value !== "object") {
+    return undefined;
+  }
+  return (value as Record<symbol, ListObjectsPageMeta | undefined>)[LIST_OBJECTS_PAGE_META];
+}
+
+export function extractListObjectsPageMeta(result: any): ListObjectsPageMeta {
+  if (!result || typeof result !== "object" || Array.isArray(result)) {
+    return {};
+  }
+
+  const pagination = result.pagination && typeof result.pagination === "object"
+    ? result.pagination
+    : undefined;
+  const metaTruncated = result._meta?.truncated;
+  const truncated = Boolean(
+    metaTruncated &&
+      (metaTruncated === true ||
+        metaTruncated.reason === "response_exceeded_cap" ||
+        typeof metaTruncated.reason === "string"),
+  );
+  const rawSuggestedLimit = metaTruncated?.follow_up?.args?.limit;
+  const suggestedLimit =
+    typeof rawSuggestedLimit === "number" && Number.isFinite(rawSuggestedLimit) && rawSuggestedLimit > 0
+      ? Math.floor(rawSuggestedLimit)
+      : undefined;
+
+  const hasMore =
+    typeof result.hasMore === "boolean"
+      ? result.hasMore
+      : typeof pagination?.hasMore === "boolean"
+        ? pagination.hasMore
+        : undefined;
+
+  const rawNextOffset =
+    typeof result.nextOffset === "number"
+      ? result.nextOffset
+      : typeof pagination?.nextOffset === "number"
+        ? pagination.nextOffset
+        : undefined;
+
+  const total =
+    typeof result.total === "number"
+      ? result.total
+      : typeof pagination?.total === "number"
+        ? pagination.total
+        : undefined;
+
+  const indexStatus = typeof result.indexStatus === "string" ? result.indexStatus.toLowerCase() : "";
+  const partial =
+    result.partial === true ||
+    indexStatus === "ultraliteready";
+  const totalIsPartial =
+    result.totalIsPartial === true ||
+    pagination?.totalIsPartial === true ||
+    partial;
+
+  const indexNotReady =
+    result.code === "IndexNotReady" ||
+    (typeof result.status === "string" && result.status.toLowerCase() === "indexing");
+
+  const retryAfterMs =
+    typeof result.retryAfterMs === "number" && Number.isFinite(result.retryAfterMs)
+      ? result.retryAfterMs
+      : undefined;
+
+  return {
+    hasMore,
+    nextOffset: rawNextOffset,
+    total,
+    partial,
+    totalIsPartial,
+    indexNotReady,
+    retryAfterMs,
+    truncated,
+    suggestedLimit,
+  };
+}
+
+export function getBrowseEntryKey(entry: any): string {
+  const type = String(entry?.type ?? "").toLowerCase();
+  const entryPath = typeof entry?.path === "string" ? entry.path.trim() : "";
+  if (entryPath.length > 0) {
+    return `${type}:${entryPath.toLowerCase()}`;
+  }
+  const parentPath = typeof entry?.parentPath === "string" ? entry.parentPath.trim() : "";
+  const name = String(entry?.name ?? "").toLowerCase();
+  return parentPath.length > 0
+    ? `${type}:${parentPath.toLowerCase()}/${name}`
+    : `${type}:${name}`;
+}
+
+function getBrowseTypeSortBucket(type: unknown): number {
+  const normalized = typeof type === "string" ? type.toLowerCase() : "";
+  return normalized === "folder" || normalized === "module" ? 0 : 1;
+}
+
+export function sortBrowseEntries(entries: any[]): any[] {
+  return [...entries].sort((left, right) => {
+    const bucketDiff =
+      getBrowseTypeSortBucket(left?.type) - getBrowseTypeSortBucket(right?.type);
+    if (bucketDiff !== 0) {
+      return bucketDiff;
+    }
+
+    const nameDiff = String(left?.name ?? "").localeCompare(
+      String(right?.name ?? ""),
+      undefined,
+      { sensitivity: "accent" },
+    );
+    if (nameDiff !== 0) {
+      return nameDiff;
+    }
+
+    return String(left?.type ?? "").localeCompare(String(right?.type ?? ""), undefined, {
+      sensitivity: "accent",
+    });
+  });
+}
+
+export function dedupeBrowseEntries(entries: any[]): any[] {
+  const unique = new Map<string, any>();
+  for (const entry of entries) {
+    if (!entry?.name || !entry?.type) continue;
+    unique.set(getBrowseEntryKey(entry), entry);
+  }
+  return sortBrowseEntries(Array.from(unique.values()));
+}
+
+export async function runBoundedTypedQueries(
+  typeFilters: string[],
+  executeTypeQuery: (typeFilter: string, signal?: AbortSignal) => Promise<any>,
+  options?: {
+    continueOnError?: boolean;
+    stopOnFirstMatch?: boolean;
+    scopeLabel?: string;
+    concurrency?: number;
+    signal?: AbortSignal;
+  },
+): Promise<any[]> {
+  const signal = options?.signal;
+  throwIfCancelled(signal);
+
+  if (typeFilters.length === 0) {
+    return [];
+  }
+
+  const normalizeResults = (result: any): any[] =>
+    Array.isArray(result?.results)
+      ? result.results
+      : Array.isArray(result)
+        ? result
+        : [];
+
+  const maxConcurrency = Math.max(
+    1,
+    Math.min(
+      options?.concurrency ?? DEFAULT_TYPED_QUERY_CONCURRENCY,
+      typeFilters.length,
+    ),
+  );
+
+  const collected: any[] = [];
+  let nextIndex = 0;
+  let stopped = false;
+  let firstError: unknown;
+  let abortError: unknown;
+
+  const worker = async (): Promise<void> => {
+    while (!stopped && !signal?.aborted) {
+      const index = nextIndex++;
+      if (index >= typeFilters.length) {
+        return;
+      }
+
+      const typeFilter = typeFilters[index];
+      try {
+        throwIfCancelled(signal);
+        const typedResult = await executeTypeQuery(typeFilter, signal);
+        throwIfCancelled(signal);
+
+        if (typeof typedResult?.error === "string" && typedResult.error.length > 0) {
+          throw new Error(typedResult.error);
+        }
+
+        const entries = normalizeResults(typedResult);
+        if (entries.length > 0) {
+          collected.push(...entries);
+          if (options?.stopOnFirstMatch) {
+            stopped = true;
+            return;
+          }
+        }
+      } catch (error) {
+        if (isAbortError(error) || signal?.aborted) {
+          abortError = error;
+          stopped = true;
+          return;
+        }
+
+        if (!options?.continueOnError) {
+          if (firstError === undefined) {
+            firstError = error;
+          }
+          stopped = true;
+          return;
+        }
+
+        Logger.warn(
+          `[GxFS] ${options?.scopeLabel ?? "typed browse"}: ${typeFilter} failed with '${error instanceof Error ? error.message : String(error)}'. Continuing.`,
+        );
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: maxConcurrency }, () => worker()));
+
+  if (abortError !== undefined) {
+    throw abortError;
+  }
+  throwIfCancelled(signal);
+  if (firstError !== undefined) {
+    throw firstError;
+  }
+
+  return dedupeBrowseEntries(collected);
+}
 
 const BROWSE_QUERY_LIMIT = 5000;
 const BROWSE_FALLBACK_TYPES = [
@@ -590,11 +841,16 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
     limit?: number,
     customTimeout?: number,
     filters?: { typeFilter?: string; domainFilter?: string },
+    signal?: AbortSignal,
   ): Promise<any> {
+    throwIfCancelled(signal);
+
     const requestKey = `${query}::${limit ?? ""}::${customTimeout ?? ""}::${filters?.typeFilter ?? ""}::${filters?.domainFilter ?? ""}`;
-    const pending = this._pendingQueryRequests.get(requestKey);
-    if (pending) {
-      return pending;
+    if (!signal) {
+      const pending = this._pendingQueryRequests.get(requestKey);
+      if (pending) {
+        return pending;
+      }
     }
 
     const request = this.callMcpTool(
@@ -606,11 +862,16 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
         ...(filters?.domainFilter ? { domainFilter: filters.domainFilter } : {}),
       },
       customTimeout,
+      signal,
     ).finally(() => {
-      this._pendingQueryRequests.delete(requestKey);
+      if (!signal) {
+        this._pendingQueryRequests.delete(requestKey);
+      }
     });
 
-    this._pendingQueryRequests.set(requestKey, request);
+    if (!signal) {
+      this._pendingQueryRequests.set(requestKey, request);
+    }
     return request;
   }
 
@@ -624,385 +885,377 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
       typeFilter?: string;
     },
     customTimeout?: number,
+    cancellation?: CancellationInput,
   ): Promise<any[]> {
-    const result = await this.callMcpTool(
-      "genexus_list_objects",
-      {
-        ...(options?.filter ? { filter: options.filter } : {}),
-        ...(options?.limit !== undefined ? { limit: options.limit } : {}),
-        ...(options?.offset !== undefined ? { offset: options.offset } : {}),
-        ...(options?.parent !== undefined ? { parent: options.parent } : {}),
-        ...(options?.parentPath !== undefined ? { parentPath: options.parentPath } : {}),
-        ...(options?.typeFilter ? { typeFilter: options.typeFilter } : {}),
-      },
-      customTimeout,
-    );
+    const { signal, dispose } = toAbortSignal(cancellation);
+    try {
+      throwIfCancelled(signal);
+      const result = await this.callMcpTool(
+        "genexus_list_objects",
+        {
+          ...(options?.filter ? { filter: options.filter } : {}),
+          ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+          ...(options?.offset !== undefined ? { offset: options.offset } : {}),
+          ...(options?.parent !== undefined ? { parent: options.parent } : {}),
+          ...(options?.parentPath !== undefined ? { parentPath: options.parentPath } : {}),
+          ...(options?.typeFilter ? { typeFilter: options.typeFilter } : {}),
+        },
+        customTimeout,
+        signal,
+      );
+      throwIfCancelled(signal);
 
-    if (typeof result?.error === "string" && result.error.length > 0) {
-      throw new Error(result.error);
+      if (typeof result?.error === "string" && result.error.length > 0) {
+        throw new Error(result.error);
+      }
+
+      const entries = Array.isArray(result)
+        ? result
+        : Array.isArray(result?.results)
+          ? result.results
+          : [];
+
+      const pageMeta = extractListObjectsPageMeta(result);
+      if (Object.values(pageMeta).some((v) => v !== undefined && v !== false)) {
+        Object.defineProperty(entries, LIST_OBJECTS_PAGE_META, {
+          value: pageMeta,
+          enumerable: false,
+          configurable: true,
+        });
+      }
+
+      return entries;
+    } finally {
+      dispose();
     }
-
-    return Array.isArray(result)
-      ? result
-      : Array.isArray(result?.results)
-        ? result.results
-        : [];
   }
 
-  public async browseObjects(parentPath: string): Promise<any[]> {
-    const parentName = parentPath.length > 0
-      ? parentPath.split("/").filter((segment) => segment.length > 0).pop() ?? ROOT_PARENT_NAME
-      : ROOT_PARENT_NAME;
-    const normalizeQueryResults = (result: any): any[] =>
-      Array.isArray(result?.results)
-        ? result.results
-        : Array.isArray(result)
+  public async browseObjects(
+    parentPath: string,
+    cancellation?: CancellationInput,
+  ): Promise<any[]> {
+    const { signal, dispose } = toAbortSignal(cancellation);
+    try {
+      throwIfCancelled(signal);
+
+      const parentName = parentPath.length > 0
+        ? parentPath.split("/").filter((segment) => segment.length > 0).pop() ?? ROOT_PARENT_NAME
+        : ROOT_PARENT_NAME;
+      const normalizeQueryResults = (result: any): any[] =>
+        Array.isArray(result?.results)
+          ? result.results
+          : Array.isArray(result)
             ? result
             : [];
 
-    const getEntryKey = (entry: any): string => {
-      const type = String(entry?.type ?? "").toLowerCase();
-      const path = typeof entry?.path === "string" ? entry.path.trim() : "";
-      if (path.length > 0) {
-        return `${type}:${path.toLowerCase()}`;
-      }
-      const parentPath = typeof entry?.parentPath === "string" ? entry.parentPath.trim() : "";
-      const name = String(entry?.name ?? "").toLowerCase();
-      return parentPath.length > 0
-        ? `${type}:${parentPath.toLowerCase()}/${name}`
-        : `${type}:${name}`;
-    };
+      const getEntryKey = getBrowseEntryKey;
+      const sortEntries = sortBrowseEntries;
+      const dedupeEntries = dedupeBrowseEntries;
 
-    const getTypeSortBucket = (type: unknown): number => {
-      const normalized = typeof type === "string" ? type.toLowerCase() : "";
-      return normalized === "folder" || normalized === "module" ? 0 : 1;
-    };
-
-    const sortEntries = (entries: any[]): any[] =>
-      [...entries].sort((left, right) => {
-        const bucketDiff =
-          getTypeSortBucket(left?.type) - getTypeSortBucket(right?.type);
-        if (bucketDiff !== 0) {
-          return bucketDiff;
-        }
-
-        const nameDiff = String(left?.name ?? "").localeCompare(
-          String(right?.name ?? ""),
-          undefined,
-          { sensitivity: "accent" },
+      const loadTypedQueries = (
+        query: string,
+        typeFilters: string[],
+        timeoutMs: number,
+        options?: {
+          continueOnError?: boolean;
+          stopOnFirstMatch?: boolean;
+          scopeLabel?: string;
+          concurrency?: number;
+        },
+      ): Promise<any[]> =>
+        runBoundedTypedQueries(
+          typeFilters,
+          (typeFilter, activeSignal) =>
+            this.queryObjects(
+              query,
+              BROWSE_QUERY_LIMIT,
+              timeoutMs,
+              { typeFilter },
+              activeSignal,
+            ),
+          {
+            ...options,
+            signal,
+          },
         );
-        if (nameDiff !== 0) {
-          return nameDiff;
+
+      const isRootEntry = (entry: any): boolean => {
+        if (typeof entry?.parentPath === "string") {
+          return entry.parentPath.trim().length === 0;
         }
-
-        return String(left?.type ?? "").localeCompare(String(right?.type ?? ""), undefined, {
-          sensitivity: "accent",
-        });
-      });
-
-    const dedupeEntries = (entries: any[]): any[] => {
-      const unique = new Map<string, any>();
-      for (const entry of entries) {
-        if (!entry?.name || !entry?.type) continue;
-        unique.set(getEntryKey(entry), entry);
-      }
-      return sortEntries(Array.from(unique.values()));
-    };
-
-    const loadTypedQueriesSequentially = async (
-      query: string,
-      typeFilters: string[],
-      timeoutMs: number,
-      options?: {
-        continueOnError?: boolean;
-        stopOnFirstMatch?: boolean;
-        scopeLabel?: string;
-      },
-    ): Promise<any[]> => {
-      const collected: any[] = [];
-
-      for (const typeFilter of typeFilters) {
-        try {
-          const typedResult = await this.queryObjects(
-            query,
-            BROWSE_QUERY_LIMIT,
-            timeoutMs,
-            { typeFilter },
-          );
-
-          if (typeof typedResult?.error === "string" && typedResult.error.length > 0) {
-            throw new Error(typedResult.error);
-          }
-
-          const entries = normalizeQueryResults(typedResult);
-          if (entries.length > 0) {
-            collected.push(...entries);
-            if (options?.stopOnFirstMatch) {
-              break;
-            }
-          }
-        } catch (error) {
-          if (!options?.continueOnError) {
-            throw error;
-          }
-
-          Logger.warn(
-            `[GxFS] ${options?.scopeLabel ?? "typed browse"}: ${typeFilter} failed with '${error instanceof Error ? error.message : String(error)}'. Continuing.`,
-          );
-        }
-      }
-
-      return dedupeEntries(collected);
-    };
-
-    const isRootEntry = (entry: any): boolean => {
-      if (typeof entry?.parentPath === "string") {
-        return entry.parentPath.trim().length === 0;
-      }
-      const entryParent =
-        typeof entry?.parent === "string" ? entry.parent.trim() : "";
-      return entryParent.length === 0 || entryParent === ROOT_PARENT_NAME;
-    };
-
-    const isDirectChild = (entry: any): boolean => {
-      if (!entry?.name || !entry?.type) {
-        return false;
-      }
-
-      if (typeof entry?.parentPath === "string") {
-        return entry.parentPath.trim() === parentPath;
-      }
-
-      const entryParent =
-        typeof entry?.parent === "string" ? entry.parent.trim() : "";
-
-      if (parentPath.length === 0) {
+        const entryParent =
+          typeof entry?.parent === "string" ? entry.parent.trim() : "";
         return entryParent.length === 0 || entryParent === ROOT_PARENT_NAME;
-      }
+      };
 
-      // Nested parent: a name-only match is ambiguous across modules
-      // (e.g. ModuloA/Procs vs ModuloB/Procs). Require parentPath to disambiguate.
-      if (parentPath.includes("/")) {
-        return false;
-      }
-
-      return entryParent === parentName;
-    };
-
-    const loadChildrenFromStructuralList = async (): Promise<any[]> => {
-      const collected: any[] = [];
-      const seenKeys = new Set<string>();
-      let offset = 0;
-      let pageNumber = 0;
-
-      while (true) {
-        pageNumber++;
-        const entries = await this.listObjects(
-          {
-            parent: parentName,
-            parentPath,
-            limit: BROWSE_QUERY_LIMIT,
-            offset,
-          },
-          120000,
-        );
-
-        if (!Array.isArray(entries) || entries.length === 0) {
-          break;
+      const isDirectChild = (entry: any): boolean => {
+        if (!entry?.name || !entry?.type) {
+          return false;
         }
 
-        const normalizedPage = dedupeEntries(entries).filter((entry) =>
-          isDirectChild(entry),
-        );
+        if (typeof entry?.parentPath === "string") {
+          return entry.parentPath.trim() === parentPath;
+        }
 
-        let pageAdded = 0;
-        for (const entry of normalizedPage) {
-          const key = getEntryKey(entry);
-          if (seenKeys.has(key)) {
-            continue;
+        const entryParent =
+          typeof entry?.parent === "string" ? entry.parent.trim() : "";
+
+        if (parentPath.length === 0) {
+          return entryParent.length === 0 || entryParent === ROOT_PARENT_NAME;
+        }
+
+        // Nested parent: a name-only match is ambiguous across modules
+        // (e.g. ModuloA/Procs vs ModuloB/Procs). Require parentPath to disambiguate.
+        if (parentPath.includes("/")) {
+          return false;
+        }
+
+        return entryParent === parentName;
+      };
+
+      const loadChildrenFromStructuralList = async (): Promise<any[]> => {
+        const collected: any[] = [];
+        const seenKeys = new Set<string>();
+        let offset = 0;
+        let pageNumber = 0;
+
+        while (true) {
+          throwIfCancelled(signal);
+          pageNumber++;
+          const entries = await this.listObjects(
+            {
+              parent: parentName,
+              parentPath,
+              limit: BROWSE_QUERY_LIMIT,
+              offset,
+            },
+            120000,
+            signal,
+          );
+          throwIfCancelled(signal);
+
+          if (!Array.isArray(entries) || entries.length === 0) {
+            break;
           }
 
-          seenKeys.add(key);
-          collected.push(entry);
-          pageAdded++;
+          const normalizedPage = dedupeEntries(entries).filter((entry) =>
+            isDirectChild(entry),
+          );
+
+          let pageAdded = 0;
+          for (const entry of normalizedPage) {
+            const key = getEntryKey(entry);
+            if (seenKeys.has(key)) {
+              continue;
+            }
+
+            seenKeys.add(key);
+            collected.push(entry);
+            pageAdded++;
+          }
+
+          if (pageNumber > 1 && pageAdded > 0) {
+            Logger.warn(
+              `[GxFS] Structural list page ${pageNumber} added ${pageAdded} child(ren) for ${parentName}.`,
+            );
+          }
+
+          if (entries.length < BROWSE_QUERY_LIMIT) {
+            break;
+          }
+
+          if (pageAdded === 0) {
+            Logger.warn(
+              `[GxFS] Structural list pagination stalled for ${parentName} at offset ${offset}. Aborting further page fetches to avoid an infinite loop.`,
+            );
+            break;
+          }
+
+          offset += BROWSE_QUERY_LIMIT;
         }
 
-        if (pageNumber > 1 && pageAdded > 0) {
+        const normalized = sortEntries(collected);
+
+        if (normalized.length > 0) {
           Logger.warn(
-            `[GxFS] Structural list page ${pageNumber} added ${pageAdded} child(ren) for ${parentName}.`,
+            `[GxFS] Structural list resolved ${normalized.length} child(ren) for ${parentName}.`,
           );
         }
 
-        if (entries.length < BROWSE_QUERY_LIMIT) {
-          break;
-        }
+        return normalized;
+      };
 
-        if (pageAdded === 0) {
+      const loadRootFallback = async (): Promise<any[]> => {
+        throwIfCancelled(signal);
+        Logger.warn(
+          `[GxFS] Falling back to bounded root enumeration after direct root browse failed or returned no items.`,
+        );
+
+        const rootContainerTypes = ["Folder", "Module"];
+        const rootLeafTypes = BROWSE_FALLBACK_TYPES.filter(
+          (typeFilter) => !rootContainerTypes.includes(typeFilter),
+        );
+
+        const containerEntries = (
+          await loadTypedQueries(
+            "@quick",
+            rootContainerTypes,
+            45000,
+            {
+              continueOnError: true,
+              scopeLabel: "root container fallback",
+            },
+          )
+        ).filter(isRootEntry);
+
+        throwIfCancelled(signal);
+
+        const leafEntries = (
+          await loadTypedQueries(
+            "@quick",
+            rootLeafTypes,
+            30000,
+            {
+              continueOnError: true,
+              stopOnFirstMatch: false,
+              scopeLabel: "root leaf fallback",
+            },
+          )
+        ).filter(isRootEntry);
+
+        const combinedEntries = dedupeEntries([
+          ...containerEntries,
+          ...leafEntries,
+        ]);
+
+        if (combinedEntries.length > 0) {
           Logger.warn(
-            `[GxFS] Structural list pagination stalled for ${parentName} at offset ${offset}. Aborting further page fetches to avoid an infinite loop.`,
+            `[GxFS] Root fallback resolved ${combinedEntries.length} root item(s), including ${containerEntries.length} container(s).`,
           );
-          break;
         }
 
-        offset += BROWSE_QUERY_LIMIT;
-      }
+        return combinedEntries;
+      };
 
-      const normalized = sortEntries(collected);
+      let rootFallbackAttempted = false;
+      let rootFallbackResult: any[] = [];
+      const runRootFallbackOnce = async (): Promise<any[]> => {
+        throwIfCancelled(signal);
+        if (rootFallbackAttempted) {
+          return rootFallbackResult;
+        }
+        rootFallbackAttempted = true;
+        rootFallbackResult = await loadRootFallback();
+        return rootFallbackResult;
+      };
 
-      if (normalized.length > 0) {
+      try {
+        const structuralChildren = await loadChildrenFromStructuralList();
+        if (structuralChildren.length > 0) {
+          return structuralChildren;
+        }
+      } catch (error) {
+        if (isAbortError(error) || signal?.aborted) {
+          throw error;
+        }
         Logger.warn(
-          `[GxFS] Structural list resolved ${normalized.length} child(ren) for ${parentName}.`,
+          `[GxFS] Structural list failed for ${parentName}: ${error instanceof Error ? error.message : String(error)}. Falling back to search-based browse.`,
         );
       }
 
-      return normalized;
-    };
-
-    const loadRootFallback = async (): Promise<any[]> => {
-      Logger.warn(
-        `[GxFS] Falling back to sequential root enumeration after direct root browse failed or returned no items.`,
-      );
-
-      const rootContainerTypes = ["Folder", "Module"];
-      const rootLeafTypes = BROWSE_FALLBACK_TYPES.filter(
-        (typeFilter) => !rootContainerTypes.includes(typeFilter),
-      );
-
-      const containerEntries = (
-        await loadTypedQueriesSequentially(
-          "@quick",
-          rootContainerTypes,
-          45000,
-          {
-            continueOnError: true,
-            scopeLabel: "root container fallback",
-          },
-        )
-      ).filter(isRootEntry);
-
-      const leafEntries = (
-        await loadTypedQueriesSequentially(
-          "@quick",
-          rootLeafTypes,
-          30000,
-          {
-            continueOnError: true,
-            stopOnFirstMatch: false,
-            scopeLabel: "root leaf fallback",
-          },
-        )
-      ).filter(isRootEntry);
-
-      const combinedEntries = dedupeEntries([
-        ...containerEntries,
-        ...leafEntries,
-      ]);
-
-      if (combinedEntries.length > 0) {
-        Logger.warn(
-          `[GxFS] Root fallback resolved ${combinedEntries.length} root item(s), including ${containerEntries.length} container(s).`,
-        );
-      }
-
-      return combinedEntries;
-    };
-
-    try {
-      const structuralChildren = await loadChildrenFromStructuralList();
-      if (structuralChildren.length > 0) {
-        return structuralChildren;
-      }
-    } catch (error) {
-      Logger.warn(
-        `[GxFS] Structural list failed for ${parentName}: ${error instanceof Error ? error.message : String(error)}. Falling back to search-based browse.`,
-      );
-    }
-
-    if (parentName === ROOT_PARENT_NAME) {
-      const fallbackObjects = await loadRootFallback();
-      if (fallbackObjects.length > 0) {
-        Logger.warn(
-          `[GxFS] Root browse resolved immediately via fallback query with ${fallbackObjects.length} container(s).`,
-        );
-        return fallbackObjects;
-      }
-    }
-
-    let result: any;
-    try {
-      const scopedQuery = parentPath.length === 0
-        ? "@quick"
-        : `parentPath:"${parentPath}" @quick`;
-      result = await this.queryObjects(
-        scopedQuery,
-        BROWSE_QUERY_LIMIT,
-        90000,
-      );
-    } catch (error) {
-      if (parentPath.length === 0) {
-        const fallbackObjects = await loadRootFallback();
+      if (parentName === ROOT_PARENT_NAME) {
+        const fallbackObjects = await runRootFallbackOnce();
         if (fallbackObjects.length > 0) {
           Logger.warn(
-            `[GxFS] Root browse failed with '${error instanceof Error ? error.message : String(error)}'; recovered ${fallbackObjects.length} root containers via fallback query.`,
+            `[GxFS] Root browse resolved immediately via fallback query with ${fallbackObjects.length} container(s).`,
           );
           return fallbackObjects;
         }
       }
-      throw error;
-    }
 
-    if (typeof result?.error === "string" && result.error.length > 0) {
-      if (parentPath.length === 0 && /timeout gateway/i.test(result.error)) {
-        const fallbackObjects = await loadRootFallback();
+      let result: any;
+      try {
+        throwIfCancelled(signal);
+        const scopedQuery = parentPath.length === 0
+          ? "@quick"
+          : `parentPath:"${parentPath}" @quick`;
+        result = await this.queryObjects(
+          scopedQuery,
+          BROWSE_QUERY_LIMIT,
+          90000,
+          undefined,
+          signal,
+        );
+        throwIfCancelled(signal);
+      } catch (error) {
+        if (isAbortError(error) || signal?.aborted) {
+          throw error;
+        }
+        if (parentPath.length === 0) {
+          const fallbackObjects = await runRootFallbackOnce();
+          if (fallbackObjects.length > 0) {
+            Logger.warn(
+              `[GxFS] Root browse failed with '${error instanceof Error ? error.message : String(error)}'; recovered ${fallbackObjects.length} root containers via fallback query.`,
+            );
+            return fallbackObjects;
+          }
+        }
+        throw error;
+      }
+
+      if (typeof result?.error === "string" && result.error.length > 0) {
+        if (parentPath.length === 0 && /timeout gateway/i.test(result.error)) {
+          const fallbackObjects = await runRootFallbackOnce();
+          if (fallbackObjects.length > 0) {
+            Logger.warn(
+              `[GxFS] Root browse timed out; recovered ${fallbackObjects.length} root containers via fallback query.`,
+            );
+            return fallbackObjects;
+          }
+        }
+        throw new Error(result.error);
+      }
+
+      const objects = parentPath.length === 0
+        ? normalizeQueryResults(result).filter((entry) => isRootEntry(entry))
+        : normalizeQueryResults(result);
+
+      if (parentPath.length === 0 && objects.length === 0) {
+        const fallbackObjects = await runRootFallbackOnce();
         if (fallbackObjects.length > 0) {
           Logger.warn(
-            `[GxFS] Root browse timed out; recovered ${fallbackObjects.length} root containers via fallback query.`,
+            `[GxFS] Root browse returned 0 objects; recovered ${fallbackObjects.length} root containers via fallback query.`,
           );
           return fallbackObjects;
         }
       }
-      throw new Error(result.error);
-    }
 
-    const objects = parentPath.length === 0
-      ? normalizeQueryResults(result).filter((entry) => isRootEntry(entry))
-      : normalizeQueryResults(result);
-
-    if (parentPath.length === 0 && objects.length === 0) {
-      const fallbackObjects = await loadRootFallback();
-      if (fallbackObjects.length > 0) {
-        Logger.warn(
-          `[GxFS] Root browse returned 0 objects; recovered ${fallbackObjects.length} root containers via fallback query.`,
-        );
-        return fallbackObjects;
+      if (!(result?.isTruncated === true)) {
+        return objects;
       }
-    }
-
-    if (!(result?.isTruncated === true)) {
-      return objects;
-    }
 
       if (parentPath.length === 0) {
-        const fallbackObjects = await loadRootFallback();
+        const fallbackObjects = await runRootFallbackOnce();
         if (fallbackObjects.length > 0) {
           Logger.warn(
             `[GxFS] Root browse used fallback after truncated result and recovered ${fallbackObjects.length} item(s).`,
           );
-          return fallbackObjects;
         }
+        return fallbackObjects;
       }
 
-      return parentPath.length === 0
-        ? loadRootFallback()
-        : loadTypedQueriesSequentially(
-            `parentPath:"${parentPath}" @quick`,
-            BROWSE_FALLBACK_TYPES,
-            90000,
-            {
-              scopeLabel: `typed child browse for ${parentPath}`,
-            },
-          );
+      return loadTypedQueries(
+        `parentPath:"${parentPath}" @quick`,
+        BROWSE_FALLBACK_TYPES,
+        90000,
+        {
+          scopeLabel: `typed child browse for ${parentPath}`,
+        },
+      );
+    } finally {
+      dispose();
     }
+  }
 
   public async readObjectVariables(name: string, customTimeout?: number): Promise<any[]> {
     const result = await this.readMcpResource(

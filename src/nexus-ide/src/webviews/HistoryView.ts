@@ -8,7 +8,10 @@ import {
   accessibleControlsCss,
   createNonce,
   flexShellCss,
+  isRetryMessage,
   messagePage,
+  renderWebviewShell,
+  retryableErrorPage,
   scriptNonceCsp,
   webviewBaseStyles,
 } from "../utils/webviewHtml";
@@ -61,78 +64,106 @@ export class HistoryView {
     );
 
     this.panels.set(uriKey, panel);
+    let disposed = false;
+    let isLoading = false;
+
     panel.onDidDispose(() => {
+      disposed = true;
       this.panels.delete(uriKey);
       historyProvider.clear(objName);
     });
 
-    panel.webview.html = messagePage(`Carregando historico de ${objName}...`);
-
-    try {
-      const result = await provider.callMcpTool("genexus_history", {
-        action: "list",
-        name: objName,
+    const loadHistory = async () => {
+      if (isLoading || disposed) return;
+      isLoading = true;
+      panel.webview.html = messagePage(`Carregando historico de ${objName}...`, {
+        lang: "pt-BR",
+        title: `Historico: ${objName}`,
       });
 
-      if (result && result.history) {
-        const rows = Array.isArray(result.history) ? this.renderRows(result.history) : "";
-
-        panel.webview.html = this.getHtml(objName, rows, panel.webview.cspSource);
-
-        panel.webview.onDidReceiveMessage(async (message) => {
-          const versionId = parseViewDiffMessage(message, objName);
-          if (versionId !== undefined) {
-            vscode.window.setStatusBarMessage(
-              `$(sync~spin) Buscando revisao #${versionId} para diff...`,
-              3000,
-            );
-            try {
-              const codeResult = await provider.callMcpTool("genexus_history", {
-                action: "get_source",
-                name: objName,
-                versionId,
-              });
-
-              if (codeResult && codeResult.source) {
-                const historicalContent = Buffer.from(
-                  codeResult.source,
-                  "base64",
-                ).toString("utf8");
-                const historyUri = vscode.Uri.parse(
-                  `gx-history:/v${versionId}/${objName}.gx`,
-                );
-                historyProvider.update(historyUri, historicalContent);
-
-                await vscode.commands.executeCommand(
-                  "vscode.diff",
-                  historyUri,
-                  targetUri!,
-                  `${objName} (Revisao #${versionId}) <-> (Atual)`,
-                );
-              } else {
-                vscode.window.showErrorMessage(
-                  formatMcpErrorMessage(
-                    "Historico:",
-                    codeResult ||
-                      "A revisao selecionada nao retornou codigo-fonte para diff.",
-                  ),
-                );
-              }
-            } catch (e) {
-              vscode.window.showErrorMessage(
-                formatMcpErrorMessage("Erro ao buscar versao:", e),
-              );
-            }
-          }
+      try {
+        const result = await provider.callMcpTool("genexus_history", {
+          action: "list",
+          name: objName,
         });
-      } else {
-        panel.webview.html = messagePage(
-          formatMcpErrorMessage("Historico:", result || "Historico nao encontrado."),
-        );
+        if (disposed) return;
+
+        if (result && result.history) {
+          const rows = Array.isArray(result.history) ? this.renderRows(result.history) : "";
+          panel.webview.html = this.getHtml(objName, rows, panel.webview.cspSource);
+        } else {
+          panel.webview.html = retryableErrorPage({
+            title: "History Load Error",
+            message: formatMcpErrorMessage("Historico:", result || "Historico nao encontrado."),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } catch (e) {
+        if (!disposed) {
+          panel.webview.html = retryableErrorPage({
+            title: "History Load Error",
+            message: formatMcpErrorMessage("Erro critico:", e),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } finally {
+        isLoading = false;
       }
-    } catch (e) {
-      panel.webview.html = messagePage(formatMcpErrorMessage("Erro critico:", e));
-    }
+    };
+
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (isRetryMessage(message)) {
+        await loadHistory();
+        return;
+      }
+
+      const versionId = parseViewDiffMessage(message, objName);
+      if (versionId !== undefined) {
+        vscode.window.setStatusBarMessage(
+          `$(sync~spin) Buscando revisao #${versionId} para diff...`,
+          3000,
+        );
+        try {
+          const codeResult = await provider.callMcpTool("genexus_history", {
+            action: "get_source",
+            name: objName,
+            versionId,
+          });
+
+          if (codeResult && codeResult.source) {
+            const historicalContent = Buffer.from(
+              codeResult.source,
+              "base64",
+            ).toString("utf8");
+            const historyUri = vscode.Uri.parse(
+              `gx-history:/v${versionId}/${objName}.gx`,
+            );
+            historyProvider.update(historyUri, historicalContent);
+
+            await vscode.commands.executeCommand(
+              "vscode.diff",
+              historyUri,
+              targetUri!,
+              `${objName} (Revisao #${versionId}) <-> (Atual)`,
+            );
+          } else {
+            vscode.window.showErrorMessage(
+              formatMcpErrorMessage(
+                "Historico:",
+                codeResult ||
+                  "A revisao selecionada nao retornou codigo-fonte para diff.",
+              ),
+            );
+          }
+        } catch (e) {
+          vscode.window.showErrorMessage(
+            formatMcpErrorMessage("Erro ao buscar versao:", e),
+          );
+        }
+      }
+    });
+
+    await loadHistory();
   }
 
   /** Renders table rows for the given history entries. Exported for testing. */
@@ -168,58 +199,56 @@ export class HistoryView {
 
   /** Exported for testing. */
   static getHtml(objName: string, rows: string, cspSource: string, nonce = createNonce()): string {
-    return `
-      <!DOCTYPE html>
-      <html>
-      <head>
-          <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
-          <style>
-              ${flexShellCss()}
-              ${webviewBaseStyles()}
-              ${accessibleControlsCss()}
-              body { padding: 20px; overflow: auto; }
-              .history-table-wrap { margin-top: 20px; }
-              table { width: 100%; border-collapse: collapse; background-color: var(--nexus-bg); border: 1px solid var(--nexus-border); border-radius: 4px; }
-              th { background-color: var(--nexus-surface); color: var(--nexus-fg); text-align: left; padding: 12px 10px; font-size: 0.9em; text-transform: uppercase; letter-spacing: 1px; border-bottom: 1px solid var(--nexus-border); }
-              td { padding: 10px; border-bottom: 1px solid var(--nexus-border); color: var(--nexus-fg); }
-              tr:hover { background-color: var(--nexus-hover-bg); }
-              tr:hover .comment-cell, tr:hover .comment-cell .nexus-muted { color: var(--nexus-fg); }
-              h2 { color: var(--nexus-fg); border-bottom: 1px solid var(--nexus-border); padding-bottom: 10px; overflow-wrap: anywhere; }
-              .badge { margin-left: 10px; border-radius: 3px; font-size: 0.8em; }
-              .rev-cell { font-weight: bold; color: var(--nexus-link-fg); }
-              .date-cell { white-space: nowrap; }
-              .comment-cell { font-style: italic; color: var(--nexus-muted-fg); }
-              .actions-cell { text-align: center; }
-              .empty-cell { padding: 20px; text-align: center; color: var(--nexus-muted-fg); }
-          </style>
-      </head>
-      <body>
-          <h2>Historico de revisoes: ${escapeHtml(objName)} <span class="nexus-badge badge">SDK Nativo</span></h2>
-          <div class="table-scroll-wrapper history-table-wrap">
-              <table>
-                  <thead>
-                      <tr>
-                          <th>Rev</th>
-                          <th>Data / Hora</th>
-                          <th>Autor</th>
-                          <th>Comentario de Commit</th>
-                          <th>Acoes</th>
-                      </tr>
-                  </thead>
-                  <tbody>${rows || '<tr><td colspan="5" class="empty-cell">Nenhuma revisao encontrada.</td></tr>'}</tbody>
-              </table>
-          </div>
-          <script nonce="${nonce}">
-              const vscode = acquireVsCodeApi();
-              const objName = ${JSON.stringify(objName).replace(/</g, "\\u003c")};
-              document.addEventListener('click', (event) => {
-                  const btn = event.target.closest && event.target.closest('.diff-btn');
-                  if (!btn) return;
-                  vscode.postMessage({ command: 'viewDiff', versionId: Number(btn.dataset.version), objName });
-              });
-          </script>
-      </body>
-      </html>
-    `;
+    return renderWebviewShell({
+      lang: "pt-BR",
+      title: `Historico de revisoes: ${objName}`,
+      csp: scriptNonceCsp(cspSource, nonce),
+      styles: `
+        ${flexShellCss()}
+        ${webviewBaseStyles()}
+        ${accessibleControlsCss()}
+        body { padding: 20px; overflow: auto; }
+        .history-table-wrap { margin-top: 20px; }
+        table { width: 100%; border-collapse: collapse; background-color: var(--nexus-bg); border: 1px solid var(--nexus-border); border-radius: 4px; }
+        th { background-color: var(--nexus-surface); color: var(--nexus-fg); text-align: left; padding: 12px 10px; font-size: 0.9em; text-transform: uppercase; letter-spacing: 1px; border-bottom: 1px solid var(--nexus-border); }
+        td { padding: 10px; border-bottom: 1px solid var(--nexus-border); color: var(--nexus-fg); }
+        tr:hover { background-color: var(--nexus-hover-bg); }
+        tr:hover .comment-cell, tr:hover .comment-cell .nexus-muted { color: var(--nexus-fg); }
+        h1 { font-size: 1.5em; color: var(--nexus-fg); border-bottom: 1px solid var(--nexus-border); padding-bottom: 10px; overflow-wrap: anywhere; }
+        .badge { margin-left: 10px; border-radius: 3px; font-size: 0.8em; }
+        .rev-cell { font-weight: bold; color: var(--nexus-link-fg); }
+        .date-cell { white-space: nowrap; }
+        .comment-cell { font-style: italic; color: var(--nexus-muted-fg); }
+        .actions-cell { text-align: center; }
+        .empty-cell { padding: 20px; text-align: center; color: var(--nexus-muted-fg); }
+      `,
+      bodyHtml: `
+        <h1>Historico de revisoes: ${escapeHtml(objName)} <span class="nexus-badge badge">SDK Nativo</span></h1>
+        <div class="table-scroll-wrapper history-table-wrap">
+          <table>
+            <caption class="sr-only">Historico de revisoes de ${escapeHtml(objName)}</caption>
+            <thead>
+              <tr>
+                <th scope="col">Rev</th>
+                <th scope="col">Data / Hora</th>
+                <th scope="col">Autor</th>
+                <th scope="col">Comentario de Commit</th>
+                <th scope="col">Acoes</th>
+              </tr>
+            </thead>
+            <tbody>${rows || '<tr><td colspan="5" class="empty-cell">Nenhuma revisao encontrada.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `,
+      scripts: `<script nonce="${nonce}">
+        const vscode = acquireVsCodeApi();
+        const objName = ${JSON.stringify(objName).replace(/</g, "\\u003c")};
+        document.addEventListener('click', (event) => {
+          const btn = event.target.closest && event.target.closest('.diff-btn');
+          if (!btn) return;
+          vscode.postMessage({ command: 'viewDiff', versionId: Number(btn.dataset.version), objName });
+        });
+      </script>`,
+    });
   }
 }
