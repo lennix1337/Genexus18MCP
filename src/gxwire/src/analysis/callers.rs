@@ -26,7 +26,6 @@ pub struct CallersResult {
     pub next: String,
 }
 
-#[allow(dead_code)]
 pub fn analyze_callers(
     graph: &CsrGraph,
     target_name: &str,

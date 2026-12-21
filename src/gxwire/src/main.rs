@@ -1,11 +1,5 @@
-mod analysis;
-mod cache;
-mod graph;
-mod model;
-mod output;
-mod parser;
-
 use clap::Parser;
+use gxwire::{analysis, cache, model, output};
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
