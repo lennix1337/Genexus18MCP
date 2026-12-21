@@ -1322,7 +1322,7 @@ namespace GxMcp.Worker.Services
                 patternResult["projectionMs"] = projectionElapsedMs;
                 patternResult["slowReapplyHint"] = $"Reapply projection took {projectionElapsedMs}ms (threshold 30000ms). " +
                                               $"The most common cause is the GeneXus IDE holding '{targetName}' or 'WorkWithPlus{targetName}' open in a tab — close it and retry. " +
-                                              $"If no IDE is running, the SDK may be hung on a stale handle; restart the worker via genexus_worker_reload mode=hard.";
+                                              $"If no IDE is running, the SDK may be hung on a stale handle; restart the worker via genexus_worker_reload mode=soft force=true.";
 
                 long hardTimeoutMs = 300_000;
                 try
@@ -1340,7 +1340,7 @@ namespace GxMcp.Worker.Services
                     patternResult["recoveryRequired"] = true;
                     patternResult["recoveryHint"] = $"Projection ran past the {hardTimeoutMs}ms hard-timeout. " +
                                                 "The worker may hold stale SDK handles after this. " +
-                                                "Call genexus_worker_reload mode=hard, or reconnect MCP via /mcp.";
+                                                "Call genexus_worker_reload mode=soft force=true, or reconnect MCP via /mcp.";
                 }
             }
 

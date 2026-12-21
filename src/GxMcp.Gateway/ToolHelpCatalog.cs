@@ -155,11 +155,10 @@ namespace GxMcp.Gateway
                 "Restart the gateway-managed Worker for an open Knowledge Base. This is a gateway operation, not a `genexus_lifecycle` action.\n\n" +
                 "## Modes\n" +
                 "- `mode=soft` — drain the selected worker, replace it, and wait for SDK readiness. This is the normal restart path.\n" +
-                "- `mode=hard` — copy Worker binaries from `sourceDir` during the drain window, then replace the worker.\n" +
-                "- `force=true` — kill and respawn directly when the worker is wedged and cannot acknowledge a graceful drain. It is only valid with `mode=soft`; `force=true` + `mode=hard` is rejected before any Worker is stopped.\n\n" +
+                "- `force=true` — kill and respawn directly when the worker is wedged and cannot acknowledge a graceful drain. Combine with `mode=soft`.\n\n" +
                 "## Selection and safety\n" +
                 "- With one open KB, `mode=soft` is sufficient. With multiple workers, pass `alias=<alias>` (or its `kb` alias) to select the target explicitly.\n" +
-                "- `mode=hard` requires a valid `sourceDir`; use the repository's Worker `bin/Debug` directory when hot-swapping a local build.\n" +
+                "- To update Worker binaries, use `SelfUpdater` or local build scripts outside MCP, then restart with `mode=soft`.\n" +
                 "- A graceful response means the replacement signalled SDK-ready. A forced reload abandons in-flight Worker jobs; inspect `scope`, `affectedAliases`, and returned worker state before retrying.\n" +
                 "- `force=true` with `alias`/`kb` recycles only that selected Worker and returns `scope=alias`; without a selector it is an explicit global reset and returns all affected aliases. The global path abandons in-flight jobs.\n",
 

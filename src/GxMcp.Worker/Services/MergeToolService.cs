@@ -93,7 +93,7 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Err(
                     code: "MergeServiceUnavailable",
                     message: "The GeneXus SDK's IMergeService is not registered in this worker session (self-heal retries were exhausted).",
-                    hint: "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                    hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.");
             }
 
             KBObject left;

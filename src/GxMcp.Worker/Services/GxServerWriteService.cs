@@ -70,7 +70,7 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Err(
                     code: "GxServerServiceUnavailable",
                     message: "The GeneXus SDK's ITeamDevClientService is not registered in this worker session (self-heal retries were exhausted).",
-                    hint: "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                    hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.");
             }
 
             bool linked;
@@ -432,7 +432,7 @@ namespace GxMcp.Worker.Services
                     {
                         mergeSvc = GxMcp.Worker.Helpers.SdkServiceResolver.Resolve<IMergeService>();
                         if (mergeSvc == null)
-                            return McpResponse.Err(code: "GxServerServiceUnavailable", message: "IMergeService is not registered in this worker session.", hint: "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                            return McpResponse.Err(code: "GxServerServiceUnavailable", message: "IMergeService is not registered in this worker session.", hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.");
                     }
 
                     foreach (var (name, key) in matches)
@@ -640,7 +640,7 @@ namespace GxMcp.Worker.Services
             return McpResponse.Err(
                 code: "GxServerServiceUnavailable",
                 message: "The GeneXus SDK's IGXserverService is not registered in this worker session (self-heal retries were exhausted).",
-                hint: "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.");
         }
 
 

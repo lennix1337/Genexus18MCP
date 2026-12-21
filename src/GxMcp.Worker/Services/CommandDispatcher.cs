@@ -1991,18 +1991,19 @@ namespace GxMcp.Worker.Services
             if (action == "SaveAs") return _saveAsService.Value.SaveAs(args ?? new JObject());
             if (action == "WorkerReload")
             {
-                // FR#20 (v2.6.6 Stream B): mode=soft is the new default — drain
-                // in-flight commands and exit code 0 so the gateway respawns
-                // without losing JobRegistry state. mode=hard preserves the
-                // legacy copy-binaries-and-kill flow (still required when the
-                // caller passed a sourceDir of fresh bits to lay down).
+                // Support only soft and warm reloads; binary swap via sourceDir / mode=hard
+                // has been removed so Worker IPC cannot overwrite or relaunch arbitrary binaries.
+                if (args?["sourceDir"] is JToken srcDirToken && srcDirToken.Type != JTokenType.Null)
+                {
+                    return McpResponse.Err(
+                        code: "ReloadSourceUnsupported",
+                        message: "WorkerReload does not accept sourceDir; IPC-driven binary replacement is disabled.",
+                        hint: "Update Worker binaries outside MCP (via SelfUpdater or local build scripts), then use mode=soft.");
+                }
                 string mode = args?["mode"]?.ToString()?.Trim().ToLowerInvariant();
-                string srcDir = args?["sourceDir"]?.ToString();
                 if (string.IsNullOrEmpty(mode))
                 {
-                    // Negotiate: hard when sourceDir is supplied (copy-binaries
-                    // intent), otherwise soft (clean respawn for state reset).
-                    mode = string.IsNullOrWhiteSpace(srcDir) ? "soft" : "hard";
+                    mode = "soft";
                 }
                 if (mode == "soft")
                 {
@@ -2030,7 +2031,10 @@ namespace GxMcp.Worker.Services
                     }
                     catch { return softResp; }
                 }
-                return _objectService.WorkerReload(srcDir);
+                return McpResponse.Err(
+                    code: "UnsupportedReloadMode",
+                    message: $"WorkerReload supports only mode=soft or mode=warm (received '{mode}').",
+                    hint: "Use mode=soft for a graceful restart, or mode=warm to capture an index snapshot before restarting.");
             }
             if (action == "ReadLogs") return _objectService.ReadLogs(
                 args?["lines"]?.ToObject<int?>() ?? 100,

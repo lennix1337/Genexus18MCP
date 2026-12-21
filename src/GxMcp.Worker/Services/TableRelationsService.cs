@@ -58,7 +58,7 @@ namespace GxMcp.Worker.Services
             var svc = SdkServiceLocator.ConstructOrResolve<GenexusServices.ITablesService>(
                 () => new Artech.Packages.Genexus.BL.Services.TablesService());
             if (svc == null)
-                return McpResponse.Err("TablesServiceUnavailable", "Could not construct the SDK's TablesService.", "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                return McpResponse.Err("TablesServiceUnavailable", "Could not construct the SDK's TablesService.", "Restart the worker (genexus_worker_reload mode=soft) and retry.");
 
             try
             {

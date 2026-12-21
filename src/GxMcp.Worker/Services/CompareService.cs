@@ -70,7 +70,7 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Err(
                     code: "ComparerServiceUnavailable",
                     message: "The GeneXus SDK's IComparerService is not registered in this worker session (self-heal retries were exhausted).",
-                    hint: "The Comparer package may not be loaded in this worker. Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                    hint: "The Comparer package may not be loaded in this worker. Restart the worker (genexus_worker_reload mode=soft) and retry.");
             }
 
             KBObject objA;
