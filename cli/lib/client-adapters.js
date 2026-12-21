@@ -147,8 +147,39 @@ class CodexTomlAdapter extends BaseClientAdapter {
     }
 }
 
+class CopilotCliAdapter extends BaseClientAdapter {
+    constructor(configModule) {
+        super();
+        this.config = configModule || require('./config');
+    }
+    apply(client, launcher, targetConfigPath, opts = {}) {
+        return this.config.applyCopilotCliJson(client.path, launcher, targetConfigPath, opts);
+    }
+    remove(client, opts = {}) {
+        return this.config.removeCopilotCliJson(client.path, opts);
+    }
+    read(client, serverName) {
+        if (!fs.existsSync(client.path)) return null;
+        const parsed = this.config.readJsonFileSafe(client.path);
+        if (!parsed || typeof parsed !== 'object') return null;
+        let entry = parsed.mcpServers && parsed.mcpServers[serverName];
+        if (!entry && serverName === 'genexus18mcp') {
+            const legacyGx = parsed.mcpServers && parsed.mcpServers.genexus;
+            if (legacyGx && !this.config.isThirdPartyMcpEntry(legacyGx)) entry = legacyGx;
+            else if (parsed.mcpServers && parsed.mcpServers.genexus18) entry = parsed.mcpServers.genexus18;
+        }
+        if (!entry) return null;
+        return {
+            command: entry.command,
+            args: Array.isArray(entry.args) ? entry.args : [],
+            env: (entry.env && typeof entry.env === 'object') ? entry.env : {}
+        };
+    }
+}
+
 const adapters = {
     'mcpServers': new McpServersJsonAdapter(),
+    'copilot-cli': new CopilotCliAdapter(),
     'vscode-servers': new VsCodeServersAdapter(),
     'opencode': new OpenCodeJsoncAdapter(),
     'codex-toml': new CodexTomlAdapter()
@@ -187,6 +218,7 @@ class ClientConfigManager {
 module.exports = {
     BaseClientAdapter,
     McpServersJsonAdapter,
+    CopilotCliAdapter,
     VsCodeServersAdapter,
     OpenCodeJsoncAdapter,
     CodexTomlAdapter,
