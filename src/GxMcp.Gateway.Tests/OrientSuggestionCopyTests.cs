@@ -73,7 +73,6 @@ namespace GxMcp.Gateway.Tests
 
         [Theory]
         [InlineData("GxMcp.Worker", "Services", "CommandDispatcher.cs")]
-        [InlineData("GxMcp.Worker", "Services", "HelpService.cs")]
         public void OrientAssociatedWhy_NeverClaimsCatalogOrSchema(params string[] segments)
         {
             var path = FindUp(new[] { "src" }.Concat(segments).ToArray());

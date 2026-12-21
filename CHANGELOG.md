@@ -8,14 +8,19 @@
 ### Added
 
 - **Nexus IDE `StructureView` and `PropertiesView` dirty tracking, destructive-action guards, filtering, and error rollback.** `StructureView` now tracks dirty state across edits, key toggles, additions, and deletions (`#status` updates to `Unsaved changes`, highlights Save, syncs drafts to the host to toggle a `●` dirty marker on `panel.title`, and supports `Ctrl+S`/`Cmd+S`), enables `retainContextWhenHidden` with a save/discard recovery notification when closing a dirty panel, requires inline confirmation before deleting a non-empty level with single-step inline Undo for any deleted row, replaces raw toolbar emoji with monochrome SVG icons, and displays an empty-filter state with a `Clear filter` button. `PropertiesView` now skips unchanged text-input blurs, supports committing on `Enter`, reverts failed saves to the last confirmed value with an inline row error indicator and assertive live-region announcement, and adds a labeled header property filter with an empty-filter `Clear filter` state.
+- **Nexus IDE interactive preflight setup flow on KB commands.** `BackendManager` now validates `genexus.installationPath` existence on disk before spawning the gateway and returns structured startup results (`untrusted-workspace`, `missing-kb-path`, `invalid-installation-path`, `missing-gateway-binary`, `auto-start-disabled`, `gateway-startup-error`). All five KB explorer commands (`openKb`, `addKbFolder`, `refreshFilesystem`, `repairVirtualFolder`, `refreshTree`) now run an interactive preflight setup flow (workspace trust prompt, KB folder picker with `.gxw` check, and GeneXus installation path picker/settings prompt) and translate startup failures into actionable notifications with Settings and Output Log links, while keeping background activation auto-start silent.
 
 ### Changed
+
+- Replaced unfiltered `Objects.GetAll()` full-Knowledge-Base scans on the `SdkWorker` STA thread in `StructureService` (`CaptureSubtypeGroups`, `CaptureGlobalAttributeIds`, `RemoveOrphanedGlobalAttributes`), `ModuleService` (`CountModules`, `ListModules`), and `DesignSystemService` (`Run`) with type-filtered `Objects.GetAll(typeGuid)` / `Objects.Get(typeGuid, name)` SDK queries (preserving `GXMCP_SDK_EV3` compatibility when `DesignSystem` resolves to `Guid.Empty`), and deferred `CaptureTransactionSnapshot` in `UpdateVisualStructure` until after `expectedVersion` and `dryRun` checks.
 
 ### Fixed
 
 - **Nexus IDE `StructureView` sticky header no longer obscures focused table controls.** Added a `scroll-padding-top: var(--nexus-scroll-padding-top, 0px)` hook to `.webview-main` in `webviewHtml.ts`, set a `40px` fallback on `.table-container` in `StructureView.ts`, and dynamically sync `--nexus-scroll-padding-top` to the rendered `thead` height (+4px buffer) via `ResizeObserver` and `window` `resize` updates so keyboard reverse tabbing and programmatic focus restoration keep controls visible below the sticky header (WCAG 2.2 SC 2.4.11).
 
 ### Internal
+
+- Removed 17 unreferenced `GxMcp.Worker` source files (2,377 LOC), 9 dead-only worker test files, and dead test cases/references in 5 mixed test files and `scripts/coverage/worker.runsettings`, preserving all active worker services and their unit tests.
 
 ## v4.10.0 - 2026-12-19
 
