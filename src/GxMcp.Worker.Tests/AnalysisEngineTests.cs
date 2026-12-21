@@ -1,8 +1,4 @@
-using System;
-using System.Linq;
-using GxMcp.Worker.Models;
 using GxMcp.Worker.Services;
-using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace GxMcp.Worker.Tests
@@ -53,45 +49,6 @@ namespace GxMcp.Worker.Tests
             Assert.Contains("InitializeBatch", sig.OutgoingCalls);
             Assert.Contains("GetCurrencyRate", sig.OutgoingCalls);
             Assert.Contains("AsyncExportService", sig.OutgoingCalls);
-        }
-
-        private class MockAnalysisModeHandler : IAnalysisModeHandler
-        {
-            public string Mode => "test_mode";
-            public string Handle(AnalysisContext context)
-            {
-                return McpResponse.Ok(code: "TestModeSuccess", target: context.Target);
-            }
-        }
-
-        [Fact]
-        public void AnalysisEngine_DispatchesRegisteredMode()
-        {
-            var engine = new AnalysisEngine();
-            engine.RegisterHandler(new MockAnalysisModeHandler());
-
-            Assert.True(engine.SupportsMode("test_mode"));
-            Assert.True(engine.SupportsMode("TEST_MODE")); // case-insensitive
-
-            string result = engine.Execute("test_mode", new AnalysisContext { Target = "InvoiceProc" });
-            var json = JObject.Parse(result);
-
-            Assert.Equal("ok", json["status"]?.ToString());
-            Assert.Equal("InvoiceProc", json["target"]?.ToString());
-        }
-
-        [Fact]
-        public void AnalysisEngine_RejectsUnknownModeWithHint()
-        {
-            var engine = new AnalysisEngine();
-            engine.RegisterHandler(new MockAnalysisModeHandler());
-
-            string result = engine.Execute("nonexistent_mode", new AnalysisContext());
-            var json = JObject.Parse(result);
-
-            Assert.Equal("error", json["status"]?.ToString());
-            Assert.Equal("UnknownAnalysisMode", json["error"]?["code"]?.ToString());
-            Assert.Contains("test_mode", json["error"]?["hint"]?.ToString());
         }
     }
 }

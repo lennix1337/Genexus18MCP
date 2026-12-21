@@ -145,34 +145,5 @@ styles MainDesignSystem {
             Assert.True(classes.ContainsKey("Button"));
             Assert.True(classes.ContainsKey("Button:hover"));
         }
-
-        [Fact]
-        public void LiveTest_4_GxTestGenerator_ProducesIdiomaticGeneXusSource()
-        {
-            var parms = new List<ApiIntrospectService.Parm>
-            {
-                new ApiIntrospectService.Parm { Name = "OrderId", Direction = "in", Type = "Numeric(8.0)" },
-                new ApiIntrospectService.Parm { Name = "TotalAmount", Direction = "out", Type = "Numeric(10.2)" },
-                new ApiIntrospectService.Parm { Name = "IsApproved", Direction = "out", Type = "Boolean" },
-                new ApiIntrospectService.Parm { Name = "Messages", Direction = "out", Type = "SDT:Messages" }
-            };
-
-            var testPlan = GxTestGeneratorService.GenerateUnitTestCode("CalculateOrderTotal", parms, useGxTestAssertModule: false);
-
-            Assert.NotNull(testPlan);
-            Assert.Equal("Test_CalculateOrderTotal", testPlan.TestObjectName);
-            Assert.Equal(4, testPlan.Variables.Count);
-
-            // Verify order: entrypoint DO statements MUST precede Sub definitions
-            int doIdx = testPlan.GeneratedSource.IndexOf("Do 'Test_HappyPath'");
-            int subIdx = testPlan.GeneratedSource.IndexOf("Sub 'Test_HappyPath'");
-            Assert.True(doIdx >= 0 && subIdx >= 0 && doIdx < subIdx);
-
-            // Verify universal assertions
-            Assert.Contains("CalculateOrderTotal.Call(&OrderId, &TotalAmount, &IsApproved, &Messages)", testPlan.GeneratedSource);
-            Assert.Contains("if not (&IsApproved)", testPlan.GeneratedSource);
-            Assert.Contains("if (&Messages.Count > 0)", testPlan.GeneratedSource);
-            Assert.Contains("if not (&TotalAmount >= 0)", testPlan.GeneratedSource);
-        }
     }
 }

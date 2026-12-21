@@ -15,6 +15,8 @@
 
 ### Internal
 
+- Removed 17 unreferenced `GxMcp.Worker` source files (2,377 LOC), 9 dead-only worker test files, and dead test cases/references in 5 mixed test files and `scripts/coverage/worker.runsettings`, preserving all active worker services and their unit tests.
+
 ## v4.10.0 - 2026-12-19
 
 
