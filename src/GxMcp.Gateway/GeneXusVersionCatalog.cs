@@ -41,6 +41,34 @@ namespace GxMcp.Gateway
         internal static string PrimaryInstallPath => Data.PrimaryInstallPath;
         internal static string CatalogSource => Data.Source;
 
+        internal static IReadOnlyList<string> GetCatalogInstallPaths()
+        {
+            var paths = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void AddIfPresent(string? candidate)
+            {
+                if (string.IsNullOrWhiteSpace(candidate)) return;
+                string trimmed = candidate.Trim();
+                if (seen.Add(trimmed))
+                {
+                    paths.Add(trimmed);
+                }
+            }
+
+            AddIfPresent(Data.PrimaryInstallPath);
+            foreach (var entry in Data.Entries.OfType<JObject>())
+            {
+                AddIfPresent(entry["defaultInstallPath"]?.ToString());
+            }
+            foreach (var entry in Data.LegacyEntries.OfType<JObject>())
+            {
+                AddIfPresent(entry["defaultInstallPath"]?.ToString());
+            }
+
+            return paths;
+        }
+
         private static readonly Regex MajorRegex =
             new Regex(@"^\s*(?<major>10\.[1-3](?!\d)|\d+)", RegexOptions.Compiled);
 

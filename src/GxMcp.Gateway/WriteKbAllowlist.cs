@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Gateway
@@ -18,7 +19,12 @@ namespace GxMcp.Gateway
         internal string Raw { get; }
         internal bool IsConfigured => _patterns.Length > 0;
 
-        internal static WriteKbAllowlist FromEnvironment() => Parse(Environment.GetEnvironmentVariable(EnvironmentVariable));
+        /// <summary>Lets a test switch the allowlist for its own async flow without changing the
+        /// process environment that parallel tests share.</summary>
+        internal static readonly AsyncLocal<WriteKbAllowlist?> Override = new AsyncLocal<WriteKbAllowlist?>();
+
+        internal static WriteKbAllowlist FromEnvironment()
+            => Override.Value ?? Parse(Environment.GetEnvironmentVariable(EnvironmentVariable));
 
         internal static WriteKbAllowlist Parse(string? raw)
         {
