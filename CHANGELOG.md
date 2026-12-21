@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **Nexus IDE `GxReferenceProvider` now batches Find All References source reads and honors VS Code cancellation.** Replaced serial per-object `genexus_read` calls with chunked `targets[]` batches of at most 10 objects (`part: "Source"`, 30s timeout), cutting a 50-object deep scan from 51 to 6 MCP round-trips while keeping responses below the Gateway's `results.Count > 10` trimming threshold, and wired `vscode.CancellationToken` to an `AbortController` `AbortSignal` across in-flight `genexus_read` chunks (without aborting shared deduplicated `queryObjects` requests) so cancelled lookups stop immediately and resolve to `[]` without spurious error logs.
+
 ### Fixed
 
 - **Nexus IDE `StructureView` sticky header no longer obscures focused table controls.** Added a `scroll-padding-top: var(--nexus-scroll-padding-top, 0px)` hook to `.webview-main` in `webviewHtml.ts`, set a `40px` fallback on `.table-container` in `StructureView.ts`, and dynamically sync `--nexus-scroll-padding-top` to the rendered `thead` height (+4px buffer) via `ResizeObserver` and `window` `resize` updates so keyboard reverse tabbing and programmatic focus restoration keep controls visible below the sticky header (WCAG 2.2 SC 2.4.11).

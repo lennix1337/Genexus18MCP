@@ -9,8 +9,24 @@ import { isVariableToken, stripVariablePrefix } from "./utils/GxVariableToken";
 // fetched/scanned — that would mean fetching potentially hundreds of objects' source.
 const MAX_DEEP_SCAN = 50;
 
+// Keep each batched `genexus_read` at or below the Gateway's `results.Count > 10`
+// array-trimming threshold (`Program.ToolPayload.cs`, `ResultsTrimBudget = 78000`).
+const BATCH_READ_CHUNK_SIZE = 10;
+
+// Timeout aligned with fetching up to 10 object sources in one batched MCP call.
+const BATCH_READ_TIMEOUT_MS = 30000;
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof Error && error.name === "AbortError") ||
+    (typeof error === "object" &&
+      error !== null &&
+      (error as { code?: unknown }).code === "ABORT_ERR")
+  );
 }
 
 export class GxReferenceProvider implements vscode.ReferenceProvider {
@@ -20,7 +36,7 @@ export class GxReferenceProvider implements vscode.ReferenceProvider {
     document: vscode.TextDocument,
     position: vscode.Position,
     context: vscode.ReferenceContext,
-    _token: vscode.CancellationToken,
+    token: vscode.CancellationToken,
   ): Promise<vscode.Location[]> {
     if (!GxUriParser.isGeneXusUri(document.uri)) return [];
 
@@ -39,12 +55,17 @@ export class GxReferenceProvider implements vscode.ReferenceProvider {
       );
     }
 
+    if (token?.isCancellationRequested) return [];
+
     const targetName = word;
 
     // The attribute `usedby:` path has no single provider-known declaration site (results
     // span the whole KB), so `context.includeDeclaration` isn't actionable here.
     try {
+      // Do not pass an AbortSignal to queryObjects: GxFileSystemProvider deduplicates
+      // concurrent queries in _pendingQueryRequests, so aborting it would cancel other callers.
       const results = await this.provider.queryObjects(`usedby:${targetName}`, 100, 15000);
+      if (token?.isCancellationRequested) return [];
       if (!results || !results.results) return [];
 
       const objects: any[] = results.results;
@@ -58,9 +79,31 @@ export class GxReferenceProvider implements vscode.ReferenceProvider {
       }
 
       const locations: vscode.Location[] = [];
-      for (const obj of toScan) {
-        locations.push(...(await this.locateInObjectSource(obj, targetName)));
+      const controller = new AbortController();
+      const cancelSub = token?.onCancellationRequested?.(() => controller.abort());
+      if (token?.isCancellationRequested) {
+        controller.abort();
       }
+
+      try {
+        for (let offset = 0; offset < toScan.length; offset += BATCH_READ_CHUNK_SIZE) {
+          if (token?.isCancellationRequested) return [];
+          const chunk = toScan.slice(offset, offset + BATCH_READ_CHUNK_SIZE);
+          const chunkLocations = await this.locateInObjectChunk(
+            chunk,
+            targetName,
+            controller.signal,
+            token,
+          );
+          if (token?.isCancellationRequested) return [];
+          locations.push(...chunkLocations);
+        }
+      } finally {
+        cancelSub?.dispose();
+      }
+
+      if (token?.isCancellationRequested) return [];
+
       for (const obj of overflow) {
         locations.push(
           new vscode.Location(
@@ -72,6 +115,9 @@ export class GxReferenceProvider implements vscode.ReferenceProvider {
 
       return locations;
     } catch (e) {
+      if (isAbortError(e) || token?.isCancellationRequested) {
+        return [];
+      }
       Logger.error(`[Nexus IDE] Reference Provider error for '${targetName}': ${e}`);
     }
 
@@ -105,49 +151,89 @@ export class GxReferenceProvider implements vscode.ReferenceProvider {
     return locations;
   }
 
-  private async locateInObjectSource(
-    obj: any,
+  private toTargetName(obj: any): string {
+    return obj.type && TYPE_SUFFIX[obj.type] ? `${obj.type}:${obj.name}` : obj.name;
+  }
+
+  private scanSourceLocations(
+    uri: vscode.Uri,
+    item: any,
     targetName: string,
-  ): Promise<vscode.Location[]> {
-    const uri = GxUriParser.toEditorUri(obj.type, obj.name);
+  ): vscode.Location[] {
     const fallback = [new vscode.Location(uri, new vscode.Position(0, 0))];
+    if (!item || item.error || typeof item.source !== "string") {
+      return fallback;
+    }
+
+    const source = item.isBase64
+      ? Buffer.from(item.source, "base64").toString("utf8")
+      : item.source;
+    const lines = source.split(/\r?\n/);
+    const lineRegex = new RegExp(`\\b${escapeRegExp(targetName)}\\b`, "gi");
+    const locations: vscode.Location[] = [];
+
+    lines.forEach((lineText: string, lineIndex: number) => {
+      lineRegex.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = lineRegex.exec(lineText)) !== null) {
+        const start = new vscode.Position(lineIndex, match.index);
+        const end = new vscode.Position(lineIndex, match.index + match[0].length);
+        locations.push(new vscode.Location(uri, new vscode.Range(start, end)));
+      }
+    });
+
+    return locations.length > 0 ? locations : fallback;
+  }
+
+  private async locateInObjectChunk(
+    chunk: any[],
+    targetName: string,
+    signal: AbortSignal,
+    token?: vscode.CancellationToken,
+  ): Promise<vscode.Location[]> {
+    const entries = chunk.map((obj) => ({
+      obj,
+      target: this.toTargetName(obj),
+      uri: GxUriParser.toEditorUri(obj.type, obj.name),
+    }));
+    const targets = entries.map((entry) => entry.target);
 
     try {
-      const target =
-        obj.type && TYPE_SUFFIX[obj.type] ? `${obj.type}:${obj.name}` : obj.name;
-      const result = await this.provider.callMcpTool(
+      const response = await this.provider.callMcpTool(
         "genexus_read",
-        { name: target, part: "Source" },
-        15000,
+        { targets, part: "Source" },
+        BATCH_READ_TIMEOUT_MS,
+        signal,
       );
 
-      if (!result || typeof result.source !== "string") {
-        return fallback;
+      if (token?.isCancellationRequested) return [];
+
+      const resultsByObject = new Map<string, any>();
+      if (response && Array.isArray(response.results)) {
+        for (const item of response.results) {
+          if (item && typeof item.object === "string" && !resultsByObject.has(item.object)) {
+            resultsByObject.set(item.object, item);
+          }
+        }
       }
 
-      const source = result.isBase64
-        ? Buffer.from(result.source, "base64").toString("utf8")
-        : result.source;
-      const lines = source.split(/\r?\n/);
-      const lineRegex = new RegExp(`\\b${escapeRegExp(targetName)}\\b`, "gi");
       const locations: vscode.Location[] = [];
+      for (const entry of entries) {
+        const item = resultsByObject.get(entry.target);
+        locations.push(...this.scanSourceLocations(entry.uri, item, targetName));
+      }
 
-      lines.forEach((lineText: string, lineIndex: number) => {
-        lineRegex.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = lineRegex.exec(lineText)) !== null) {
-          const start = new vscode.Position(lineIndex, match.index);
-          const end = new vscode.Position(lineIndex, match.index + match[0].length);
-          locations.push(new vscode.Location(uri, new vscode.Range(start, end)));
-        }
-      });
-
-      return locations.length > 0 ? locations : fallback;
+      return locations;
     } catch (e) {
+      if (isAbortError(e) || token?.isCancellationRequested) {
+        throw e;
+      }
       Logger.warn(
-        `[Nexus IDE] Failed to fetch source for ${obj.type}:${obj.name} while resolving references to '${targetName}': ${e}`,
+        `[Nexus IDE] Failed to fetch batch source for ${targets.length} object(s) while resolving references to '${targetName}': ${e}`,
       );
-      return fallback;
+      return entries.map(
+        (entry) => new vscode.Location(entry.uri, new vscode.Position(0, 0)),
+      );
     }
   }
 }
