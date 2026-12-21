@@ -1170,6 +1170,16 @@ namespace GxMcp.Gateway
                 string? workerInstallationPath = string.IsNullOrWhiteSpace(Kb.InstallationPath)
                     ? _config.GeneXus?.InstallationPath
                     : Kb.InstallationPath;
+                try
+                {
+                    workerInstallationPath = InstallationRootPolicy.ValidateForWorkerLaunch(workerInstallationPath, _config);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    ObserveStartupDiagnostic(ex.Message);
+                    throw;
+                }
+
                 var sdkProbe = WorkerSdkCompatibilityProbe.Check(workerInstallationPath);
                 if (sdkProbe.IsRejected)
                 {
@@ -1180,6 +1190,12 @@ namespace GxMcp.Gateway
                 string workerDriver = string.IsNullOrWhiteSpace(Kb.Driver)
                     ? (sdkProbe.Driver ?? "native-sdk")
                     : Kb.Driver!;
+                if (string.Equals(workerDriver, "native-sdk", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(sdkProbe.Status, "unavailable", StringComparison.OrdinalIgnoreCase))
+                {
+                    ObserveStartupDiagnostic(sdkProbe.Diagnostic);
+                    throw new InvalidOperationException(sdkProbe.Diagnostic);
+                }
                 EffectiveDriver = workerDriver;
                 string workerMajor = string.IsNullOrWhiteSpace(Kb.Major)
                     ? (sdkProbe.Major ?? string.Empty)

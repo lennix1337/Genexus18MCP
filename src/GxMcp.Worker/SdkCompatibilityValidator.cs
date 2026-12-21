@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Worker
@@ -22,13 +24,70 @@ namespace GxMcp.Worker
 
     public static class SdkCompatibilityValidator
     {
+        private static readonly Guid WintrustActionGenericVerifyV2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+        private const uint WtdUiNone = 2;
+        private const uint WtdRevokeNone = 0;
+        private const uint WtdChoiceFile = 1;
+        private const uint WtdStateActionVerify = 1;
+        private const uint WtdStateActionClose = 2;
+        private const uint WtdRevocationCheckNone = 0x00000080;
+        private const uint WtdCacheOnlyUrlRetrieval = 0x00001000;
+
+        public static bool IsUncPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            string trimmed = path.Trim();
+            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal)
+                || trimmed.StartsWith("//", StringComparison.Ordinal))
+            {
+                return true;
+            }
+            if (Uri.TryCreate(trimmed, UriKind.Absolute, out Uri uri) && uri.IsUnc)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        public static bool IsTrustedGeneXusPublisher(string subject)
+        {
+            if (string.IsNullOrWhiteSpace(subject)) return false;
+            foreach (string part in subject.Split(','))
+            {
+                string trimmed = part.Trim();
+                if (trimmed.StartsWith("CN=", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.StartsWith("O=", StringComparison.OrdinalIgnoreCase))
+                {
+                    int eq = trimmed.IndexOf('=');
+                    string value = eq >= 0 ? trimmed.Substring(eq + 1).Trim().Trim('"') : string.Empty;
+                    if (value.IndexOf("GeneXus", StringComparison.OrdinalIgnoreCase) >= 0
+                        || value.IndexOf("Artech", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         public static SdkCompatibilityResult Validate(string sdkPath, string manifestPath)
         {
-            return Validate(sdkPath, manifestPath, FileVersionInfoFor);
+            return Validate(sdkPath, manifestPath, FileVersionInfoFor, VerifyGeneXusAuthenticodeSignature);
         }
 
         public static SdkCompatibilityResult Validate(string sdkPath, string manifestPath, Func<string, string> versionReader)
         {
+            return Validate(sdkPath, manifestPath, versionReader, VerifyGeneXusAuthenticodeSignature);
+        }
+
+        public static SdkCompatibilityResult Validate(
+            string sdkPath,
+            string manifestPath,
+            Func<string, string> versionReader,
+            Func<string, bool> signatureVerifier)
+        {
+            if (IsUncPath(sdkPath))
+                return Fail("GXMCP_SDK_PATH_UNTRUSTED", "GXMCP_SDK_PATH_UNTRUSTED path=" + sdkPath);
             if (string.IsNullOrWhiteSpace(sdkPath) || !Directory.Exists(sdkPath))
                 return Fail("GXMCP_SDK_PATH_MISSING", "GXMCP_SDK_PATH_MISSING path=<missing>");
             if (string.IsNullOrWhiteSpace(manifestPath) || !File.Exists(manifestPath))
@@ -60,7 +119,9 @@ namespace GxMcp.Worker
             var assemblies = manifest["assemblies"] as JArray;
             if (assemblies == null || assemblies.Count == 0)
                 return Fail("GXMCP_SDK_MANIFEST_INVALID", "GXMCP_SDK_MANIFEST_INVALID manifest=" + manifestPath + " error=assemblies");
+            Func<string, bool> verifySignature = signatureVerifier ?? VerifyGeneXusAuthenticodeSignature;
             var fingerprintDrift = new List<string>();
+            var untrustedDrift = new List<string>();
             foreach (var token in assemblies)
             {
                 string relativePath = (string)token["path"];
@@ -74,7 +135,24 @@ namespace GxMcp.Worker
                 }
                 string actualHash = Sha256(filePath);
                 if (!string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
-                    fingerprintDrift.Add("GXMCP_SDK_FINGERPRINT_DRIFT path=" + relativePath + " expectedSha256=" + expectedHash + " actualSha256=" + actualHash);
+                {
+                    bool signatureTrusted = false;
+                    try { signatureTrusted = verifySignature(filePath); }
+                    catch { signatureTrusted = false; }
+
+                    if (signatureTrusted)
+                    {
+                        fingerprintDrift.Add("GXMCP_SDK_FINGERPRINT_DRIFT path=" + relativePath + " expectedSha256=" + expectedHash + " actualSha256=" + actualHash + " authenticode=verified");
+                    }
+                    else
+                    {
+                        untrustedDrift.Add("GXMCP_SDK_FINGERPRINT_DRIFT path=" + relativePath + " expectedSha256=" + expectedHash + " actualSha256=" + actualHash + " authenticode=failed");
+                    }
+                }
+            }
+            if (untrustedDrift.Count > 0)
+            {
+                return Fail("GXMCP_SDK_FINGERPRINT_DRIFT", string.Join("\n", untrustedDrift));
             }
             string versionDiagnostic = exactVersion
                 ? expectedVersion
@@ -193,6 +271,107 @@ namespace GxMcp.Worker
         {
             var info = System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
             return info.ProductVersion ?? string.Empty;
+        }
+
+        private static bool VerifyGeneXusAuthenticodeSignature(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
+
+            IntPtr filePathPtr = IntPtr.Zero;
+            IntPtr fileInfoPtr = IntPtr.Zero;
+            IntPtr trustDataPtr = IntPtr.Zero;
+            try
+            {
+                filePathPtr = Marshal.StringToCoTaskMemUni(filePath);
+                var fileInfo = new WinTrustFileInfo
+                {
+                    cbStruct = (uint)Marshal.SizeOf(typeof(WinTrustFileInfo)),
+                    pcwszFilePath = filePathPtr,
+                    hFile = IntPtr.Zero,
+                    pgKnownSubject = IntPtr.Zero
+                };
+                fileInfoPtr = Marshal.AllocCoTaskMem(Marshal.SizeOf(typeof(WinTrustFileInfo)));
+                Marshal.StructureToPtr(fileInfo, fileInfoPtr, false);
+
+                var trustData = new WinTrustData
+                {
+                    cbStruct = (uint)Marshal.SizeOf(typeof(WinTrustData)),
+                    pPolicyCallbackData = IntPtr.Zero,
+                    pSIPClientData = IntPtr.Zero,
+                    dwUIChoice = WtdUiNone,
+                    fdwRevocationChecks = WtdRevokeNone,
+                    dwUnionChoice = WtdChoiceFile,
+                    pFile = fileInfoPtr,
+                    dwStateAction = WtdStateActionVerify,
+                    hWVTStateData = IntPtr.Zero,
+                    pwszURLReference = IntPtr.Zero,
+                    dwProvFlags = WtdRevocationCheckNone | WtdCacheOnlyUrlRetrieval,
+                    dwUIContext = 0,
+                    pSignatureSettings = IntPtr.Zero
+                };
+                trustDataPtr = Marshal.AllocCoTaskMem(Marshal.SizeOf(typeof(WinTrustData)));
+                Marshal.StructureToPtr(trustData, trustDataPtr, false);
+
+                uint status = WinVerifyTrust(IntPtr.Zero, WintrustActionGenericVerifyV2, trustDataPtr);
+                trustData = (WinTrustData)Marshal.PtrToStructure(trustDataPtr, typeof(WinTrustData));
+                try
+                {
+                    if (status != 0) return false;
+                    using (var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(filePath)))
+                    {
+                        return IsTrustedGeneXusPublisher(cert.Subject);
+                    }
+                }
+                finally
+                {
+                    trustData.dwStateAction = WtdStateActionClose;
+                    Marshal.StructureToPtr(trustData, trustDataPtr, false);
+                    WinVerifyTrust(IntPtr.Zero, WintrustActionGenericVerifyV2, trustDataPtr);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (trustDataPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(trustDataPtr);
+                if (fileInfoPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(fileInfoPtr);
+                if (filePathPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(filePathPtr);
+            }
+        }
+
+        [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
+        private static extern uint WinVerifyTrust(
+            IntPtr hwnd,
+            [MarshalAs(UnmanagedType.LPStruct)] Guid pgActionID,
+            IntPtr pWVTData);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WinTrustFileInfo
+        {
+            public uint cbStruct;
+            public IntPtr pcwszFilePath;
+            public IntPtr hFile;
+            public IntPtr pgKnownSubject;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WinTrustData
+        {
+            public uint cbStruct;
+            public IntPtr pPolicyCallbackData;
+            public IntPtr pSIPClientData;
+            public uint dwUIChoice;
+            public uint fdwRevocationChecks;
+            public uint dwUnionChoice;
+            public IntPtr pFile;
+            public uint dwStateAction;
+            public IntPtr hWVTStateData;
+            public IntPtr pwszURLReference;
+            public uint dwProvFlags;
+            public uint dwUIContext;
+            public IntPtr pSignatureSettings;
         }
     }
 }

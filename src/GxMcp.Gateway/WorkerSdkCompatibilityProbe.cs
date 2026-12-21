@@ -100,6 +100,17 @@ namespace GxMcp.Gateway
 
         internal static WorkerSdkCompatibilityProbeResult Check(string? installationPath)
         {
+            if (InstallationRootPolicy.IsUncPath(installationPath))
+            {
+                return new WorkerSdkCompatibilityProbeResult
+                {
+                    InstallationPath = installationPath,
+                    Status = "incompatible",
+                    Code = "GXMCP_SDK_PATH_UNTRUSTED",
+                    Diagnostic = "GXMCP_SDK_PATH_UNTRUSTED path=" + installationPath + " reason=unc-not-allowed"
+                };
+            }
+
             if (string.IsNullOrWhiteSpace(installationPath) || !Directory.Exists(installationPath))
             {
                 return new WorkerSdkCompatibilityProbeResult

@@ -768,6 +768,8 @@ namespace GxMcp.Gateway
         internal static void StartHostProcess(SharedWorkerHostStartRequest request)
         {
             if (request == null) throw new ArgumentNullException(nameof(request));
+            string? validatedInstallationPath = InstallationRootPolicy.ValidateForWorkerLaunch(
+                request.InstallationPath, request.Config);
             var kb = request.Kb;
             string arguments = request.Arguments;
             if (!string.IsNullOrWhiteSpace(request.RegistryRoot))
@@ -783,7 +785,7 @@ namespace GxMcp.Gateway
                 RedirectStandardOutput = true,
                 Arguments = arguments
             };
-            info.EnvironmentVariables["GX_PROGRAM_DIR"] = request.InstallationPath ?? string.Empty;
+            info.EnvironmentVariables["GX_PROGRAM_DIR"] = validatedInstallationPath ?? string.Empty;
             info.EnvironmentVariables["GX_KB_PATH"] = kb.Path ?? string.Empty;
             info.EnvironmentVariables["GXMCP_KB_ID"] = kb.KbId ?? string.Empty;
             info.EnvironmentVariables["GXMCP_KB_GENERATION"] = kb.ContextGeneration.ToString(CultureInfo.InvariantCulture);
