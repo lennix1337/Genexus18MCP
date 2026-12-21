@@ -634,10 +634,22 @@ function initializeExtension(
   const shadowService = new GxShadowService(provider.baseUrl, activeShadowRoot);
   provider.setShadowService(shadowService);
 
-  const discoveryManager = new McpDiscoveryManager(context, provider);
-  discoveryManager.cleanupDevelopmentDiscoveryFiles();
-  // Defer discovery registration until AFTER backend is potentially ready
-  // discoveryManager.register(); // Moved below
+  const discoveryManager = new McpDiscoveryManager(context, provider, {
+    ensureGatewayRunning: async () => {
+      if (!BackendManager.isWorkspaceTrusted()) {
+        return false;
+      }
+      const currentConfig = vscode.workspace.getConfiguration(CONFIG_SECTION);
+      const currentPort = resolveGatewayHttpPort(
+        context.extensionPath,
+        currentConfig,
+      );
+      provider.baseUrl = `http://127.0.0.1:${currentPort}/mcp`;
+      const startResult = await backendManager.start(provider, true);
+      return startResult.ok;
+    },
+  });
+  discoveryManager.register();
 
   const diagnosticProvider = new GxDiagnosticProvider(provider);
   provider.setDiagnosticProvider(diagnosticProvider);
@@ -724,6 +736,7 @@ function initializeExtension(
           `Backend recovery completed for ${reason}.`,
           report,
         );
+        discoveryManager.notifyServerDefinitionsChanged();
         return true;
       })().finally(() => {
         pendingBackendRecovery = undefined;
@@ -736,6 +749,7 @@ function initializeExtension(
   // Recovery callback: re-materialize workspace when backend restarts
   backendManager.onRecovered = async () => {
     Logger.info("[Nexus IDE] Backend recovered. Re-materializing workspace...");
+    discoveryManager.notifyServerDefinitionsChanged();
     try {
       await provider.initKb();
       if (!shadowService.hasMaterializedWorkspace()) {
@@ -767,6 +781,12 @@ function initializeExtension(
       Logger.warn(
         `[Nexus IDE] Backend startup was skipped or aborted (${reason}, ${startResult.reason}): ${startResult.message}`,
       );
+      return;
+    }
+
+    discoveryManager.notifyServerDefinitionsChanged();
+    if (!IS_TEST_MODE) {
+      void discoveryManager.refreshDiscoverySnapshot();
     }
   };
 
@@ -787,20 +807,15 @@ function initializeExtension(
         );
         return;
       }
+      discoveryManager.notifyServerDefinitionsChanged();
       if (IS_TEST_MODE) {
-        Logger.info("[Nexus IDE] Test mode: skipping live MCP discovery registration.");
+        Logger.info("[Nexus IDE] Test mode: skipping live MCP discovery snapshot.");
         return;
       }
-      if (context.extensionMode === vscode.ExtensionMode.Development) {
-        Logger.info(
-          "[Nexus IDE] Backend started successfully. Skipping discovery registration in development mode.",
-        );
-      } else {
-        Logger.info(
-          "[Nexus IDE] Backend started successfully. Registering discovery tools...",
-        );
-        discoveryManager.register();
-      }
+      Logger.info(
+        "[Nexus IDE] Backend started successfully. Refreshing MCP discovery snapshot...",
+      );
+      void discoveryManager.refreshDiscoverySnapshot();
 
       try {
         await bootstrapKbExplorer(context, provider, shadowService, treeProvider, {
