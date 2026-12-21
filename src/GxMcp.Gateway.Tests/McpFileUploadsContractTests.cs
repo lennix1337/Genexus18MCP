@@ -10,6 +10,7 @@ using Xunit;
 
 namespace GxMcp.Gateway.Tests
 {
+    [Collection("Gateway route state")]
     public class McpFileUploadsContractTests
     {
         private const string Files = "io.modelcontextprotocol/files";
@@ -32,19 +33,114 @@ namespace GxMcp.Gateway.Tests
         [Fact]
         public void ToolsList_AddsFileInputAlongsidePath_WithoutChangingBaselineResponse()
         {
-            var baseline = Route(Request("tools/list"));
-            string wire = baseline.ToString(Formatting.None);
-            var optedIn = Route(Request("tools/list", new JObject { ["futureSetting"] = true }));
-            var alternatives = Assert.IsType<JArray>(TransferFileSchema(optedIn)["anyOf"]);
-            Assert.True(JToken.DeepEquals(TransferFileSchema(baseline), alternatives[0]));
-            var upload = alternatives[1]!;
-            Assert.Equal("object", upload["type"]?.Value<string>());
-            Assert.Equal(new[] { ".xpz" }, upload["x-mcp-file"]?["accept"]?.Values<string>());
-            Assert.Equal(1_048_576, upload["x-mcp-file"]?["maxSize"]?.Value<int>());
-            Assert.Equal(new[] { "id", "mimeType", "size" }, upload["required"]?.Values<string>());
-            Assert.Equal("private", optedIn["cacheScope"]?.Value<string>());
-            Assert.Equal(wire, Route(Request("tools/list")).ToString(Formatting.None));
-            Assert.Equal(wire, Route(Request("tools/list", new JObject { ["revision"] = "unknown" })).ToString(Formatting.None));
+            string? previous = Environment.GetEnvironmentVariable("GXMCP_PROFILE");
+            Environment.SetEnvironmentVariable("GXMCP_PROFILE", "all");
+            try
+            {
+                var baseline = Route(Request("tools/list"));
+                string wire = baseline.ToString(Formatting.None);
+                var optedIn = Route(Request("tools/list", new JObject { ["futureSetting"] = true }));
+                var alternatives = Assert.IsType<JArray>(TransferFileSchema(optedIn)["anyOf"]);
+                Assert.True(JToken.DeepEquals(TransferFileSchema(baseline), alternatives[0]));
+                var upload = alternatives[1]!;
+                Assert.Equal("object", upload["type"]?.Value<string>());
+                Assert.Equal(new[] { ".xpz" }, upload["x-mcp-file"]?["accept"]?.Values<string>());
+                Assert.Equal(1_048_576, upload["x-mcp-file"]?["maxSize"]?.Value<int>());
+                Assert.Equal(new[] { "id", "mimeType", "size" }, upload["required"]?.Values<string>());
+                Assert.Equal("private", optedIn["cacheScope"]?.Value<string>());
+                Assert.Equal(wire, Route(Request("tools/list")).ToString(Formatting.None));
+                Assert.Equal(wire, Route(Request("tools/list", new JObject { ["revision"] = "unknown" })).ToString(Formatting.None));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("GXMCP_PROFILE", previous);
+            }
+        }
+
+        [Fact]
+        public void ProjectToolsList_ReturnsBaselineUnchangedWithZeroClones_WhenTransferToolAbsent()
+        {
+            var baseline = McpRouter.BuildAdaptiveToolsList(Array.Empty<string>(), sessionScoped: false);
+            var optedInRequest = Request("tools/list", new JObject());
+            long clonesBefore = McpFileUploadsProtocol.ProjectionCloneCount;
+
+            var first = McpFileUploadsProtocol.ProjectToolsList(optedInRequest, baseline);
+            var second = McpFileUploadsProtocol.ProjectToolsList(optedInRequest, baseline);
+
+            Assert.Same(baseline, first);
+            Assert.Same(baseline, second);
+            Assert.Equal(clonesBefore, McpFileUploadsProtocol.ProjectionCloneCount);
+            Assert.Equal("public", first["cacheScope"]?.Value<string>());
+            Assert.True(first["ttlMs"]!.Value<int>() > 0);
+        }
+
+        [Fact]
+        public void ProjectToolsList_MemoizesProjectedResponseWithZeroClonesOnRepeatedCalls()
+        {
+            string? previous = Environment.GetEnvironmentVariable("GXMCP_PROFILE");
+            Environment.SetEnvironmentVariable("GXMCP_PROFILE", "all");
+            try
+            {
+                // Fresh baseline clone so this test always observes the initial miss -> hit transition.
+                var baseline = (JObject)Route(Request("tools/list")).DeepClone();
+                var optedInRequest = Request("tools/list", new JObject());
+                long clonesBefore = McpFileUploadsProtocol.ProjectionCloneCount;
+
+                var first = McpFileUploadsProtocol.ProjectToolsList(optedInRequest, baseline);
+                Assert.NotSame(baseline, first);
+                Assert.Equal(clonesBefore + 1, McpFileUploadsProtocol.ProjectionCloneCount);
+                Assert.Equal("private", first["cacheScope"]?.Value<string>());
+                Assert.Equal(0, first["ttlMs"]?.Value<int>());
+
+                for (int i = 0; i < 10; i++)
+                {
+                    var repeated = McpFileUploadsProtocol.ProjectToolsList(optedInRequest, baseline);
+                    Assert.Same(first, repeated);
+                }
+                Assert.Equal(clonesBefore + 1, McpFileUploadsProtocol.ProjectionCloneCount);
+
+                // A new baseline instance (e.g. after tool definition reload) gets its own projection.
+                var reloadedBaseline = (JObject)baseline.DeepClone();
+                var afterReload = McpFileUploadsProtocol.ProjectToolsList(optedInRequest, reloadedBaseline);
+                Assert.NotSame(first, afterReload);
+                Assert.Equal(clonesBefore + 2, McpFileUploadsProtocol.ProjectionCloneCount);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("GXMCP_PROFILE", previous);
+            }
+        }
+
+        [Fact]
+        public async Task HttpCacheControl_PreservesPublicCachingWhenNoPrivateProjectionApplies()
+        {
+            string? previous = Environment.GetEnvironmentVariable("GXMCP_PROFILE");
+            try
+            {
+                Environment.SetEnvironmentVariable("GXMCP_PROFILE", null);
+                var optedInRequest = Request("tools/list", new JObject());
+
+                var statelessAdaptive = await Program.ProcessMcpRequest(optedInRequest, "stateless-cache-" + Guid.NewGuid().ToString("N"), sessionContextEnabled: false);
+                Assert.Equal("public", statelessAdaptive?["result"]?["cacheScope"]?.Value<string>());
+                Assert.Equal("public, max-age=3600", Program.ResolveListCacheControl("tools/list", statelessAdaptive!));
+
+                var statefulAdaptive = await Program.ProcessMcpRequest(optedInRequest, "stateful-cache-" + Guid.NewGuid().ToString("N"), sessionContextEnabled: true);
+                Assert.Equal("private", statefulAdaptive?["result"]?["cacheScope"]?.Value<string>());
+                Assert.Equal("no-store", Program.ResolveListCacheControl("tools/list", statefulAdaptive!));
+
+                Environment.SetEnvironmentVariable("GXMCP_PROFILE", "all");
+                var allWithoutFiles = await Program.ProcessMcpRequest(Request("tools/list"), "all-public-" + Guid.NewGuid().ToString("N"), sessionContextEnabled: false);
+                Assert.Equal("public", allWithoutFiles?["result"]?["cacheScope"]?.Value<string>());
+                Assert.Equal("public, max-age=3600", Program.ResolveListCacheControl("tools/list", allWithoutFiles!));
+
+                var allWithFiles = await Program.ProcessMcpRequest(optedInRequest, "all-private-" + Guid.NewGuid().ToString("N"), sessionContextEnabled: false);
+                Assert.Equal("private", allWithFiles?["result"]?["cacheScope"]?.Value<string>());
+                Assert.Equal("no-store", Program.ResolveListCacheControl("tools/list", allWithFiles!));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("GXMCP_PROFILE", previous);
+            }
         }
 
         [Theory]

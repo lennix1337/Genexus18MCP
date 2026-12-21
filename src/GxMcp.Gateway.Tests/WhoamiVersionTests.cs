@@ -96,7 +96,7 @@ namespace GxMcp.Gateway.Tests
             Assert.NotNull(payload["geneXus"]?["catalog"]?["source"]);
 
             var profile = Assert.IsType<JObject>(payload["toolProfile"]);
-            Assert.Equal("all", profile["active"]?.ToString());
+            Assert.Equal("adaptive", profile["active"]?.ToString());
             Assert.Contains("all", profile["availableProfiles"]?.ToObject<string[]>() ?? Array.Empty<string>());
             Assert.Contains("GXMCP_PROFILE", profile["hint"]?.ToString());
         }

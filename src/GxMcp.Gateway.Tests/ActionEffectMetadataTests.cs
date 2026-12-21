@@ -28,17 +28,26 @@ namespace GxMcp.Gateway.Tests
 
         private static JArray FetchPublishedToolsList()
         {
-            var request = new JObject
+            string? previous = Environment.GetEnvironmentVariable("GXMCP_PROFILE");
+            Environment.SetEnvironmentVariable("GXMCP_PROFILE", "all");
+            try
             {
-                ["jsonrpc"] = "2.0",
-                ["id"] = "action-effects-test",
-                ["method"] = "tools/list"
-            };
-            var response = McpRouter.Handle(request);
-            Assert.NotNull(response);
-            var tools = JObject.FromObject(response!)["tools"] as JArray;
-            Assert.NotNull(tools);
-            return tools!;
+                var request = new JObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = "action-effects-test",
+                    ["method"] = "tools/list"
+                };
+                var response = McpRouter.Handle(request);
+                Assert.NotNull(response);
+                var tools = JObject.FromObject(response!)["tools"] as JArray;
+                Assert.NotNull(tools);
+                return tools!;
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("GXMCP_PROFILE", previous);
+            }
         }
 
         private static JObject GetTool(JArray tools, string name)

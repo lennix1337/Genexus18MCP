@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,16 +17,38 @@ namespace GxMcp.Gateway
         internal const int MaxInlineBytes = 1_048_576;
         private const string TransferTool = "genexus_transfer";
 
+        // Keyed weakly by the baseline JObject so entries are reclaimed automatically
+        // whenever tool definitions reload or cached baseline responses are dropped.
+        private static readonly ConditionalWeakTable<JObject, JObject> _projectedToolsLists = new();
+        private static long _projectionCloneCount;
+
+        internal static long ProjectionCloneCount => Volatile.Read(ref _projectionCloneCount);
+
         private static JToken? ClientSettings(JObject request)
             => request.SelectToken($"params._meta['io.modelcontextprotocol/clientCapabilities'].extensions['{Capability}']");
 
         internal static bool DeclaresSupport(JObject request)
             => ClientSettings(request) is JObject settings && settings["revision"] == null;
 
+        private static bool HasPatchableTransferTool(JObject listing)
+        {
+            if (listing["tools"] is not JArray tools) return false;
+            var transfer = tools.FirstOrDefault(tool => tool["name"]?.Value<string>() == TransferTool);
+            return transfer?["inputSchema"]?["properties"] is JObject properties && properties["file"] is JObject;
+        }
+
         internal static JObject ProjectToolsList(JObject request, JObject baseline)
         {
             if (!McpRouter.IsModernRequest(request) || !DeclaresSupport(request)) return baseline;
+            if (_projectedToolsLists.TryGetValue(baseline, out var cached)) return cached;
+            if (!HasPatchableTransferTool(baseline)) return baseline;
 
+            return _projectedToolsLists.GetValue(baseline, BuildProjectedToolsList);
+        }
+
+        private static JObject BuildProjectedToolsList(JObject baseline)
+        {
+            Interlocked.Increment(ref _projectionCloneCount);
             var listing = (JObject)baseline.DeepClone();
             var transfer = ((JArray)listing["tools"]!).FirstOrDefault(tool => tool["name"]?.Value<string>() == TransferTool);
             if (transfer?["inputSchema"]?["properties"] is not JObject properties || properties["file"] is not JObject path)
