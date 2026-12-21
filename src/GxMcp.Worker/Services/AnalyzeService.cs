@@ -980,6 +980,13 @@ namespace GxMcp.Worker.Services
         internal static readonly TimeSpan InspectSectionBudget = TimeSpan.FromSeconds(5);
 
         /// <summary>
+        /// Wall-clock budget for the SDK reference walk inside <see cref="Get360Context"/>.
+        /// Keeps STA worker latency bounded before <see cref="ContextBundleService.Apply"/>
+        /// trims excess rows.
+        /// </summary>
+        internal static readonly TimeSpan Context360ReferenceBudget = InspectSectionBudget;
+
+        /// <summary>
         /// How many iterations of an expensive section run between deadline checks.
         /// Checking the clock per reference would dominate the loop it guards.
         /// </summary>
@@ -1787,131 +1794,47 @@ namespace GxMcp.Worker.Services
                     ["object"] = fullObjResult
                 };
 
-                // 2. Discover called procedures / webpanels and their parm signatures
-                var calledSignatures = new JArray();
-                var referencedTables = new JArray();
-                var referencedSDTs = new JArray();
-                var callers = new JArray();
-
-                var seenCalled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var seenTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var seenSdts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
+                // 2. Discover called procedures / webpanels, referenced tables/SDTs, and callers
+                //    with deduplicated SDK lookups, reused objects, per-section caps, and a time budget.
                 dynamic kb = _kbService?.GetKB();
+                var collectionOptions = Context360CollectionOptions.CreateForCursor(
+                    cursor,
+                    Context360ReferenceBudget,
+                    InspectDeadlineCheckInterval);
 
-                // 2a. Outgoing references from SDK
-                if (kb != null)
-                {
-                    try
+                var outgoingRefs = kb != null ? TryGetReferenceSequence(() => obj.GetReferences()) : null;
+                var incomingRefs = kb != null ? TryGetReferenceSequence(() => obj.GetReferencesTo()) : null;
+
+                var collected = Context360ReferenceCollector.Collect(
+                    targetObjectName: obj.Name,
+                    outgoingReferences: outgoingRefs,
+                    getOutgoingRefKey: reference => reference.To?.ToString(),
+                    resolveOutgoingObject: reference => (KBObject)kb.DesignModel.Objects.Get(reference.To),
+                    getObjectName: refObj => refObj.Name,
+                    getObjectType: refObj => refObj.TypeDescriptor?.Name,
+                    getCalleeParmRule: refObj => _objectService.GetParametersInternal((KBObject)refObj).parmRule,
+                    getTableStructure: refObj =>
                     {
-                        foreach (var reference in obj.GetReferences())
+                        var tObj = refObj as Table;
+                        if (tObj == null && refObj is Transaction trn)
                         {
-                            try
-                            {
-                                var refObj = kb.DesignModel.Objects.Get(reference.To);
-                                if (refObj == null) continue;
-
-                                string rName = refObj.Name;
-                                string rType = refObj.TypeDescriptor?.Name;
-
-                                if (rType == "Procedure" || rType == "WebPanel" || rType == "DataProvider" || rType == "WebComponent")
-                                {
-                                    if (seenCalled.Add(rName) && !rName.Equals(obj.Name, StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        var calleeObj = _objectService.FindObject(rName, rType) ?? (KBObject)refObj;
-                                        var pResult = _objectService.GetParametersInternal(calleeObj);
-                                        var cObj = new JObject
-                                        {
-                                            ["name"] = rName,
-                                            ["type"] = rType
-                                        };
-                                        if (!string.IsNullOrEmpty(pResult.parmRule)) cObj["parmRule"] = pResult.parmRule;
-                                        calledSignatures.Add(cObj);
-                                    }
-                                }
-                                else if (rType == "Table" || rType == "Transaction")
-                                {
-                                    string tblName = rName;
-                                    if (seenTables.Add(tblName))
-                                    {
-                                        var tObj = _objectService.FindObject(tblName) as Table;
-                                        if (tObj == null && refObj is Transaction trn)
-                                        {
-                                            tObj = _objectService.FindObject(trn.Name, "Table") as Table;
-                                        }
-
-                                        if (tObj != null)
-                                        {
-                                            var tblStruct = GetTableStructureCompact(tObj);
-                                            if (tblStruct != null) referencedTables.Add(tblStruct);
-                                        }
-                                    }
-                                }
-                                else if (rType == "SDT")
-                                {
-                                    if (seenSdts.Add(rName))
-                                    {
-                                        var sdtStruct = GetSdtStructureCompact(refObj);
-                                        if (sdtStruct != null) referencedSDTs.Add(sdtStruct);
-                                    }
-                                }
-                            }
-                            catch { }
+                            tObj = _objectService.FindObject(trn.Name, "Table") as Table;
                         }
-                    }
-                    catch { }
-                }
 
-                // 2b. Also scan variables for SDT references that might not be in Direct References
-                var vars = fullObjResult["variables"] as JArray;
-                if (vars != null)
-                {
-                    foreach (var v in vars)
-                    {
-                        string sdtName = v["sdt"]?.ToString();
-                        if (!string.IsNullOrEmpty(sdtName) && seenSdts.Add(sdtName))
-                        {
-                            var sdtObj = _objectService.FindObject(sdtName, "SDT");
-                            if (sdtObj != null)
-                            {
-                                var sdtStruct = GetSdtStructureCompact(sdtObj);
-                                if (sdtStruct != null) referencedSDTs.Add(sdtStruct);
-                            }
-                        }
-                    }
-                }
+                        return tObj != null ? GetTableStructureCompact(tObj) : null;
+                    },
+                    getSdtStructure: refObj => GetSdtStructureCompact(refObj),
+                    variables: fullObjResult["variables"] as JArray,
+                    findSdtByName: sdtName => _objectService.FindObject(sdtName, "SDT"),
+                    incomingReferences: incomingRefs,
+                    getIncomingRefKey: reference => reference.From?.ToString(),
+                    resolveIncomingObject: reference => (KBObject)kb.DesignModel.Objects.Get(reference.From),
+                    options: collectionOptions);
 
-                // 2c. Discover incoming callers (top 10)
-                if (kb != null)
-                {
-                    try
-                    {
-                        var seenCallerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var reference in obj.GetReferencesTo())
-                        {
-                            try
-                            {
-                                var sourceObj = kb.DesignModel.Objects.Get(reference.From);
-                                if (sourceObj != null && seenCallerNames.Add(sourceObj.Name))
-                                {
-                                    callers.Add(new JObject
-                                    {
-                                        ["name"] = sourceObj.Name,
-                                        ["type"] = sourceObj.TypeDescriptor?.Name
-                                    });
-                                    if (callers.Count >= 10) break;
-                                }
-                            }
-                            catch { }
-                        }
-                    }
-                    catch { }
-                }
-
-                result["calledSignatures"] = calledSignatures;
-                result["referencedTables"] = referencedTables;
-                result["referencedSDTs"] = referencedSDTs;
-                result["callers"] = callers;
+                result["calledSignatures"] = collected.CalledSignatures;
+                result["referencedTables"] = collected.ReferencedTables;
+                result["referencedSDTs"] = collected.ReferencedSdts;
+                result["callers"] = collected.Callers;
 
                 string envelope = Models.McpResponse.Ok(target: obj.Name, code: "360ContextRead", result: result);
                 return _contextBundleService.Apply(envelope, obj.Name, maxBytes, cursor);
@@ -1924,6 +1847,12 @@ namespace GxMcp.Worker.Services
                     hint: "Check that the KB is open and the object is accessible.",
                     target: target);
             }
+        }
+
+        private static TSequence TryGetReferenceSequence<TSequence>(Func<TSequence> getter)
+            where TSequence : class
+        {
+            try { return getter(); } catch { return null; }
         }
 
         private JObject GetTableStructureCompact(Table tbl)
