@@ -206,6 +206,18 @@
         "icon": "$(beaker)"
       },
       {
+        "command": "nexus-ide.autoFix.apply",
+        "title": "Apply AI Auto-Fix",
+        "category": "GeneXus",
+        "icon": "$(check)"
+      },
+      {
+        "command": "nexus-ide.autoFix.dismiss",
+        "title": "Dismiss AI Auto-Fix Preview",
+        "category": "GeneXus",
+        "icon": "$(close)"
+      },
+      {
         "command": "nexus-ide.refreshTree",
         "title": "GeneXus: Refresh Tree",
         "category": "GeneXus"
@@ -366,6 +378,16 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "nexus-ide.autoFix.apply",
+          "group": "navigation@1",
+          "when": "resourceScheme == gx-autofix"
+        },
+        {
+          "command": "nexus-ide.autoFix.dismiss",
+          "group": "navigation@2",
+          "when": "resourceScheme == gx-autofix"
+        },
         {
           "command": "nexus-ide.switchPart.Structure",
           "group": "navigation@1",

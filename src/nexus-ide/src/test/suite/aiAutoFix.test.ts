@@ -3,10 +3,13 @@ import * as vscode from "vscode";
 import {
   AiAutoFixPreviewProvider,
   AiAutoFixService,
+  applyPendingAutoFix,
   AUTO_FIX_PREVIEW_SCHEME,
   buildAutoFixPrompt,
+  dismissPendingAutoFix,
   parseAiFixResponse,
   presentAutoFixResult,
+  spliceWindowReplacement,
 } from "../../aiAutoFixService";
 
 async function openGxDoc(content: string): Promise<vscode.TextDocument> {
@@ -100,6 +103,251 @@ suite("AiAutoFixService - VS Code Language Model API auto-fix", () => {
       built.estimatedTokens <= 600,
       `expected prompt tokens (${built.estimatedTokens}) to fit within maxInputTokens (600)`,
     );
+  });
+
+  test("buildAutoFixPrompt slices large documents on complete line bounds with range-scoped instructions", async () => {
+    const lines = Array.from(
+      { length: 120 },
+      (_, i) => `&Line${String(i + 1).padStart(3, "0")} = ${i + 1} // padding_content_for_budget_${i}`,
+    );
+    lines[59] = "    Commit // diagnostic_target_line_60";
+    const largeDoc = lines.join("\n");
+
+    const built = await buildAutoFixPrompt({
+      objectName: "LargeProcedure",
+      partName: "Source",
+      diagnostic: {
+        message: "Avoid Commit inside For Each.",
+        code: "GX001",
+        severity: "Error",
+        line: 60,
+        column: 5,
+      },
+      documentText: largeDoc,
+      maxInputTokens: 600,
+    });
+
+    assert.strictEqual(built.documentTruncated, true);
+    assert.strictEqual(built.overflowSingleLine, false);
+    assert.ok(built.windowRange, "expected windowRange to be set on truncated document");
+    assert.ok(built.windowRange.startLine > 0, "expected startLine to exclude leading lines");
+    assert.ok(built.windowRange.endLine < lines.length - 1, "expected endLine to exclude trailing lines");
+    assert.ok(
+      built.windowRange.startLine <= 59 && built.windowRange.endLine >= 59,
+      "expected windowRange to contain diagnostic line (0-based 59)",
+    );
+    assert.ok(
+      !built.prompt.includes("// [Truncated"),
+      "expected no inline truncation comment in editable code block",
+    );
+    assert.ok(
+      built.prompt.includes(
+        `lines ${built.windowRange.startLine + 1}-${built.windowRange.endLine + 1}`,
+      ),
+      "expected prompt to instruct model on exact 1-based line range",
+    );
+
+    const fenceMatch = built.prompt.match(/```genexus\n([\s\S]*?)\n```/);
+    assert.ok(fenceMatch, "expected genexus code block in prompt");
+    const expectedWindowText = lines
+      .slice(built.windowRange.startLine, built.windowRange.endLine + 1)
+      .join("\n");
+    assert.strictEqual(
+      fenceMatch[1],
+      expectedWindowText,
+      "expected code block to contain exact complete lines without mid-line clipping",
+    );
+  });
+
+  test("proposeFix fails closed with copyable prompt when diagnostic line exceeds maxChars", async () => {
+    const hugeSingleLine = `&VeryLongExpr = "${"A".repeat(4000)}"`;
+    const doc = await openGxDoc(`// header\n${hugeSingleLine}\n// footer\n`);
+    const diagnostic = makeDiagnostic(1, "Expression too long.", "GX999");
+    let modelCalled = false;
+
+    const model = makeMockModel({
+      maxInputTokens: 600,
+      chunks: ['{"explanation":"should not run","code":"x"}'],
+      onSend: () => {
+        modelCalled = true;
+      },
+    });
+
+    const service = new AiAutoFixService({
+      selectChatModels: async () => [model],
+    });
+
+    const result = await service.proposeFix({
+      document: doc,
+      diagnostic,
+      objectName: "LongLineProc",
+      partName: "Source",
+    });
+
+    assert.strictEqual(modelCalled, false, "must not invoke chat model on single-line overflow");
+    assert.strictEqual(result.status, "line_too_long");
+    if (result.status !== "line_too_long") return;
+    assert.ok(result.promptText.includes("Expression too long."));
+
+    let copiedText = "";
+    let diffOpened = false;
+    const previewProvider = new AiAutoFixPreviewProvider();
+    const outcome = await presentAutoFixResult(
+      doc,
+      "LongLineProc",
+      "Source",
+      result,
+      previewProvider,
+      {
+        showDiff: async () => {
+          diffOpened = true;
+        },
+        showWarningMessage: async (_msg, ...items) =>
+          items.includes("Copy Diagnostic Prompt") ? "Copy Diagnostic Prompt" : undefined,
+        showInformationMessage: async () => undefined,
+        writeClipboard: async (text) => {
+          copiedText = text;
+        },
+      },
+    );
+
+    assert.strictEqual(outcome, "handled");
+    assert.strictEqual(diffOpened, false);
+    assert.strictEqual(copiedText, result.promptText);
+  });
+
+  test("proposeFix and presentAutoFixResult scope truncated edits to windowRange and preserve CRLF", async () => {
+    const lines = Array.from(
+      { length: 120 },
+      (_, i) => `&Var${String(i + 1).padStart(3, "0")} = ${i + 1} // line_body_${i}_padding_text`,
+    );
+    lines[59] = "    Commit // target_line";
+    const crlfDocText = lines.join("\r\n");
+    const doc = await openGxDoc(crlfDocText);
+    const diagnostic = makeDiagnostic(59, "Avoid Commit inside For Each.", "GX001");
+
+    // Probe the exact window that will be sent for maxInputTokens: 600
+    const expectedBuilt = await buildAutoFixPrompt({
+      objectName: "LargeCrlfProc",
+      partName: "Source",
+      diagnostic: {
+        message: diagnostic.message,
+        code: "GX001",
+        severity: "Error",
+        line: 60,
+        column: 1,
+      },
+      documentText: doc.getText(),
+      maxInputTokens: 600,
+    });
+    assert.ok(expectedBuilt.windowRange, "expected truncated windowRange");
+    const { startLine, endLine } = expectedBuilt.windowRange;
+    const originalWindowLines = lines.slice(startLine, endLine + 1);
+
+    // 1. Model returns unchanged slice (LF) -> status: no_change
+    const noChangeService = new AiAutoFixService({
+      selectChatModels: async () => [
+        makeMockModel({
+          maxInputTokens: 600,
+          chunks: [
+            JSON.stringify({
+              explanation: "Already clean.",
+              code: originalWindowLines.join("\n"),
+            }),
+          ],
+        }),
+      ],
+    });
+    const noChangeResult = await noChangeService.proposeFix({
+      document: doc,
+      diagnostic,
+      objectName: "LargeCrlfProc",
+      partName: "Source",
+    });
+    assert.strictEqual(noChangeResult.status, "no_change");
+
+    // 2. Model returns fixed window slice (LF) -> spliced preview + scoped WorkspaceEdit
+    const fixedWindowLines = originalWindowLines.map((line) =>
+      line.includes("target_line") ? "    // Commit moved outside loop" : line,
+    );
+    const fixService = new AiAutoFixService({
+      selectChatModels: async () => [
+        makeMockModel({
+          maxInputTokens: 600,
+          chunks: [
+            JSON.stringify({
+              explanation: "Removed Commit inside loop.",
+              code: fixedWindowLines.join("\n"),
+            }),
+          ],
+        }),
+      ],
+    });
+    const proposed = await fixService.proposeFix({
+      document: doc,
+      diagnostic,
+      objectName: "LargeCrlfProc",
+      partName: "Source",
+    });
+    assert.strictEqual(proposed.status, "proposed");
+    if (proposed.status !== "proposed") return;
+    assert.deepStrictEqual(proposed.windowRange, { startLine, endLine });
+
+    const expectedSpliced = spliceWindowReplacement(
+      doc.getText(),
+      { startLine, endLine },
+      fixedWindowLines.join("\n"),
+    );
+    assert.strictEqual(proposed.previewCode, expectedSpliced);
+    assert.ok(
+      proposed.previewCode.includes(lines[0]),
+      "expected previewCode to retain lines before windowRange",
+    );
+    assert.ok(
+      proposed.previewCode.includes(lines[lines.length - 1]),
+      "expected previewCode to retain lines after windowRange",
+    );
+
+    const previewProvider = new AiAutoFixPreviewProvider();
+    let capturedPreviewText = "";
+    let capturedEditRange: vscode.Range | undefined;
+    let capturedReplacement = "";
+
+    const outcome = await presentAutoFixResult(
+      doc,
+      "LargeCrlfProc",
+      "Source",
+      proposed,
+      previewProvider,
+      {
+        showDiff: async (_left, right) => {
+          capturedPreviewText = previewProvider.provideTextDocumentContent(right);
+        },
+        showInformationMessage: async (_msg, ...items) =>
+          items.includes("Apply Fix") ? "Apply Fix" : undefined,
+        applyEdit: async (edit) => {
+          const textEdits = edit.get(doc.uri);
+          assert.strictEqual(textEdits.length, 1);
+          capturedEditRange = textEdits[0].range;
+          capturedReplacement = textEdits[0].newText;
+          return vscode.workspace.applyEdit(edit);
+        },
+      },
+    );
+
+    assert.strictEqual(outcome, "applied");
+    assert.strictEqual(capturedPreviewText, expectedSpliced);
+    assert.ok(capturedEditRange, "expected WorkspaceEdit range");
+    assert.strictEqual(capturedEditRange.start.line, startLine);
+    assert.strictEqual(capturedEditRange.start.character, 0);
+    assert.strictEqual(capturedEditRange.end.line, endLine);
+    assert.strictEqual(doc.getText(), expectedSpliced);
+    if (doc.eol === vscode.EndOfLine.CRLF) {
+      assert.ok(
+        capturedReplacement.includes("\r\n"),
+        "expected replacement text to preserve CRLF line endings",
+      );
+    }
   });
 
   test("parseAiFixResponse parses raw JSON, fenced JSON, and prose-wrapped JSON", () => {
@@ -385,5 +633,181 @@ suite("AiAutoFixService - VS Code Language Model API auto-fix", () => {
     assert.strictEqual(applyOutcome, "applied");
     assert.strictEqual(appliedEdits, 1);
     assert.strictEqual(appliedReplacement, proposed.code);
+  });
+
+  test("presentAutoFixResult persists preview on toast dismissal and supports delayed apply, stale check, and dismiss", async () => {
+    const doc = await openGxDoc("Line 0\nFor Each\n    Commit\nEndFor\nLine 4");
+    const previewProvider = new AiAutoFixPreviewProvider();
+    const proposed = {
+      status: "proposed" as const,
+      explanation: "Move Commit after EndFor.",
+      code: "For Each\nEndFor\nCommit",
+      windowRange: { startLine: 1, endLine: 3 },
+      modelName: "Mock Copilot Model",
+      promptText: "prompt",
+    };
+
+    let previewUri: vscode.Uri | undefined;
+    let appliedCount = 0;
+
+    // 1. User dismisses toast (returns undefined) -> preview and proposal remain active
+    const dismissToastOutcome = await presentAutoFixResult(
+      doc,
+      "OrderProcess",
+      "Source",
+      proposed,
+      previewProvider,
+      {
+        showDiff: async (_left, right) => {
+          previewUri = right;
+        },
+        showInformationMessage: async () => undefined,
+        applyEdit: async () => {
+          appliedCount++;
+          return true;
+        },
+      },
+    );
+
+    assert.strictEqual(dismissToastOutcome, "pending");
+    assert.strictEqual(appliedCount, 0);
+    assert.ok(previewUri, "expected previewUri to be captured");
+    assert.strictEqual(previewProvider.has(previewUri), true);
+    assert.ok(
+      previewProvider.provideTextDocumentContent(previewUri).includes("Line 0"),
+      "expected persisted preview content to remain available after toast closes",
+    );
+    assert.ok(
+      previewProvider.getProposal(previewUri),
+      "expected pending proposal metadata to remain stored",
+    );
+
+    // 2. Delayed apply applies only windowRange and removes preview entry
+    const delayedOutcome = await applyPendingAutoFix(
+      previewUri,
+      previewProvider,
+      {
+        showInformationMessage: async () => undefined,
+        applyEdit: async (edit) => {
+          appliedCount++;
+          return vscode.workspace.applyEdit(edit);
+        },
+      },
+      doc,
+    );
+
+    assert.strictEqual(delayedOutcome, "applied");
+    assert.strictEqual(appliedCount, 1);
+    assert.strictEqual(doc.getText(), "Line 0\nFor Each\nEndFor\nCommit\nLine 4");
+    assert.strictEqual(previewProvider.has(previewUri), false);
+    assert.strictEqual(previewProvider.getProposal(previewUri), undefined);
+
+    // 3. Delayed apply rejects stale proposal when document.version changes
+    const staleDoc = await openGxDoc("A\nB\nC");
+    let stalePreviewUri: vscode.Uri | undefined;
+    await presentAutoFixResult(
+      staleDoc,
+      "StaleProc",
+      "Source",
+      {
+        status: "proposed",
+        explanation: "Fix line B.",
+        code: "B_fixed",
+        windowRange: { startLine: 1, endLine: 1 },
+        modelName: "Mock Copilot Model",
+        promptText: "prompt",
+      },
+      previewProvider,
+      {
+        showDiff: async (_left, right) => {
+          stalePreviewUri = right;
+        },
+        showInformationMessage: async () => undefined,
+      },
+    );
+    assert.ok(stalePreviewUri);
+
+    // Mutate document so staleDoc.version increments
+    const userEdit = new vscode.WorkspaceEdit();
+    userEdit.insert(staleDoc.uri, new vscode.Position(0, 0), "// edited\n");
+    await vscode.workspace.applyEdit(userEdit);
+
+    const warnings: string[] = [];
+    let staleApplied = false;
+    const staleOutcome = await applyPendingAutoFix(
+      stalePreviewUri,
+      previewProvider,
+      {
+        showWarningMessage: async (msg) => {
+          warnings.push(msg);
+          return undefined;
+        },
+        applyEdit: async () => {
+          staleApplied = true;
+          return true;
+        },
+      },
+      staleDoc,
+    );
+
+    assert.strictEqual(staleOutcome, "stale");
+    assert.strictEqual(staleApplied, false);
+    assert.ok(warnings[0].includes("changed while previewing"));
+    assert.strictEqual(previewProvider.has(stalePreviewUri), false);
+
+    // 4. Explicit dismiss cleans up preview content and metadata
+    let dismissPreviewUri: vscode.Uri | undefined;
+    await presentAutoFixResult(
+      staleDoc,
+      "DismissProc",
+      "Source",
+      {
+        status: "proposed",
+        explanation: "Fix line.",
+        code: "X",
+        modelName: "Mock Copilot Model",
+        promptText: "prompt",
+      },
+      previewProvider,
+      {
+        showDiff: async (_left, right) => {
+          dismissPreviewUri = right;
+        },
+        showInformationMessage: async () => undefined,
+      },
+    );
+    assert.ok(dismissPreviewUri);
+    assert.strictEqual(previewProvider.has(dismissPreviewUri), true);
+    assert.strictEqual(dismissPendingAutoFix(dismissPreviewUri, previewProvider), true);
+    assert.strictEqual(previewProvider.has(dismissPreviewUri), false);
+    assert.strictEqual(previewProvider.getProposal(dismissPreviewUri), undefined);
+  });
+
+  test("spliceWindowReplacement preserves CRLF and LF line endings and preview commands are registered", async () => {
+    const crlfOriginal = "L0\r\nL1\r\nL2\r\nL3\r\n";
+    const crlfSpliced = spliceWindowReplacement(
+      crlfOriginal,
+      { startLine: 1, endLine: 2 },
+      "L1_fixed\nL2_fixed",
+    );
+    assert.strictEqual(crlfSpliced, "L0\r\nL1_fixed\r\nL2_fixed\r\nL3\r\n");
+
+    const lfOriginal = "L0\nL1\nL2\nL3\n";
+    const lfSpliced = spliceWindowReplacement(
+      lfOriginal,
+      { startLine: 1, endLine: 2 },
+      "L1_fixed\r\nL2_fixed",
+    );
+    assert.strictEqual(lfSpliced, "L0\nL1_fixed\nL2_fixed\nL3\n");
+
+    const commands = await vscode.commands.getCommands(true);
+    assert.ok(
+      commands.includes("nexus-ide.autoFix.apply"),
+      "expected nexus-ide.autoFix.apply command to be registered",
+    );
+    assert.ok(
+      commands.includes("nexus-ide.autoFix.dismiss"),
+      "expected nexus-ide.autoFix.dismiss command to be registered",
+    );
   });
 });

@@ -21,8 +21,11 @@ import { resolveGatewayHttpPort } from "../utils/GatewayConfig";
 import { GxUriParser } from "../utils/GxUriParser";
 import { Logger } from "../utils/Logger";
 import {
+  AUTO_FIX_PREVIEW_SCHEME,
   AiAutoFixPreviewProvider,
   AiAutoFixService,
+  applyPendingAutoFix,
+  dismissPendingAutoFix,
   presentAutoFixResult,
 } from "../aiAutoFixService";
 
@@ -1053,7 +1056,89 @@ export class CommandManager {
           );
         },
       ),
+      vscode.commands.registerCommand(
+        "nexus-ide.autoFix.apply",
+        async (uri?: vscode.Uri) => {
+          const previewUri = this.resolveAutoFixPreviewUri(uri);
+          if (!previewUri) {
+            vscode.window.showWarningMessage(
+              "No active AI Auto-Fix preview found.",
+            );
+            return;
+          }
+
+          const outcome = await applyPendingAutoFix(
+            previewUri,
+            this.autoFixPreviewProvider,
+          );
+          if (outcome === "applied" || outcome === "stale") {
+            await this.closeAutoFixPreviewTab(previewUri);
+          }
+        },
+      ),
+      vscode.commands.registerCommand(
+        "nexus-ide.autoFix.dismiss",
+        async (uri?: vscode.Uri) => {
+          const previewUri = this.resolveAutoFixPreviewUri(uri);
+          if (!previewUri) {
+            return;
+          }
+
+          dismissPendingAutoFix(previewUri, this.autoFixPreviewProvider);
+          await this.closeAutoFixPreviewTab(previewUri);
+        },
+      ),
     );
+  }
+
+  private resolveAutoFixPreviewUri(uri?: vscode.Uri): vscode.Uri | undefined {
+    if (uri && uri.scheme === AUTO_FIX_PREVIEW_SCHEME) {
+      return uri;
+    }
+
+    const activeUri = vscode.window.activeTextEditor?.document.uri;
+    if (activeUri && activeUri.scheme === AUTO_FIX_PREVIEW_SCHEME) {
+      return activeUri;
+    }
+
+    const activeTabInput = vscode.window.tabGroups.activeTabGroup?.activeTab?.input;
+    if (
+      activeTabInput instanceof vscode.TabInputTextDiff &&
+      activeTabInput.modified.scheme === AUTO_FIX_PREVIEW_SCHEME
+    ) {
+      return activeTabInput.modified;
+    }
+
+    for (const editor of vscode.window.visibleTextEditors) {
+      if (editor.document.uri.scheme === AUTO_FIX_PREVIEW_SCHEME) {
+        return editor.document.uri;
+      }
+    }
+
+    return undefined;
+  }
+
+  private async closeAutoFixPreviewTab(previewUri: vscode.Uri): Promise<void> {
+    const target = previewUri.toString();
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        const input = tab.input;
+        const matchesDiff =
+          input instanceof vscode.TabInputTextDiff &&
+          input.modified.toString() === target;
+        const matchesText =
+          input instanceof vscode.TabInputText &&
+          input.uri.toString() === target;
+        if (matchesDiff || matchesText) {
+          try {
+            await vscode.window.tabGroups.close(tab);
+          } catch (err) {
+            Logger.debug(`[AiAutoFix] Could not close preview tab: ${err}`);
+          }
+          return;
+        }
+      }
+    }
   }
 
   private async resolveResourceTemplate(template: string): Promise<string | undefined> {

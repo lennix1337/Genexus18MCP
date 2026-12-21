@@ -27,11 +27,18 @@ export interface AutoFixPromptInput {
   countTokens?: (text: string) => Thenable<number> | Promise<number> | number;
 }
 
+export interface AutoFixWindowRange {
+  startLine: number; // 0-based inclusive
+  endLine: number; // 0-based inclusive
+}
+
 export interface BuiltAutoFixPrompt {
   prompt: string;
   includedContext: boolean;
   contextTruncated: boolean;
   documentTruncated: boolean;
+  windowRange?: AutoFixWindowRange;
+  overflowSingleLine?: boolean;
   estimatedTokens: number;
 }
 
@@ -52,6 +59,8 @@ export type AiAutoFixResult =
       status: "proposed";
       explanation: string;
       code: string;
+      previewCode?: string;
+      windowRange?: AutoFixWindowRange;
       modelName: string;
       promptText: string;
     }
@@ -62,6 +71,11 @@ export type AiAutoFixResult =
   | {
       status: "model_error";
       code: string;
+      message: string;
+      promptText: string;
+    }
+  | {
+      status: "line_too_long";
       message: string;
       promptText: string;
     }
@@ -107,10 +121,24 @@ export interface AutoFixUiDependencies {
   ) => Thenable<string | undefined>;
   applyEdit?: (edit: vscode.WorkspaceEdit) => Thenable<boolean>;
   writeClipboard?: (text: string) => Thenable<void>;
+  openTextDocument?: (uri: vscode.Uri) => Thenable<vscode.TextDocument>;
+}
+
+export interface PendingAutoFixProposal {
+  previewUri: vscode.Uri;
+  documentUri: vscode.Uri;
+  originalVersion: number;
+  objectName: string;
+  partName: string;
+  explanation: string;
+  modelName: string;
+  code: string;
+  windowRange?: AutoFixWindowRange;
 }
 
 export class AiAutoFixPreviewProvider implements vscode.TextDocumentContentProvider {
   private readonly _documents = new Map<string, string>();
+  private readonly _proposals = new Map<string, PendingAutoFixProposal>();
   private readonly _onDidChange = new vscode.EventEmitter<vscode.Uri>();
   public readonly onDidChange = this._onDidChange.event;
 
@@ -118,17 +146,36 @@ export class AiAutoFixPreviewProvider implements vscode.TextDocumentContentProvi
     return this._documents.get(uri.toString()) ?? "";
   }
 
-  public update(uri: vscode.Uri, content: string): void {
-    this._documents.set(uri.toString(), content);
+  public update(
+    uri: vscode.Uri,
+    content: string,
+    proposal?: PendingAutoFixProposal,
+  ): void {
+    const key = uri.toString();
+    this._documents.set(key, content);
+    if (proposal) {
+      this._proposals.set(key, proposal);
+    }
     this._onDidChange.fire(uri);
   }
 
+  public getProposal(uri: vscode.Uri): PendingAutoFixProposal | undefined {
+    return this._proposals.get(uri.toString());
+  }
+
+  public has(uri: vscode.Uri): boolean {
+    return this._documents.has(uri.toString());
+  }
+
   public delete(uri: vscode.Uri): void {
-    this._documents.delete(uri.toString());
+    const key = uri.toString();
+    this._documents.delete(key);
+    this._proposals.delete(key);
   }
 
   public clear(): void {
     this._documents.clear();
+    this._proposals.clear();
   }
 }
 
@@ -162,19 +209,100 @@ function estimateTokens(text: string): number {
   return Math.ceil(text.length / CHARS_PER_TOKEN_ESTIMATE);
 }
 
+function detectEol(text: string): "\r\n" | "\n" {
+  return text.includes("\r\n") ? "\r\n" : "\n";
+}
+
+function normalizeLineEndings(text: string, eol: "\r\n" | "\n"): string {
+  return text.replace(/\r?\n/g, eol);
+}
+
+export function spliceWindowReplacement(
+  documentText: string,
+  windowRange: AutoFixWindowRange,
+  replacementCode: string,
+): string {
+  const eol = detectEol(documentText);
+  const lines = documentText.split(/\r?\n/);
+  const start = Math.max(0, Math.min(lines.length - 1, windowRange.startLine));
+  const end = Math.max(start, Math.min(lines.length - 1, windowRange.endLine));
+  const normalizedReplacement = normalizeLineEndings(replacementCode, eol);
+  const before = lines.slice(0, start);
+  const after = lines.slice(end + 1);
+  const parts: string[] = [];
+  if (before.length > 0) {
+    parts.push(before.join(eol));
+  }
+  parts.push(normalizedReplacement);
+  if (after.length > 0) {
+    parts.push(after.join(eol));
+  }
+  return parts.join(eol);
+}
+
+export function buildAutoFixWorkspaceEdit(
+  document: vscode.TextDocument,
+  code: string,
+  windowRange?: AutoFixWindowRange,
+): vscode.WorkspaceEdit {
+  const eol: "\r\n" | "\n" =
+    document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n";
+  const normalizedCode = normalizeLineEndings(code, eol);
+  const edit = new vscode.WorkspaceEdit();
+  if (windowRange) {
+    const lastLine = Math.max(0, document.lineCount - 1);
+    const startLine = Math.max(0, Math.min(lastLine, windowRange.startLine));
+    const endLine = Math.max(startLine, Math.min(lastLine, windowRange.endLine));
+    const targetRange = new vscode.Range(
+      new vscode.Position(startLine, 0),
+      document.lineAt(endLine).range.end,
+    );
+    edit.replace(document.uri, targetRange, normalizedCode);
+  } else {
+    const fullRange = new vscode.Range(
+      document.positionAt(0),
+      document.positionAt(document.getText().length),
+    );
+    edit.replace(document.uri, fullRange, normalizedCode);
+  }
+  return edit;
+}
+
 function truncateDocumentAroundLine(
   documentText: string,
   targetLineOneBased: number,
   maxChars: number,
-): { text: string; truncated: boolean } {
+): {
+  text: string;
+  truncated: boolean;
+  windowRange?: AutoFixWindowRange;
+  overflowSingleLine: boolean;
+} {
   if (documentText.length <= maxChars) {
-    return { text: documentText, truncated: false };
+    return {
+      text: documentText,
+      truncated: false,
+      windowRange: undefined,
+      overflowSingleLine: false,
+    };
   }
 
   const lines = documentText.split(/\r?\n/);
   const targetIndex = Math.max(0, Math.min(lines.length - 1, targetLineOneBased - 1));
-  const selected: string[] = [lines[targetIndex]];
-  let usedChars = lines[targetIndex].length + 1;
+  const targetLine = lines[targetIndex];
+  if (targetLine.length > maxChars) {
+    return {
+      text: targetLine,
+      truncated: true,
+      windowRange: undefined,
+      overflowSingleLine: true,
+    };
+  }
+
+  const selected: string[] = [targetLine];
+  let usedChars = targetLine.length;
+  let startLine = targetIndex;
+  let endLine = targetIndex;
   let before = targetIndex - 1;
   let after = targetIndex + 1;
 
@@ -185,6 +313,7 @@ function truncateDocumentAroundLine(
       if (usedChars + candidate.length + 1 <= maxChars) {
         selected.unshift(candidate);
         usedChars += candidate.length + 1;
+        startLine = before;
         before--;
         added = true;
       } else {
@@ -196,6 +325,7 @@ function truncateDocumentAroundLine(
       if (usedChars + candidate.length + 1 <= maxChars) {
         selected.push(candidate);
         usedChars += candidate.length + 1;
+        endLine = after;
         after++;
         added = true;
       } else {
@@ -207,10 +337,21 @@ function truncateDocumentAroundLine(
     }
   }
 
-  const header = `// [Truncated to lines around line ${targetLineOneBased} to fit model token budget]\n`;
+  const joined = selected.join("\n");
+  if (startLine === 0 && endLine === lines.length - 1) {
+    return {
+      text: joined,
+      truncated: false,
+      windowRange: undefined,
+      overflowSingleLine: false,
+    };
+  }
+
   return {
-    text: `${header}${selected.join("\n")}`.slice(0, maxChars),
+    text: joined,
     truncated: true,
+    windowRange: { startLine, endLine },
+    overflowSingleLine: false,
   };
 }
 
@@ -218,19 +359,29 @@ function renderPrompt(
   input: AutoFixPromptInput,
   documentSection: string,
   contextSection?: string,
+  windowRange?: AutoFixWindowRange,
 ): string {
   const codeLabel = input.diagnostic.code ? ` [${input.diagnostic.code}]` : "";
+  const isWindowed = windowRange !== undefined;
+  const startOneBased = windowRange ? windowRange.startLine + 1 : 1;
+  const endOneBased = windowRange ? windowRange.endLine + 1 : 1;
   const lines: string[] = [
     "You are a GeneXus 18 expert assistant inside VS Code.",
     "Fix the reported diagnostic in the GeneXus object part below with the smallest safe change.",
-    'Respond ONLY with a valid JSON object matching this schema: {"explanation": "<1-2 sentence explanation>", "code": "<complete updated part code>"}.',
-    "Do not omit unchanged lines from `code`; return the complete updated content for this part.",
+    isWindowed
+      ? 'Respond ONLY with a valid JSON object matching this schema: {"explanation": "<1-2 sentence explanation>", "code": "<updated lines for the shown line range only>"}.'
+      : 'Respond ONLY with a valid JSON object matching this schema: {"explanation": "<1-2 sentence explanation>", "code": "<complete updated part code>"}.',
+    isWindowed
+      ? `The code below is truncated to lines ${startOneBased}-${endOneBased} (1-based, inclusive) of this part. Return ONLY the complete updated content for lines ${startOneBased}-${endOneBased} without omitting unchanged lines inside that range and without adding lines outside that range.`
+      : "Do not omit unchanged lines from `code`; return the complete updated content for this part.",
     "",
     `Object: ${input.objectName}`,
     `Part: ${input.partName}`,
     `Diagnostic (${input.diagnostic.severity}${codeLabel}) at line ${input.diagnostic.line}, column ${input.diagnostic.column}: ${input.diagnostic.message}`,
     "",
-    "Current code:",
+    isWindowed
+      ? `Current code (lines ${startOneBased}-${endOneBased}):`
+      : "Current code:",
     "```genexus",
     documentSection,
     "```",
@@ -264,8 +415,16 @@ export async function buildAutoFixPrompt(
   );
   const charBudget = tokenBudget * CHARS_PER_TOKEN_ESTIMATE;
 
-  const baseOverhead = renderPrompt(input, "", undefined).length;
-  const availableForCodeAndContext = Math.max(256, charBudget - baseOverhead);
+  const fullOverhead = renderPrompt(input, "", undefined).length;
+  const availableForFull = Math.max(256, charBudget - fullOverhead);
+  const windowOverhead = renderPrompt(input, "", undefined, {
+    startLine: 99999,
+    endLine: 99999,
+  }).length;
+  const availableForCodeAndContext =
+    input.documentText.length <= availableForFull
+      ? availableForFull
+      : Math.max(256, charBudget - windowOverhead);
 
   const docSlice = truncateDocumentAroundLine(
     input.documentText,
@@ -278,7 +437,7 @@ export async function buildAutoFixPrompt(
 
   if (input.semanticContext && input.semanticContext.trim().length > 0 && !docSlice.truncated) {
     const remainingChars =
-      charBudget - renderPrompt(input, docSlice.text, undefined).length - 120;
+      charBudget - renderPrompt(input, docSlice.text, undefined, docSlice.windowRange).length - 120;
     if (remainingChars > 120) {
       const trimmedContext = input.semanticContext.trim();
       if (trimmedContext.length <= remainingChars) {
@@ -294,7 +453,7 @@ export async function buildAutoFixPrompt(
     contextTruncated = true;
   }
 
-  let prompt = renderPrompt(input, docSlice.text, contextSection);
+  let prompt = renderPrompt(input, docSlice.text, contextSection, docSlice.windowRange);
 
   const measureTokens = async (text: string): Promise<number> => {
     if (input.countTokens) {
@@ -313,18 +472,22 @@ export async function buildAutoFixPrompt(
   let tokens = await measureTokens(prompt);
   if (tokens > tokenBudget && contextSection) {
     // Shrink or drop semantic context first so the document and diagnostic stay intact.
-    const ratio = Math.max(0, (tokenBudget - estimateTokens(renderPrompt(input, docSlice.text))) / Math.max(1, tokens));
+    const ratio = Math.max(
+      0,
+      (tokenBudget - estimateTokens(renderPrompt(input, docSlice.text, undefined, docSlice.windowRange))) /
+        Math.max(1, tokens),
+    );
     const shrunkLength = Math.floor(contextSection.length * ratio);
     if (shrunkLength > 120) {
       contextSection = `${contextSection.slice(0, shrunkLength - 24)}\n... [truncated]`;
       contextTruncated = true;
-      prompt = renderPrompt(input, docSlice.text, contextSection);
+      prompt = renderPrompt(input, docSlice.text, contextSection, docSlice.windowRange);
       tokens = await measureTokens(prompt);
     }
     if (tokens > tokenBudget) {
       contextSection = undefined;
       contextTruncated = true;
-      prompt = renderPrompt(input, docSlice.text, undefined);
+      prompt = renderPrompt(input, docSlice.text, undefined, docSlice.windowRange);
       tokens = await measureTokens(prompt);
     }
   }
@@ -334,6 +497,8 @@ export async function buildAutoFixPrompt(
     includedContext: Boolean(contextSection),
     contextTruncated,
     documentTruncated: docSlice.truncated,
+    windowRange: docSlice.windowRange,
+    overflowSingleLine: docSlice.overflowSingleLine,
     estimatedTokens: tokens,
   };
 }
@@ -602,6 +767,14 @@ export class AiAutoFixService {
       return { status: "cancelled" };
     }
 
+    if (built.overflowSingleLine) {
+      return {
+        status: "line_too_long",
+        message: `Diagnostic line ${diagnosticMeta.line} exceeds the model input budget and cannot be safely patched in place.`,
+        promptText: built.prompt,
+      };
+    }
+
     let rawResponse = "";
     try {
       const messages = [vscode.LanguageModelChatMessage.User(built.prompt)];
@@ -648,7 +821,39 @@ export class AiAutoFixService {
       };
     }
 
-    if (parsed.code === documentText) {
+    const eol = detectEol(documentText);
+    const normalizedCode = normalizeLineEndings(parsed.code, eol);
+
+    if (built.windowRange) {
+      const lines = documentText.split(/\r?\n/);
+      const originalSlice = lines
+        .slice(built.windowRange.startLine, built.windowRange.endLine + 1)
+        .join(eol);
+      if (normalizedCode === originalSlice) {
+        return {
+          status: "no_change",
+          explanation: parsed.explanation,
+          promptText: built.prompt,
+        };
+      }
+
+      const previewCode = spliceWindowReplacement(
+        documentText,
+        built.windowRange,
+        normalizedCode,
+      );
+      return {
+        status: "proposed",
+        explanation: parsed.explanation,
+        code: normalizedCode,
+        previewCode,
+        windowRange: built.windowRange,
+        modelName: model.name || model.id || "VS Code Chat Model",
+        promptText: built.prompt,
+      };
+    }
+
+    if (normalizedCode === documentText) {
       return {
         status: "no_change",
         explanation: parsed.explanation,
@@ -659,7 +864,7 @@ export class AiAutoFixService {
     return {
       status: "proposed",
       explanation: parsed.explanation,
-      code: parsed.code,
+      code: normalizedCode,
       modelName: model.name || model.id || "VS Code Chat Model",
       promptText: built.prompt,
     };
@@ -680,6 +885,72 @@ export function buildPreviewUri(
   });
 }
 
+export async function applyPendingAutoFix(
+  previewUri: vscode.Uri,
+  previewProvider: AiAutoFixPreviewProvider,
+  ui: AutoFixUiDependencies = {},
+  documentOverride?: vscode.TextDocument,
+): Promise<"applied" | "stale" | "missing" | "failed"> {
+  const showInfo =
+    ui.showInformationMessage ??
+    ((message: string, ...items: string[]) =>
+      vscode.window.showInformationMessage(message, ...items));
+  const showWarn =
+    ui.showWarningMessage ??
+    ((message: string, ...items: string[]) =>
+      vscode.window.showWarningMessage(message, ...items));
+  const applyEdit =
+    ui.applyEdit ?? ((edit: vscode.WorkspaceEdit) => vscode.workspace.applyEdit(edit));
+  const openTextDocument =
+    ui.openTextDocument ??
+    ((uri: vscode.Uri) => vscode.workspace.openTextDocument(uri));
+
+  const proposal = previewProvider.getProposal(previewUri);
+  if (!proposal) {
+    await showWarn("No pending AI Auto-Fix proposal found for this preview.");
+    return "missing";
+  }
+
+  const targetDoc =
+    documentOverride ??
+    vscode.workspace.textDocuments.find(
+      (doc) => doc.uri.toString() === proposal.documentUri.toString(),
+    ) ??
+    (await openTextDocument(proposal.documentUri));
+
+  if (targetDoc.version !== proposal.originalVersion) {
+    previewProvider.delete(previewUri);
+    await showWarn(
+      "The document changed while previewing the AI fix. Re-run Auto-Fix to generate an updated proposal.",
+    );
+    return "stale";
+  }
+
+  const edit = buildAutoFixWorkspaceEdit(
+    targetDoc,
+    proposal.code,
+    proposal.windowRange,
+  );
+  const applied = await applyEdit(edit);
+  previewProvider.delete(previewUri);
+  if (applied) {
+    await showInfo("AI Fix applied! Save to verify.");
+    return "applied";
+  }
+
+  await showWarn("Could not apply the AI fix to the document.");
+  return "failed";
+}
+
+export function dismissPendingAutoFix(
+  previewUri: vscode.Uri,
+  previewProvider: AiAutoFixPreviewProvider,
+): boolean {
+  const existed = previewProvider.has(previewUri);
+  previewProvider.delete(previewUri);
+  return existed;
+}
+
 export async function presentAutoFixResult(
   document: vscode.TextDocument,
   objectName: string,
@@ -687,7 +958,7 @@ export async function presentAutoFixResult(
   result: AiAutoFixResult,
   previewProvider: AiAutoFixPreviewProvider,
   ui: AutoFixUiDependencies = {},
-): Promise<"applied" | "cancelled" | "handled"> {
+): Promise<"applied" | "cancelled" | "handled" | "pending"> {
   const showInfo =
     ui.showInformationMessage ??
     ((message: string, ...items: string[]) =>
@@ -702,8 +973,6 @@ export async function presentAutoFixResult(
     ui.showDiff ??
     ((left: vscode.Uri, right: vscode.Uri, title: string) =>
       vscode.commands.executeCommand("vscode.diff", left, right, title));
-  const applyEdit =
-    ui.applyEdit ?? ((edit: vscode.WorkspaceEdit) => vscode.workspace.applyEdit(edit));
 
   if (result.status === "cancelled") {
     return "cancelled";
@@ -727,6 +996,18 @@ export async function presentAutoFixResult(
         ? "Access to the VS Code chat model was declined. Grant chat model permission when prompted, enable another chat model, or copy the diagnostic prompt."
         : `VS Code chat model unavailable (${result.code}): ${result.message}. Check your chat model provider settings or copy the diagnostic prompt.`;
     const choice = await showInfo(guidance, "Copy Diagnostic Prompt");
+    if (choice === "Copy Diagnostic Prompt") {
+      await writeClipboard(result.promptText);
+      await showInfo("Diagnostic prompt copied to clipboard.");
+    }
+    return "handled";
+  }
+
+  if (result.status === "line_too_long") {
+    const choice = await showWarn(
+      `${result.message} Copy the diagnostic prompt to resolve it manually.`,
+      "Copy Diagnostic Prompt",
+    );
     if (choice === "Copy Diagnostic Prompt") {
       await writeClipboard(result.promptText);
       await showInfo("Diagnostic prompt copied to clipboard.");
@@ -758,7 +1039,22 @@ export async function presentAutoFixResult(
 
   const originalVersion = document.version;
   const previewUri = buildPreviewUri(document.uri, objectName, partName);
-  previewProvider.update(previewUri, result.code);
+  const previewContent =
+    result.previewCode ??
+    (result.windowRange
+      ? spliceWindowReplacement(document.getText(), result.windowRange, result.code)
+      : result.code);
+  previewProvider.update(previewUri, previewContent, {
+    previewUri,
+    documentUri: document.uri,
+    originalVersion,
+    objectName,
+    partName,
+    explanation: result.explanation,
+    modelName: result.modelName,
+    code: result.code,
+    windowRange: result.windowRange,
+  });
 
   try {
     await showDiff(
@@ -773,32 +1069,31 @@ export async function presentAutoFixResult(
       "Cancel",
     );
 
+    if (choice === undefined) {
+      // Keep preview content and proposal metadata active until applied, dismissed, or closed.
+      return "pending";
+    }
+
     if (choice !== "Apply Fix") {
+      previewProvider.delete(previewUri);
       return "cancelled";
     }
 
-    if (document.version !== originalVersion) {
-      await showWarn(
-        "The document changed while previewing the AI fix. Re-run Auto-Fix to generate an updated proposal.",
-      );
-      return "cancelled";
-    }
-
-    const edit = new vscode.WorkspaceEdit();
-    const fullRange = new vscode.Range(
-      document.positionAt(0),
-      document.positionAt(document.getText().length),
+    const applyOutcome = await applyPendingAutoFix(
+      previewUri,
+      previewProvider,
+      ui,
+      document,
     );
-    edit.replace(document.uri, fullRange, result.code);
-    const applied = await applyEdit(edit);
-    if (applied) {
-      await showInfo("AI Fix applied! Save to verify.");
+    if (applyOutcome === "applied") {
       return "applied";
     }
-
-    await showWarn("Could not apply the AI fix to the document.");
+    if (applyOutcome === "stale") {
+      return "cancelled";
+    }
     return "handled";
-  } finally {
+  } catch (err) {
     previewProvider.delete(previewUri);
+    throw err;
   }
 }
