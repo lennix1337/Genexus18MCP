@@ -150,18 +150,110 @@ body.vscode-high-contrast-light [contenteditable="true"]:focus-visible {
 `;
 }
 
-/** A static, script-less page (loading/error) with the given text, HTML-escaped. */
-export function messagePage(text: unknown): string {
+const SR_ONLY_CSS = `
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+`;
+
+export interface WebviewShellOptions {
+  /** BCP 47 language tag for <html lang="..."> (e.g. "en", "pt-BR"). */
+  lang: string;
+  /** Descriptive document <title> (HTML-escaped automatically). */
+  title: string;
+  /** Content-Security-Policy header value. */
+  csp: string;
+  /** Primary page HTML wrapped inside the <main> landmark. */
+  bodyHtml: string;
+  /** Optional CSS appended after the shared .sr-only utility inside <style>. */
+  styles?: string;
+  /** Optional CSP nonce applied to the <style> element. */
+  styleNonce?: string;
+  /** Optional extra <head> elements (e.g. vendored <script nonce="..." src="...">). */
+  headExtra?: string;
+  /** Optional top-level <header> markup rendered before <main>. */
+  headerHtml?: string;
+  /** Optional markup rendered between headerHtml and <main> (e.g. pre-mounted live regions). */
+  bodyPrefix?: string;
+  /** Optional id attribute for the <main> landmark. */
+  mainId?: string;
+  /** Optional class attribute for the <main> landmark. */
+  mainClass?: string;
+  /** Optional markup rendered after <main> and before scripts. */
+  afterMainHtml?: string;
+  /** Optional nonce-protected <script> block(s) rendered at the end of <body>. */
+  scripts?: string;
+}
+
+/**
+ * Renders a complete WCAG 2.2 Level A HTML shell with `<html lang>`, an
+ * escaped `<title>`, a `<main>` landmark, and a shared `.sr-only` utility.
+ */
+export function renderWebviewShell(options: WebviewShellOptions): string {
+  const safeLang = escapeHtml(options.lang);
+  const safeTitle = escapeHtml(options.title);
+  const safeCsp = options.csp.replace(/"/g, "&quot;");
+  const styleNonceAttr = options.styleNonce
+    ? ` nonce="${escapeHtml(options.styleNonce)}"`
+    : "";
+
+  const mainAttrs: string[] = [];
+  if (options.mainId) {
+    mainAttrs.push(`id="${escapeHtml(options.mainId)}"`);
+  }
+  if (options.mainClass) {
+    mainAttrs.push(`class="${escapeHtml(options.mainClass)}"`);
+  }
+  const mainOpenTag = mainAttrs.length > 0 ? `<main ${mainAttrs.join(" ")}>` : "<main>";
+
+  const styleContent = options.styles ? `${SR_ONLY_CSS}\n${options.styles}` : SR_ONLY_CSS;
+
   return `<!DOCTYPE html>
-<html>
+<html lang="${safeLang}">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
-<style>${webviewBaseStyles()}
-body { padding: 16px; }
-</style>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="${safeCsp}">
+  <title>${safeTitle}</title>
+  ${options.headExtra ?? ""}
+  <style${styleNonceAttr}>${styleContent}</style>
 </head>
-<body><h1>${escapeHtml(text)}</h1></body>
+<body>
+  ${options.headerHtml ?? ""}
+  ${options.bodyPrefix ?? ""}
+  ${mainOpenTag}
+    ${options.bodyHtml}
+  </main>
+  ${options.afterMainHtml ?? ""}
+  ${options.scripts ?? ""}
+</body>
 </html>`;
+}
+
+export interface MessagePageOptions {
+  /** BCP 47 language tag for the message copy (defaults to "en"). */
+  lang?: string;
+  /** Descriptive document <title> (defaults to the message text). */
+  title?: string;
+}
+
+/** A static, script-less page (loading/error) with the given text, HTML-escaped. */
+export function messagePage(text: unknown, options: MessagePageOptions = {}): string {
+  const textStr = String(text ?? "").trim();
+  return renderWebviewShell({
+    lang: options.lang ?? "en",
+    title: options.title ?? (textStr || "Nexus IDE"),
+    csp: "default-src 'none'; style-src 'unsafe-inline';",
+    styles: `${webviewBaseStyles()}\nbody { padding: 16px; }`,
+    bodyHtml: `<h1>${escapeHtml(text)}</h1>`,
+  });
 }
 
 /**

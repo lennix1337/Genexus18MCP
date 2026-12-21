@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
 import { escapeHtml } from "../utils/htmlEscape";
-import { createNonce, flexShellCss } from "../utils/webviewHtml";
+import { createNonce, flexShellCss, messagePage, renderWebviewShell } from "../utils/webviewHtml";
 
 export class LayoutView {
   private static panels = new Map<string, vscode.WebviewPanel>();
@@ -34,32 +34,33 @@ export class LayoutView {
     const iframeTitle = trimmedName
       ? `${trimmedName} layout preview (read-only)`
       : "Layout preview (read-only)";
-    return `
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${iframeNonce}'; frame-src 'self'; child-src 'self';">
-                <style nonce="${iframeNonce}">
-                    ${flexShellCss()}
-                    .readonly-banner {
-                        flex: 0 0 auto;
-                        font-family: var(--vscode-font-family, sans-serif);
-                        font-size: 12px;
-                        padding: 4px 8px;
-                        background: var(--vscode-editorWidget-background, #2d2d2d);
-                        color: var(--vscode-descriptionForeground, #ccc);
-                        border-bottom: 1px solid var(--vscode-widget-border, #454545);
-                        overflow-wrap: anywhere;
-                    }
-                    iframe { width: 100%; flex: 1 1 auto; min-height: 0; border: none; display: block; }
-                </style>
-            </head>
-            <body>
-                <div class="readonly-banner">Read-only preview — edit the layout in the GeneXus IDE.</div>
-                <iframe title="${escapeHtml(iframeTitle)}" sandbox="allow-scripts" srcdoc="${escapedSrcdoc}"></iframe>
-            </body>
-            </html>
-        `;
+    return renderWebviewShell({
+      lang: "en",
+      title: iframeTitle,
+      csp: `default-src 'none'; style-src 'nonce-${iframeNonce}'; frame-src 'self'; child-src 'self';`,
+      styleNonce: iframeNonce,
+      styles: `
+        ${flexShellCss()}
+        .readonly-banner {
+          flex: 0 0 auto;
+          font-family: var(--vscode-font-family, sans-serif);
+          font-size: 12px;
+          padding: 4px 8px;
+          background: var(--vscode-editorWidget-background, #2d2d2d);
+          color: var(--vscode-descriptionForeground, #ccc);
+          border-bottom: 1px solid var(--vscode-widget-border, #454545);
+          overflow-wrap: anywhere;
+        }
+        .layout-main {
+          display: flex;
+          flex-direction: column;
+        }
+        iframe { width: 100%; flex: 1 1 auto; min-height: 0; border: none; display: block; }
+      `,
+      headerHtml: `<header class="readonly-banner"><h1 class="sr-only">${escapeHtml(iframeTitle)}</h1>Read-only preview — edit the layout in the GeneXus IDE.</header>`,
+      mainClass: "webview-main layout-main",
+      bodyHtml: `<iframe title="${escapeHtml(iframeTitle)}" sandbox="allow-scripts" srcdoc="${escapedSrcdoc}"></iframe>`,
+    });
   }
 
   static async show(uri: vscode.Uri, provider: GxFileSystemProvider) {
@@ -85,7 +86,10 @@ export class LayoutView {
     this.panels.set(uriKey, panel);
     panel.onDidDispose(() => this.panels.delete(uriKey));
 
-    panel.webview.html = "<h1>Carregando Layout...</h1>";
+    panel.webview.html = messagePage("Carregando Layout...", {
+      lang: "pt-BR",
+      title: `${objName} - Carregando Layout`,
+    });
 
     try {
       const result = await provider.readMcpResource(
@@ -102,10 +106,16 @@ export class LayoutView {
       if (sdkHtml) {
         panel.webview.html = LayoutView.buildHtml(panel.webview, sdkHtml, objName);
       } else {
-        panel.webview.html = "<h1>Erro ao carregar Layout</h1>";
+        panel.webview.html = messagePage("Erro ao carregar Layout", {
+          lang: "pt-BR",
+          title: `${objName} - Erro ao carregar Layout`,
+        });
       }
     } catch (e) {
-      panel.webview.html = `<h1>Erro Crítico: ${e}</h1>`;
+      panel.webview.html = messagePage(`Erro Crítico: ${e}`, {
+        lang: "pt-BR",
+        title: `${objName} - Erro Crítico`,
+      });
     }
   }
 }

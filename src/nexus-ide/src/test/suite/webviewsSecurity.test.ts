@@ -5,7 +5,7 @@ import { HistoryView, parseViewDiffMessage } from "../../webviews/HistoryView";
 import { IndexView } from "../../webviews/IndexView";
 import { PropertiesView, parseSetPropertyMessage } from "../../webviews/PropertiesView";
 import { StructureView, parseSaveMessage } from "../../webviews/StructureView";
-import { messagePage, webviewBaseStyles } from "../../utils/webviewHtml";
+import { messagePage, renderWebviewShell, webviewBaseStyles } from "../../utils/webviewHtml";
 
 const CSP_SOURCE = "vscode-webview://test";
 const NONCE = "TESTNONCE123==";
@@ -92,6 +92,117 @@ suite("Webviews - script CSP, escaping and message validation", () => {
     assert.strictEqual(directive(html, "script-src"), "");
     assert.ok(html.includes("--vscode-editor-background"), "messagePage must include shared theme tokens");
     assert.ok(html.includes("body.vscode-high-contrast"), "messagePage must include high-contrast overrides");
+    assert.ok(/<html\s+lang="en">/.test(html), "messagePage must default to lang=en");
+    assert.ok(/<title>[^<]+<\/title>/.test(html), "messagePage must emit an escaped <title>");
+    assert.ok(/<main\b[^>]*>[\s\S]*<h1>[\s\S]*<\/h1>[\s\S]*<\/main>/.test(html), "messagePage must wrap <h1> inside <main>");
+
+    const ptHtml = messagePage("Carregando Layout...", { lang: "pt-BR", title: "Customer - Carregando" });
+    assert.ok(/<html\s+lang="pt-BR">/.test(ptHtml), "messagePage must honor custom lang");
+    assert.ok(ptHtml.includes("<title>Customer - Carregando</title>"), "messagePage must honor custom title");
+  });
+
+  test("renderWebviewShell: escapes lang and title, wraps bodyHtml in <main>, and includes .sr-only", () => {
+    const html = renderWebviewShell({
+      lang: `pt-BR" onclick="x`,
+      title: `My <View> & "Title"`,
+      csp: `default-src 'none'; style-src 'nonce-ABC';`,
+      styleNonce: "ABC",
+      bodyHtml: "<h1>Hello</h1>",
+    });
+    assert.ok(html.startsWith("<!DOCTYPE html>"), "expected DOCTYPE");
+    assert.ok(html.includes(`<html lang="pt-BR&quot; onclick=&quot;x">`), "lang must be HTML-escaped");
+    assert.ok(html.includes(`<title>My &lt;View&gt; &amp; &quot;Title&quot;</title>`), "title must be HTML-escaped");
+    assert.ok(html.includes(`<style nonce="ABC">`), "styleNonce must be applied to <style>");
+    assert.ok(html.includes(".sr-only"), "shared .sr-only utility must be included");
+    assert.ok(/<main>[\s\S]*<h1>Hello<\/h1>[\s\S]*<\/main>/.test(html), "bodyHtml must be wrapped in <main>");
+    assert.strictEqual(directive(html, "style-src"), "style-src 'nonce-ABC'");
+  });
+
+  test("All webviews emit lang, escaped <title>, one <main> landmark, and top-level <h1>", () => {
+    const expectedLangs: Array<[string, string, string]> = [
+      ["HistoryView", HistoryView.getHtml("Customer", "", CSP_SOURCE, NONCE), "pt-BR"],
+      ["IndexView", IndexView.getHtml("Customer", CSP_SOURCE, NONCE), "en"],
+      ["PropertiesView", PropertiesView.getHtml("Customer", "Caption", CSP_SOURCE, NONCE), "en"],
+      ["StructureView (editable)", StructureView.getHtml("Customer", false, CSP_SOURCE, NONCE), "en"],
+      ["StructureView (read-only)", StructureView.getHtml("Customer", true, CSP_SOURCE, NONCE), "en"],
+    ];
+
+    for (const [name, html, expectedLang] of expectedLangs) {
+      assert.ok(
+        html.includes(`<html lang="${expectedLang}">`),
+        `${name}: expected <html lang="${expectedLang}">`,
+      );
+      const titleMatch = /<title>([^<]+)<\/title>/.exec(html);
+      assert.ok(titleMatch && titleMatch[1].trim().length > 0, `${name}: expected non-empty <title>`);
+      const mainTags = html.match(/<main\b/g) ?? [];
+      assert.strictEqual(mainTags.length, 1, `${name}: expected exactly one <main> landmark`);
+      assert.ok(/<h1\b[^>]*>[\s\S]*?<\/h1>/.test(html), `${name}: expected a top-level <h1>`);
+    }
+
+    const panel = vscode.window.createWebviewPanel(
+      "gxDiagramA11yShellTest",
+      "Diagram Shell Test",
+      vscode.ViewColumn.Beside,
+      { enableScripts: true },
+    );
+    try {
+      const html = DiagramView.buildHtml(panel.webview, vscode.Uri.file(__dirname), "graph TD; A-->B;", "Customer");
+      assert.ok(html.includes('<html lang="en">'), "DiagramView: expected <html lang=\"en\">");
+      assert.ok(html.includes("<title>Customer diagram</title>"), "DiagramView: expected descriptive <title>");
+      assert.strictEqual((html.match(/<main\b/g) ?? []).length, 1, "DiagramView: expected one <main> landmark");
+      assert.ok(/<h1\b[^>]*>Customer diagram<\/h1>/.test(html), "DiagramView: expected <h1>");
+    } finally {
+      panel.dispose();
+    }
+  });
+
+  test("HistoryView, IndexView, and StructureView tables include caption, scope=\"col\", and hidden decorative icons", () => {
+    const historyHtml = HistoryView.getHtml("Customer", "", CSP_SOURCE, NONCE);
+    assert.ok(!/<h2\b/.test(historyHtml), "HistoryView must start at <h1> rather than <h2>");
+    assert.ok(/<caption\b[^>]*>[\s\S]*Customer[\s\S]*<\/caption>/.test(historyHtml), "HistoryView table must have a <caption>");
+    const historyThs = historyHtml.match(/<th\b[^>]*>/g) ?? [];
+    assert.strictEqual(historyThs.length, 5, "HistoryView expected 5 <th> headers");
+    for (const th of historyThs) {
+      assert.ok(th.includes('scope="col"'), `HistoryView <th> missing scope="col": ${th}`);
+    }
+
+    const indexHtml = IndexView.getHtml("Customer", CSP_SOURCE, NONCE);
+    assert.ok(/<header\b[^>]*>[\s\S]*<h1>Indexes for Customer<\/h1>[\s\S]*<\/header>/.test(indexHtml), "IndexView must render <h1> inside <header>");
+    assert.ok(indexHtml.includes('<caption class="sr-only">Indexes for '), "IndexView table must define a <caption>");
+    const indexThs = indexHtml.match(/<th\b[^>]*>/g) ?? [];
+    assert.strictEqual(indexThs.length, 3, "IndexView expected 3 <th> headers");
+    for (const th of indexThs) {
+      assert.ok(th.includes('scope="col"'), `IndexView <th> missing scope="col": ${th}`);
+    }
+    const indexSvgs = indexHtml.match(/<svg\b[^>]*>/g) ?? [];
+    assert.strictEqual(indexSvgs.length, 2, "IndexView expected key and file decorative SVGs");
+    for (const svg of indexSvgs) {
+      assert.ok(svg.includes('aria-hidden="true"'), `IndexView SVG missing aria-hidden="true": ${svg}`);
+      assert.ok(svg.includes('focusable="false"'), `IndexView SVG missing focusable="false": ${svg}`);
+    }
+
+    const structureHtml = StructureView.getHtml("Customer", false, CSP_SOURCE, NONCE);
+    assert.ok(structureHtml.includes('<caption class="sr-only">'), "StructureView table must define a <caption>");
+    const structureThs = structureHtml.match(/<th\b[^>]*>/g) ?? [];
+    assert.strictEqual(structureThs.length, 6, "StructureView expected 6 <th> headers");
+    for (const th of structureThs) {
+      assert.ok(th.includes('scope="col"'), `StructureView <th> missing scope="col": ${th}`);
+    }
+    assert.ok(
+      structureHtml.includes('<th class="actions-cell" scope="col"><span class="sr-only">Actions</span></th>'),
+      "StructureView must expose visually hidden Actions column header",
+    );
+    assert.ok(structureHtml.includes('<span aria-hidden="true">➕</span>'), "StructureView Attr emoji must be aria-hidden");
+    assert.ok(structureHtml.includes('<span aria-hidden="true">📁</span>'), "StructureView Level emoji must be aria-hidden");
+    assert.ok(structureHtml.includes('<span aria-hidden="true">💾</span>'), "StructureView Save emoji must be aria-hidden");
+    const structureSvgs = structureHtml.match(/<svg\b[^>]*>/g) ?? [];
+    for (const svg of structureSvgs) {
+      assert.ok(svg.includes('aria-hidden="true"') && svg.includes('focusable="false"'), `StructureView SVG must be hidden and non-focusable: ${svg}`);
+    }
+
+    const propsHtml = PropertiesView.getHtml("Customer", "Caption", CSP_SOURCE, NONCE);
+    assert.ok(!/<h3\b/.test(propsHtml), "PropertiesView must start at <h1> rather than <h3>");
+    assert.ok(/<header\b[^>]*>[\s\S]*<h1>Caption<\/h1>[\s\S]*<\/header>/.test(propsHtml), "PropertiesView must render <h1> inside <header>");
   });
 
   test("webviewBaseStyles maps required VS Code theme and high-contrast tokens without hardcoded hex colors", () => {
