@@ -342,8 +342,16 @@ namespace GxMcp.Worker
                     }
                 }
 
-                if (string.IsNullOrEmpty(gxPath))
+                if (string.IsNullOrWhiteSpace(gxPath))
                     throw new Exception("GX_PROGRAM_DIR not specified in environment or local config.json.");
+
+                if (SdkCompatibilityValidator.IsUncPath(gxPath))
+                {
+                    Logger.Error("GXMCP_SDK_PATH_UNTRUSTED GX_PROGRAM_DIR must be a local path; UNC paths are not allowed: " + gxPath);
+                    Environment.Exit(1);
+                    return;
+                }
+                gxPath = Path.GetFullPath(gxPath.Trim());
 
                 string sdkManifest = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "", "sdk-compatibility.json");
                 if (GxMcp.Worker.Compatibility.DynamicSdkBridge.IsLegacyDriver)

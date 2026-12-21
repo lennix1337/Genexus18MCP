@@ -95,11 +95,30 @@ namespace GxMcp.Gateway
     {
         private static readonly string[] ClassicAnchors = { "gxw32.exe", "gx.exe", "gxdl32.dll" };
 
-        [ThreadStatic]
-        internal static Func<string, string?>? FileVersionReader;
+        // Test seam. AsyncLocal (not ThreadStatic) so a reader set by a test survives the
+        // async hops the gateway takes before it probes the SDK folder.
+        private static readonly System.Threading.AsyncLocal<Func<string, string?>?> FileVersionReaderSlot =
+            new System.Threading.AsyncLocal<Func<string, string?>?>();
+
+        internal static Func<string, string?>? FileVersionReader
+        {
+            get => FileVersionReaderSlot.Value;
+            set => FileVersionReaderSlot.Value = value;
+        }
 
         internal static WorkerSdkCompatibilityProbeResult Check(string? installationPath)
         {
+            if (InstallationRootPolicy.IsUncPath(installationPath))
+            {
+                return new WorkerSdkCompatibilityProbeResult
+                {
+                    InstallationPath = installationPath,
+                    Status = "incompatible",
+                    Code = "GXMCP_SDK_PATH_UNTRUSTED",
+                    Diagnostic = "GXMCP_SDK_PATH_UNTRUSTED path=" + installationPath + " reason=unc-not-allowed"
+                };
+            }
+
             if (string.IsNullOrWhiteSpace(installationPath) || !Directory.Exists(installationPath))
             {
                 return new WorkerSdkCompatibilityProbeResult

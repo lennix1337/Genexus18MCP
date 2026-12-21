@@ -14,16 +14,23 @@ namespace GxMcp.Worker.Tests
         [InlineData("18.0.11.185416+build11")]
         [InlineData("18.0.12.186073+build12")]
         [InlineData("18.0.16.189550+build16")]
-        public void SelectedManifest_AllowsSameMajorDriftAndReportsChangedFingerprints(string version)
+        public void SelectedManifest_AllowsAuthenticodeVerifiedDriftAndRejectsUnsignedDrift(string version)
         {
             using (var fixture = new SdkFixture(version, "selected-sdk"))
             {
                 Assert.True(SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => version).IsCompatible);
                 Assert.True(SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => version + "-different").IsCompatible);
                 File.WriteAllText(Path.Combine(fixture.Root, "Artech.Architecture.Common.dll"), "different-sdk-bytes");
-                var result = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => version);
-                Assert.True(result.IsCompatible);
-                Assert.Contains("GXMCP_SDK_FINGERPRINT_DRIFT", result.Diagnostic);
+
+                var unsignedResult = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => version, _ => false);
+                Assert.False(unsignedResult.IsCompatible);
+                Assert.Equal("GXMCP_SDK_FINGERPRINT_DRIFT", unsignedResult.Code);
+                Assert.Contains("GXMCP_SDK_FINGERPRINT_DRIFT", unsignedResult.Diagnostic);
+
+                var signedResult = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => version, _ => true);
+                Assert.True(signedResult.IsCompatible);
+                Assert.Contains("GXMCP_SDK_FINGERPRINT_DRIFT", signedResult.Diagnostic);
+                Assert.Contains("authenticode=verified", signedResult.Diagnostic);
             }
         }
 
@@ -76,19 +83,43 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
-        public void Validate_ReportsFingerprintDriftWithTheSameProductVersionWithoutBlocking()
+        public void Validate_FailsClosedOnTamperedAssemblyWithoutValidAuthenticodeSignature()
         {
             using (var fixture = new SdkFixture("18.0.10.184260", "supported"))
             {
                 File.WriteAllText(Path.Combine(fixture.Root, "Artech.Architecture.Common.dll"), "tampered");
                 var result = GxMcp.Worker.SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => "18.0.10.184260");
 
-                Assert.True(result.IsCompatible);
-                Assert.Equal("GXMCP_SDK_COMPATIBLE", result.Code);
+                Assert.False(result.IsCompatible);
+                Assert.Equal("GXMCP_SDK_FINGERPRINT_DRIFT", result.Code);
                 Assert.Contains("GXMCP_SDK_FINGERPRINT_DRIFT", result.Diagnostic);
                 Assert.Contains("expectedSha256=", result.Diagnostic);
                 Assert.Contains("actualSha256=", result.Diagnostic);
+                Assert.Contains("authenticode=failed", result.Diagnostic);
             }
+        }
+
+        [Theory]
+        [InlineData(@"\\attacker\share\gx")]
+        [InlineData("//attacker/share/gx")]
+        public void Validate_RejectsUncSdkPath(string uncPath)
+        {
+            var result = GxMcp.Worker.SdkCompatibilityValidator.Validate(uncPath, "missing-manifest.json");
+
+            Assert.False(result.IsCompatible);
+            Assert.Equal("GXMCP_SDK_PATH_UNTRUSTED", result.Code);
+            Assert.Contains("GXMCP_SDK_PATH_UNTRUSTED", result.Diagnostic);
+        }
+
+        [Theory]
+        [InlineData("CN=GeneXus S.A., O=GeneXus S.A., L=Montevideo, C=UY", true)]
+        [InlineData("CN=ARTech Consultores S.R.L., O=ARTech Consultores S.R.L., C=UY", true)]
+        [InlineData("CN=Untrusted Publisher, O=Example Corp, C=US", false)]
+        [InlineData("", false)]
+        [InlineData(null, false)]
+        public void IsTrustedGeneXusPublisher_ValidatesSubject(string subject, bool expected)
+        {
+            Assert.Equal(expected, SdkCompatibilityValidator.IsTrustedGeneXusPublisher(subject));
         }
 
         [Fact]

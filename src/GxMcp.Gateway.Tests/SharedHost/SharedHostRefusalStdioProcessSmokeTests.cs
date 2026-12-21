@@ -24,11 +24,14 @@ namespace GxMcp.Gateway.Tests.SharedHost
             Directory.CreateDirectory(kb);
             Directory.CreateDirectory(installation);
             File.WriteAllText(Path.Combine(kb, "uvs.gxw"), "");
+            File.WriteAllText(Path.Combine(installation, "Artech.Architecture.Common.dll"), "");
             var identity = SharedWorkerIdentity.Create(exe, kb, installation, "sdk", "18");
             var stderr = new StringBuilder();
             Process? broker = null;
             try
             {
+                WorkerSdkCompatibilityProbe.FileVersionReader = path =>
+                    path.EndsWith("Artech.Architecture.Common.dll", StringComparison.OrdinalIgnoreCase) ? "18.0.10.184260" : null;
                 broker = SharedHostQueueProcessSmokeTests.StartBroker(exe, identity, kb, installation, registry, stderr);
                 await SharedHostQueueProcessSmokeTests.WaitForRecordAsync(SharedWorkerRegistry.GetRecordPathV2(identity.KbKey, registry), broker, stderr);
                 var config = new Configuration
@@ -53,6 +56,7 @@ namespace GxMcp.Gateway.Tests.SharedHost
             }
             finally
             {
+                WorkerSdkCompatibilityProbe.FileVersionReader = null;
                 SharedWorkerHostLauncher.RecoveryContextForTest = null;
                 if (broker != null)
                 {
