@@ -827,9 +827,9 @@ export class StructureView {
 
                 const indentSpace = '<span class="indent"></span>'.repeat(levelNum);
                 const rowClass = item.isLevel ? 'level-row' : '';
-                
+
                 rowsHtml += '<tr class="' + rowClass + '" data-id="' + id + '">';
-                
+
                 let iconHtml = item.isLevel ? icons.level : (item.isKey ? icons.key : icons.attr);
                 let iconClass = item.isLevel ? 'level-icon' : (item.isKey ? 'key-icon' : 'attr-icon');
 
@@ -863,7 +863,7 @@ export class StructureView {
                 }
                 rowsHtml += '<td class="actions-cell">' + (!isReadOnly ? \`<button type="button" class="btn-del" data-action="delete-row" aria-label="Delete \${esc(item.name)}"><span aria-hidden="true">×</span></button>\` : '') + '</td>';
                 rowsHtml += '</tr>';
-                
+
                 if (item.children && item.children.length > 0) {
                   renderLevel(item.children, levelNum + 1, id);
                 }
