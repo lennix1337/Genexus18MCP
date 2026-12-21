@@ -32,6 +32,22 @@ export class GxMcpOutcomeUnknownError extends Error {
   }
 }
 
+/**
+ * Raised when the MCP gateway returns a JSON-RPC 2.0 error envelope
+ * (`{ jsonrpc: "2.0", error: { code, message, data? } }`).
+ */
+export class GxJsonRpcError extends Error {
+  public readonly code: number;
+  public readonly data?: unknown;
+
+  constructor(code: number, message: string, data?: unknown) {
+    super(`JSON-RPC error ${code}: ${message}`);
+    this.name = "GxJsonRpcError";
+    this.code = code;
+    this.data = data;
+  }
+}
+
 // This allowlist is intentionally conservative. A tool not listed here is
 // treated as a possible mutation, even when its name sounds read-only.
 const SAFE_RETRY_TOOL_NAMES = new Set([
@@ -219,6 +235,15 @@ export class GxGatewayClient {
         return unwrapped;
       } catch (error) {
         lastError = error;
+        if (error instanceof GxJsonRpcError) {
+          if (error.message.toLowerCase().includes("unknown or expired mcp session")) {
+            this.resetMcpSession();
+            if ((method !== "tools/call" || this.isSafeToolCall(params)) && attempt < 3) {
+              continue;
+            }
+          }
+          throw error;
+        }
         // A lost response cannot tell us whether the SDK committed a tool call.
         // Reconnect on the next explicit call, but never replay this attempt.
         if (method === "tools/call" && requestAttempted) {
@@ -389,9 +414,30 @@ export class GxGatewayClient {
         return fullResponse.result;
       }
 
+      if (
+        fullResponse &&
+        typeof fullResponse === "object" &&
+        fullResponse.error &&
+        typeof fullResponse.error === "object" &&
+        typeof fullResponse.error.code === "number" &&
+        typeof fullResponse.error.message === "string"
+      ) {
+        Logger.warn(
+          `[GxGateway] JSON-RPC error ${fullResponse.error.code}: ${fullResponse.error.message}`,
+        );
+        throw new GxJsonRpcError(
+          fullResponse.error.code,
+          fullResponse.error.message,
+          fullResponse.error.data,
+        );
+      }
+
       Logger.info(`[GxGateway] No result wrapper found.`);
       return fullResponse;
     } catch (e) {
+      if (e instanceof GxJsonRpcError) {
+        throw e;
+      }
       Logger.warn(`[GxGateway] Gateway response body was not valid JSON; returning raw body: ${e}`);
       return body;
     }

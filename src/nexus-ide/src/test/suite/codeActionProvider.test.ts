@@ -20,7 +20,7 @@ function unusedVarDiagnostic(range: vscode.Range, code: string | undefined = "GX
 }
 
 suite("GxCodeActionProvider - diagnostics-driven quick fixes", () => {
-  test("offers 'Remove unused variable' when a GX008 diagnostic sits at the cursor", async () => {
+  test("offers 'Remove unused variable' as preferred when a GX008 diagnostic sits at the cursor", async () => {
     const doc = await openDoc("&Foo as Character\n&Bar as Character\n");
     const range = new vscode.Range(0, 0, 0, 4); // "&Foo"
     const diagnostic = unusedVarDiagnostic(range);
@@ -30,6 +30,7 @@ suite("GxCodeActionProvider - diagnostics-driven quick fixes", () => {
 
     assert.strictEqual(actions.length, 1);
     assert.ok(actions[0].title.includes("&Foo"));
+    assert.strictEqual(actions[0].isPreferred, true);
     assert.strictEqual(actions[0].diagnostics?.[0], diagnostic);
     assert.strictEqual(actions[0].kind?.value, vscode.CodeActionKind.QuickFix.value);
     assert.ok(actions[0].edit, "expected a WorkspaceEdit that deletes the declaration line");
@@ -45,7 +46,7 @@ suite("GxCodeActionProvider - diagnostics-driven quick fixes", () => {
     assert.strictEqual(actions.length, 0);
   });
 
-  test("offers nothing for a diagnostic whose code has no known fix", async () => {
+  test("offers 'Fix with AI' command quick fix for non-GX008 error diagnostics such as GX001", async () => {
     const doc = await openDoc("For Each\n    Commit\nEndFor\n");
     const range = new vscode.Range(1, 4, 1, 10); // "Commit"
     const diagnostic = new vscode.Diagnostic(range, "Avoid Commit inside For Each.", vscode.DiagnosticSeverity.Error);
@@ -53,6 +54,41 @@ suite("GxCodeActionProvider - diagnostics-driven quick fixes", () => {
 
     const provider = new GxCodeActionProvider();
     const actions = await provider.provideCodeActions(doc, range, contextWith([diagnostic]), NO_TOKEN);
+
+    assert.strictEqual(actions.length, 1);
+    assert.strictEqual(actions[0].title, "Fix with AI (GX001)");
+    assert.strictEqual(actions[0].isPreferred, false);
+    assert.strictEqual(actions[0].kind?.value, vscode.CodeActionKind.QuickFix.value);
+    assert.strictEqual(actions[0].diagnostics?.[0], diagnostic);
+    assert.strictEqual(actions[0].edit, undefined, "AI quick fix should run command with preview instead of editing directly");
+    assert.strictEqual(actions[0].command?.command, "nexus-ide.autoFix");
+    assert.deepStrictEqual(actions[0].command?.arguments, [doc.uri, diagnostic]);
+  });
+
+  test("offers 'Fix with AI' for non-GX008 warning diagnostics and omits code suffix when unset", async () => {
+    const doc = await openDoc("For Each\n    &x = CustomerName\nEndFor\n");
+    const range = new vscode.Range(1, 4, 1, 23);
+    const diagnostic = new vscode.Diagnostic(range, "Missing When none clause.", vscode.DiagnosticSeverity.Warning);
+
+    const provider = new GxCodeActionProvider();
+    const actions = await provider.provideCodeActions(doc, range, contextWith([diagnostic]), NO_TOKEN);
+
+    assert.strictEqual(actions.length, 1);
+    assert.strictEqual(actions[0].title, "Fix with AI");
+    assert.strictEqual(actions[0].isPreferred, false);
+    assert.strictEqual(actions[0].command?.command, "nexus-ide.autoFix");
+    assert.deepStrictEqual(actions[0].command?.arguments, [doc.uri, diagnostic]);
+  });
+
+  test("does not offer 'Fix with AI' for Information or Hint diagnostics", async () => {
+    const doc = await openDoc("For Each\nEndFor\n");
+    const range = new vscode.Range(0, 0, 0, 8);
+    const info = new vscode.Diagnostic(range, "Informational note.", vscode.DiagnosticSeverity.Information);
+    info.code = "GX099";
+    const hint = new vscode.Diagnostic(range, "Style hint.", vscode.DiagnosticSeverity.Hint);
+
+    const provider = new GxCodeActionProvider();
+    const actions = await provider.provideCodeActions(doc, range, contextWith([info, hint]), NO_TOKEN);
 
     assert.strictEqual(actions.length, 0);
   });
