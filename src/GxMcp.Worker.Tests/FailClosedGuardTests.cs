@@ -112,18 +112,28 @@ namespace GxMcp.Worker.Tests
         // ── Source-level: every call site still routes through the builders ──
 
         [Theory]
+        [InlineData("WwpActionService.AddGrid.cs")]
+        [InlineData("WwpActionService.ComboProperties.cs")]
+        [InlineData("WwpActionService.FormActions.cs")]
+        [InlineData("WwpActionService.FormLayout.cs")]
         [InlineData("WwpActionService.Grid.cs")]
+        [InlineData("WwpActionService.GridVariable.cs")]
         [InlineData("WwpActionService.Tables.cs")]
         [InlineData("WwpActionService.Tabs.cs")]
         [InlineData("WwpActionService.WebComponentReplacement.cs")]
-        [InlineData("WwpActionService.FormActions.cs")]
         public void EveryWwpMutatingPartial_CallsTheSharedGuard(string fileName)
         {
             string src = RepoSource.Read("src", "GxMcp.Worker", "Services", fileName);
+            string envelope = RepoSource.Read("src", "GxMcp.Worker", "Services", "WwpActionService.MutationEnvelope.cs");
 
-            Assert.Contains("return BuildWwpInstanceNotResolvable(target);", src);
+            // Every mutating partial routes through ExecuteLockedMutation, which
+            // enforces BuildWwpInstanceNotResolvable under the per-target lock.
+            Assert.Contains("ExecuteLockedMutation(", src);
+            Assert.DoesNotContain("lock (WriteService.AcquirePerTargetLock(target))", src);
             // The hand-rolled copy must not creep back into a mutation path.
             Assert.DoesNotContain("could not be re-resolved before save", src);
+            Assert.Contains("return BuildWwpInstanceNotResolvable(target);", envelope);
+            Assert.DoesNotContain("could not be re-resolved before save", envelope);
         }
 
         [Fact]

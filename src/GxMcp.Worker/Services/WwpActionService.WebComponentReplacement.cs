@@ -121,77 +121,66 @@ namespace GxMcp.Worker.Services
                     ["lifecycleExecuted"] = false
                 });
 
-            lock (WriteService.AcquirePerTargetLock(target))
+            XDocument lockedBefore = null;
+            JObject lockedPreview = null;
+            string parentEventsBefore = null;
+            WwpProjectionHelper.ProjectionResult projectionLifecycle = null;
+
+            return ExecuteLockedMutation(new WwpMutationOptions
             {
-                KBObject lockedTarget = _objects.FindObject(target) ?? requestedObject;
-                string currentXml = _patterns.ReadPatternPartXml(lockedTarget, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
-                    out KBObject currentInstance, out _);
-                if (currentInstance == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-                // The part is resolved from the instance that was read (issue #638): resolving it from
-                // the requested host yields another copy of the WorkWithPlus object, and saving one copy
-                // with the other's part persists nothing.
-                _patterns.BuildPatternPartEnvelope(currentInstance, "PatternInstance", currentXml, PatternRegistry.WorkWithPlusPatternId,
-                    out currentInstance, out KBObjectPart currentPart);
-                if (currentInstance == null || currentPart == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-
-                string expectedVersion = args?["baseVersion"]?.ToString()
-                    ?? args?["expectedVersion"]?.ToString()
-                    ?? args?["versionToken"]?.ToString();
-                string currentVersion = WriteService.ComputeContentVersionToken(currentInstance, currentXml);
-                if (!string.IsNullOrWhiteSpace(expectedVersion)
-                    && !string.Equals(expectedVersion, currentVersion, StringComparison.Ordinal))
-                    return BuildWwpStaleObject(target, expectedVersion, currentVersion,
-                        "The PatternInstance changed after the caller's read/dry-run; no replacement was applied.");
-
-                XDocument lockedBefore = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                XDocument lockedPreviewDocument = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                JObject lockedPreview = ApplyReplacementXml(lockedPreviewDocument, request);
-                if (lockedPreview["error"] != null)
-                    return McpResponse.Err(code: lockedPreview["code"]?.ToString() ?? "WwpReplacementInvalid",
-                        message: lockedPreview["error"].ToString(), target: target, extra: lockedPreview);
-
-                KBObject parent = WwpProjectionHelper.ResolveHostParent(currentInstance, _objects, currentXml);
-                string parentWebFormBefore = parent == null ? null : ReadPart(parent, "WebForm");
-                string parentEventsBefore = parent == null ? null : ReadPart(parent, "Events");
-                byte[] nativeBytes = ReadPartBytes(currentPart);
-                SnapshotBundle snapshots = CaptureSnapshots(currentInstance, currentXml, parent, parentWebFormBefore);
-                string applyOnSaveBefore = ReadObjectProperty(currentInstance, "SDPlus_Editor_Apply_On_Save");
-                if (WwpSnapshotsIncomplete(nativeBytes, parent, parentWebFormBefore, snapshots))
+                Target = target,
+                RequestedObject = requestedObject,
+                ExpectedVersion = ReadExpectedVersion(args),
+                StaleMessage = "The PatternInstance changed after the caller's read/dry-run; no replacement was applied.",
+                LogPrefix = "[WWP-REPLACE] failed",
+                DefaultErrorCode = "WwpReplacementFailed",
+                PlanLocked = ctx =>
+                {
+                    lockedBefore = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    XDocument lockedPreviewDocument = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    lockedPreview = ApplyReplacementXml(lockedPreviewDocument, request);
+                    if (lockedPreview["error"] != null)
+                        return McpResponse.Err(code: lockedPreview["code"]?.ToString() ?? "WwpReplacementInvalid",
+                            message: lockedPreview["error"].ToString(), target: target, extra: lockedPreview);
+                    return null;
+                },
+                BuildSnapshotRequired = ctx =>
                 {
                     Logger.Warn("[WWP-REPLACE] snapshot gate target=" + target
-                        + " part=" + (currentPart?.GetType().FullName ?? "null")
-                        + " nativeBytes=" + (nativeBytes != null)
-                        + " parent=" + (parent != null)
-                        + " webForm=" + (parentWebFormBefore != null)
-                        + " patternSnapshot=" + (snapshots.Pattern != null)
-                        + " webFormSnapshot=" + (snapshots.WebForm != null));
+                        + " part=" + (ctx.CurrentPart?.GetType().FullName ?? "null")
+                        + " nativeBytes=" + (ctx.NativeBytes != null)
+                        + " parent=" + (ctx.Parent != null)
+                        + " webForm=" + (ctx.ParentWebFormBefore != null)
+                        + " patternSnapshot=" + (ctx.Snapshots.Pattern != null)
+                        + " webFormSnapshot=" + (ctx.Snapshots.WebForm != null));
                     return McpResponse.Err(code: "WwpSnapshotRequired",
                         message: "Exact PatternInstance and parent WebForm snapshots were not available; no mutation was applied.",
                         target: target, errorExtra: new JObject
                         {
-                            ["snapshot"] = snapshots.ToJson(),
-                            ["nativeBytesAvailable"] = nativeBytes != null,
-                            ["parentResolved"] = parent != null,
-                            ["parentWebFormAvailable"] = parentWebFormBefore != null,
-                            ["patternSnapshotAvailable"] = snapshots.Pattern != null,
-                            ["webFormSnapshotAvailable"] = snapshots.WebForm != null,
+                            ["snapshot"] = ctx.Snapshots.ToJson(),
+                            ["nativeBytesAvailable"] = ctx.NativeBytes != null,
+                            ["parentResolved"] = ctx.Parent != null,
+                            ["parentWebFormAvailable"] = ctx.ParentWebFormBefore != null,
+                            ["patternSnapshotAvailable"] = ctx.Snapshots.Pattern != null,
+                            ["webFormSnapshotAvailable"] = ctx.Snapshots.WebForm != null,
                             ["persisted"] = false
                         });
-                }
-
-                WwpProjectionHelper.ProjectionResult projectionLifecycle = null;
-                try
+                },
+                BeforeExecute = ctx =>
                 {
-                    JObject nativeMutation = ApplyNativeWebComponentReplacement(currentPart, request);
+                    parentEventsBefore = ReadPart(ctx.Parent, "Events");
+                    return null;
+                },
+                Execute = ctx =>
+                {
+                    JObject nativeMutation = ApplyNativeWebComponentReplacement(ctx.CurrentPart, request);
                     if (nativeMutation["error"] != null)
                         throw new WwpTabException(nativeMutation["code"]?.ToString() ?? "WwpNativeMutationRejected",
                             nativeMutation["error"].ToString());
 
-                    SaveNativePattern(currentInstance, currentPart);
-                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(currentInstance);
-                    string persistedXml = _patterns.ReadPatternPartXml(currentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
+                    SaveNativePattern(ctx.CurrentInstance, ctx.CurrentPart);
+                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(ctx.CurrentInstance);
+                    string persistedXml = _patterns.ReadPatternPartXml(ctx.CurrentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
                         out KBObject persistedInstance, out _);
                     JObject patternVerification = VerifyReplacementXml(lockedBefore,
                         XDocument.Parse(persistedXml, LoadOptions.PreserveWhitespace), request);
@@ -200,24 +189,24 @@ namespace GxMcp.Worker.Services
                             patternVerification["message"]?.ToString()
                                 ?? "The SDK save completed, but the native replacement did not survive the PatternInstance re-read.");
 
-                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? currentInstance,
+                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? ctx.CurrentInstance,
                         "SDPlus_Editor_Apply_On_Save");
                     if (IsFalse(applyOnSaveAfter))
                         throw new WwpTabException("WwpApplyOnSaveDisabled",
                             "SDPlus_Editor_Apply_On_Save became False after the native WWP save.");
 
-                    bool projected = WwpProjectionHelper.TryProjectHostOntoParent(parent,
-                        persistedInstance ?? currentInstance, out projectionLifecycle);
+                    bool projected = WwpProjectionHelper.TryProjectHostOntoParent(ctx.Parent,
+                        persistedInstance ?? ctx.CurrentInstance, out projectionLifecycle);
                     if (!projected)
                         throw new WwpTabException("WwpProjectionFailed",
                             "The PatternInstance persisted, but the WorkWithPlus SDK did not complete the parent projection lifecycle.");
-                    string projectedWebForm = ReadPart(parent, "WebForm");
+                    string projectedWebForm = ReadPart(ctx.Parent, "WebForm");
                     JObject projection = VerifyReplacementProjection(projectedWebForm, request);
                     if (projection["confirmed"]?.ToObject<bool?>() != true)
                         throw new WwpTabException("WwpProjectionNotConfirmed",
                             projection["message"]?.ToString() ?? "The projected WebForm did not confirm the DropDownComponent.");
 
-                    string parentEventsAfter = ReadPart(parent, "Events");
+                    string parentEventsAfter = ReadPart(ctx.Parent, "Events");
                     bool customEventsPreserved = CustomEventContent(parentEventsBefore)
                         == CustomEventContent(parentEventsAfter);
                     if (!customEventsPreserved)
@@ -227,8 +216,8 @@ namespace GxMcp.Worker.Services
                     WriteService.NotePerTargetWrite(target);
                     return McpResponse.Ok(target: target, code: "WwpWebComponentReplaced", result: new JObject
                     {
-                        ["instance"] = persistedInstance?.Name ?? currentInstance.Name,
-                        ["parent"] = parent.Name,
+                        ["instance"] = persistedInstance?.Name ?? ctx.CurrentInstance.Name,
+                        ["parent"] = ctx.Parent.Name,
                         ["operation"] = WebComponentReplacementOperation,
                         ["typedDiff"] = new JObject
                         {
@@ -238,17 +227,17 @@ namespace GxMcp.Worker.Services
                             ["after"] = patternVerification["after"]?.DeepClone()
                         },
                         ["sdkOperation"] = "CreateChildElement(userAction) + RemoveElementCommand + InsertElementCommand",
-                        ["versionToken"] = WriteService.ComputeContentVersionToken(persistedInstance ?? currentInstance, persistedXml),
+                        ["versionToken"] = WriteService.ComputeContentVersionToken(persistedInstance ?? ctx.CurrentInstance, persistedXml),
                         ["saved"] = true,
                         ["persisted"] = true,
                         ["patternReReadConfirmed"] = true,
                         ["webFormProjectionConfirmed"] = true,
                         ["customEventsPreserved"] = true,
                         ["projection"] = projection,
-                        ["applyOnSaveBefore"] = applyOnSaveBefore,
+                        ["applyOnSaveBefore"] = ctx.ApplyOnSaveBefore,
                         ["applyOnSaveAfter"] = applyOnSaveAfter,
                         ["applyOnSaveReenabled"] = applyOnSaveReenabled,
-                        ["snapshot"] = snapshots.ToJson(),
+                        ["snapshot"] = ctx.Snapshots.ToJson(),
                         ["rollbackPerformed"] = false,
                         ["lifecycleExecuted"] = projectionLifecycle?.LifecycleExecuted == true,
                         ["lifecycleCallbacks"] = ProjectionLifecycleJson(projectionLifecycle),
@@ -256,14 +245,13 @@ namespace GxMcp.Worker.Services
                         ["generated"] = false,
                         ["built"] = false
                     });
-                }
-                catch (Exception ex)
+                },
+                BeforeRollbackLog = (ctx, ex) => Logger.Warn("[WWP-REPLACE] save/projection failed: " + ex),
+                CustomRestore = ctx => RestoreReplacementSnapshots(ctx.CurrentInstance, ctx.CurrentPart, ctx.NativeBytes,
+                    ctx.CurrentXml, ctx.Parent, ctx.ParentWebFormBefore, ctx.ApplyOnSaveBefore),
+                BuildError = (ctx, ex, rollback) =>
                 {
                     WwpTabException typed = ex as WwpTabException;
-                    Logger.Warn("[WWP-REPLACE] save/projection failed: " + ex);
-                    JObject rollback = RestoreReplacementSnapshots(currentInstance, currentPart, nativeBytes,
-                        currentXml, parent, parentWebFormBefore, applyOnSaveBefore);
-                    ExceptionRoot.Log("[WWP-REPLACE] failed", ex);
                     return McpResponse.Err(code: typed?.Code ?? "WwpReplacementFailed", message: ExceptionRoot.Message(ex),
                         target: target, extra: new JObject
                         {
@@ -274,13 +262,13 @@ namespace GxMcp.Worker.Services
                             ["patternReReadConfirmed"] = false,
                             ["webFormProjectionConfirmed"] = false,
                             ["customEventsPreserved"] = false,
-                            ["snapshot"] = snapshots.ToJson(),
+                            ["snapshot"] = ctx.Snapshots.ToJson(),
                             ["rollback"] = rollback,
                             ["lifecycleExecuted"] = projectionLifecycle?.LifecycleExecuted == true,
                             ["lifecycleCallbacks"] = ProjectionLifecycleJson(projectionLifecycle)
                         });
                 }
-            }
+            });
         }
 
         internal static JObject ApplyReplacementXml(XDocument document, JObject args)

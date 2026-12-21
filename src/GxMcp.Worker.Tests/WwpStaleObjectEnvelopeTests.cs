@@ -125,16 +125,22 @@ namespace GxMcp.Worker.Tests
         [Fact]
         public void EveryRefusingOperationRoutesThroughTheOneEnvelope()
         {
-            foreach (var (file, _) in Operations)
+            string envelopeSource = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(Read("WwpActionService.MutationEnvelope.cs")));
+            Assert.Equal(1, SourceAssert.Count(envelopeSource, "BuildWwpStaleObject(target, expectedVersion, currentVersion, options.StaleMessage)"));
+            Assert.Equal(0, SourceAssert.Count(envelopeSource, "code: \"StaleObject\""));
+
+            foreach (var (file, message) in Operations)
             {
                 string source = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(Read(file)));
 
-                Assert.True(SourceAssert.Count(source, "BuildWwpStaleObject(target,") == 1, file + ": call sites");
-
-                // The router file is the one that holds the shared envelope, so the code
-                // literal legitimately still appears there; nowhere else may it.
-                if (file != "WwpActionService.cs")
+                if (file == "WwpActionService.cs")
                 {
+                    Assert.True(SourceAssert.Count(source, "BuildWwpStaleObject(target,") == 1, file + ": call sites");
+                }
+                else
+                {
+                    Assert.True(SourceAssert.Count(source, "ExecuteLockedMutation(") == 1, file + ": mutation envelope call");
+                    Assert.Contains(message, source);
                     Assert.True(SourceAssert.Count(source, "code: \"StaleObject\"") == 0, file + ": envelope left inline");
                 }
             }
@@ -152,18 +158,21 @@ namespace GxMcp.Worker.Tests
         }
 
         /// <summary>
-        /// The comparison that triggers the refusal stays at each call site, and the
-        /// difference between grid and the rest is preserved.
+        /// The comparison mode stays per-operation, and the difference between grid
+        /// (required version) and the rest (optional version) is preserved.
         /// </summary>
         [Fact]
         public void TheTriggeringComparisonStaysPerSiteAndKeepsItsDifference()
         {
-            // Grid requires a version, so it compares unconditionally. It validated
-            // that up front with ExpectedVersionRequired, which is what makes the
-            // unconditional compare safe rather than a bug.
+            string envelope = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(Read("WwpActionService.MutationEnvelope.cs")));
+            Assert.Contains("options.RequireExpectedVersion", envelope);
+            Assert.Contains("!string.Equals(expectedVersion, currentVersion, StringComparison.Ordinal)", envelope);
+            Assert.Contains("!string.IsNullOrWhiteSpace(expectedVersion)", envelope);
+
+            // Grid requires a version, so it opts into RequireExpectedVersion = true and
+            // validates up front with ExpectedVersionRequired.
             string grid = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(Read("WwpActionService.Grid.cs")));
-            Assert.Equal(1, SourceAssert.Count(grid, "if (!string.Equals(expectedVersion, currentVersion, StringComparison.Ordinal))"));
-            Assert.Equal(0, SourceAssert.Count(grid, "if (!string.IsNullOrWhiteSpace(expectedVersion)"));
+            Assert.Equal(1, SourceAssert.Count(grid, "RequireExpectedVersion = true"));
             Assert.Equal(1, SourceAssert.Count(grid, "code: \"ExpectedVersionRequired\""));
 
             // The other four treat an absent version as "no check asked for".
@@ -176,7 +185,7 @@ namespace GxMcp.Worker.Tests
             })
             {
                 string source = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(Read(file)));
-                Assert.True(SourceAssert.Count(source, "if (!string.IsNullOrWhiteSpace(expectedVersion)") == 1, file);
+                Assert.True(SourceAssert.Count(source, "RequireExpectedVersion = true") == 0, file);
                 Assert.True(SourceAssert.Count(source, "code: \"ExpectedVersionRequired\"") == 0, file);
             }
 
@@ -187,60 +196,65 @@ namespace GxMcp.Worker.Tests
         }
 
         /// <summary>
-        /// The inline prologue stays inline, by the decision its own NOTE records.
-        ///
-        /// Asserted so the decision is a deliberate, visible state rather than
-        /// something a future reader re-litigates from scratch - or undoes because the
-        /// refusal beside it now looks shared.
+        /// All mutating partials delegate the locked read-resolve-compare-snapshot
+        /// prologue to ExecuteLockedMutation in WwpActionService.MutationEnvelope.cs.
         /// </summary>
         [Fact]
-        public void TheReadResolveComparePrologueIsStillInlineByDecision()
+        public void TheReadResolveComparePrologueIsSingleSourcedInMutationEnvelope()
         {
+            string envelope = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(Read("WwpActionService.MutationEnvelope.cs")));
+            Assert.Equal(1, SourceAssert.Count(envelope, "lock (WriteService.AcquirePerTargetLock(target))"));
+            Assert.Equal(2, SourceAssert.Count(envelope, "_patterns.ReadPatternPartXml(lockedTarget, \"PatternInstance\""));
+            Assert.Equal(3, SourceAssert.Count(envelope, "return BuildWwpInstanceNotResolvable(target);"));
+
             foreach (string file in new[]
             {
+                "WwpActionService.AddGrid.cs",
+                "WwpActionService.ComboProperties.cs",
+                "WwpActionService.FormActions.cs",
+                "WwpActionService.FormLayout.cs",
                 "WwpActionService.Grid.cs",
                 "WwpActionService.GridVariable.cs",
                 "WwpActionService.Tables.cs",
                 "WwpActionService.Tabs.cs",
-                "WwpActionService.FormActions.cs",
                 "WwpActionService.WebComponentReplacement.cs",
             })
             {
                 string source = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(Read(file)));
 
-                Assert.True(SourceAssert.Count(source, "_patterns.ReadPatternPartXml(lockedTarget, \"PatternInstance\"") == 1, file + ": read site");
-                Assert.True(SourceAssert.Count(source, "lock (WriteService.AcquirePerTargetLock(target))") == 1, file + ": lock");
-                // Two refusals: the read must resolve an instance before the part is looked up from it,
-                // and the lookup must resolve a part (issue #638).
-                Assert.True(SourceAssert.Count(source, "return BuildWwpInstanceNotResolvable(target);") == 2, file + ": unresolvable refusal");
+                Assert.True(SourceAssert.Count(source, "ExecuteLockedMutation(") == 1, file + ": envelope call");
+                Assert.True(SourceAssert.Count(source, "lock (WriteService.AcquirePerTargetLock(target))") == 0, file + ": duplicate lock");
             }
 
-            Assert.Contains("It is deliberately NOT single-sourced.", Read("WwpActionService.Grid.cs"));
             Assert.Contains("BuildWwpInstanceNotResolvable", Read("WwpActionService.cs"));
         }
 
         /// <summary>
         /// A resolved owner must be used, rather than captured into an unused local.
-        /// Form actions retain it so the part lookup and Save use the same instance.
         /// </summary>
         [Fact]
         public void NoPathCapturesAResolvedObjectItDoesNotRead()
         {
+            string envelope = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(Read("WwpActionService.MutationEnvelope.cs")));
+            Assert.True(envelope.IndexOf("resolvedCurrentObject", StringComparison.Ordinal) < 0, "MutationEnvelope: unused local");
+            Assert.Equal(2, SourceAssert.Count(envelope, "out currentInstance, out currentPart)"));
+            Assert.Equal(0, SourceAssert.Count(envelope, "out _, out currentPart)"));
+
             foreach (string file in new[]
             {
+                "WwpActionService.AddGrid.cs",
+                "WwpActionService.ComboProperties.cs",
+                "WwpActionService.FormActions.cs",
+                "WwpActionService.FormLayout.cs",
                 "WwpActionService.Grid.cs",
                 "WwpActionService.GridVariable.cs",
                 "WwpActionService.Tables.cs",
                 "WwpActionService.Tabs.cs",
-                "WwpActionService.FormActions.cs",
                 "WwpActionService.WebComponentReplacement.cs",
             })
             {
                 string source = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(Read(file)));
                 Assert.True(source.IndexOf("resolvedCurrentObject", StringComparison.Ordinal) < 0, file + ": unused local is back");
-                // The owner of the part is the instance that is saved; discarding it ("out _") is what left
-                // add_table, set_table_type and the other typed writes unpersisted for a host target (#638).
-                Assert.True(SourceAssert.Count(source, "out currentInstance, out KBObjectPart currentPart)") == 1, file + ": envelope owner");
                 Assert.True(SourceAssert.Count(source, "out _, out KBObjectPart currentPart)") == 0, file + ": envelope owner discarded");
             }
         }
@@ -261,14 +275,20 @@ namespace GxMcp.Worker.Tests
         [InlineData("WwpActionService.WebComponentReplacement.cs", "private string RunWebComponentReplacementOperation(")]
         public void PartLookupAndSaveRetainTheSameResolvedOwner(string file, string method)
         {
+            string envelope = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(Read("WwpActionService.MutationEnvelope.cs")));
+            int read = envelope.IndexOf("currentXml = _patterns.ReadPatternPartXml(lockedTarget,", StringComparison.Ordinal);
+            int guard = envelope.IndexOf("if (currentInstance == null || string.IsNullOrWhiteSpace(currentXml))", read, StringComparison.Ordinal);
+            int lookup = envelope.IndexOf("_patterns.BuildPatternPartEnvelope(currentInstance,", guard, StringComparison.Ordinal);
+            Assert.True(read >= 0 && guard > read && lookup > guard, "MutationEnvelope: resolved owner must be guarded before part lookup");
+            Assert.Contains("out currentInstance, out currentPart)", envelope);
+
             string source = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(Read(file)));
             string body = SourceAssert.MethodBody(source, method);
-            int read = body.IndexOf("_patterns.ReadPatternPartXml(lockedTarget,", StringComparison.Ordinal);
-            int guard = body.IndexOf("if (currentInstance == null || string.IsNullOrWhiteSpace(currentXml))", StringComparison.Ordinal);
-            int lookup = body.IndexOf("_patterns.BuildPatternPartEnvelope(currentInstance,", StringComparison.Ordinal);
-            Assert.True(read >= 0 && guard > read && lookup > guard, file + ": resolved owner must be guarded before part lookup");
-            Assert.Contains("out currentInstance, out KBObjectPart currentPart)", body);
-            Assert.Contains("SaveNativePattern(currentInstance, currentPart)", body);
+            Assert.Contains("ExecuteLockedMutation(", body);
+            Assert.True(
+                body.Contains("SaveNativePattern(ctx.CurrentInstance, ctx.CurrentPart)")
+                || body.Contains("SaveNativePattern(currentInstance, currentPart)"),
+                file + ": must save the resolved owner and part");
         }
 
         private static string Read(string file)

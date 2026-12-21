@@ -21,7 +21,7 @@ namespace GxMcp.Worker.Services
         private string RunAddGridVariableOperation(string target, KBObject requestedObject, KBObject instance,
             string xml, string versionToken, JObject args)
         {
-            string expectedVersion = args?["baseVersion"]?.ToString() ?? args?["expectedVersion"]?.ToString() ?? args?["versionToken"]?.ToString();
+            string expectedVersion = ReadExpectedVersion(args);
             bool dryRun = args?["dryRun"]?.ToObject<bool?>() == true;
             bool rollbackOnFailure = args?["rollbackOnFailure"]?.ToObject<bool?>() ?? true;
             string variableName = (args?["variable"]?.ToString() ?? args?["variableName"]?.ToString())?.Trim().TrimStart('&');
@@ -54,65 +54,57 @@ namespace GxMcp.Worker.Services
                     ["sdkOperation"] = "PatternInstance.RootElement + CreateChildElement(gridVariable) + AddElementCommand/InsertElementCommand"
                 });
 
-            lock (WriteService.AcquirePerTargetLock(target))
+            XDocument lockedBefore = null;
+            JObject lockedMutation = null;
+            GridVariablePlan plan = null;
+            string[] gridControlNames = null;
+            JObject projection = null;
+            return ExecuteLockedMutation(new WwpMutationOptions
             {
-                KBObject lockedTarget = _objects.FindObject(target) ?? requestedObject;
-                string currentXml = _patterns.ReadPatternPartXml(lockedTarget, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
-                    out KBObject currentInstance, out _);
-                if (currentInstance == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-                // The part is resolved from the instance that was read: resolving it from the requested host yields another
-                // copy of the WorkWithPlus object, and saving one copy with the other's part persists nothing.
-                _patterns.BuildPatternPartEnvelope(currentInstance, "PatternInstance", currentXml, PatternRegistry.WorkWithPlusPatternId,
-                    out currentInstance, out KBObjectPart currentPart);
-                if (currentInstance == null || currentPart == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-
-                string currentVersion = WriteService.ComputeContentVersionToken(currentInstance, currentXml);
-                if (!string.IsNullOrWhiteSpace(expectedVersion) && !string.Equals(expectedVersion, currentVersion, StringComparison.Ordinal))
-                    return BuildWwpStaleObject(target, expectedVersion, currentVersion,
-                        "The WorkWithPlus PatternInstance changed after the caller's read/dry-run; no grid variable was added.");
-
-                KBObject parent = WwpProjectionHelper.ResolveHostParent(currentInstance, _objects, currentXml);
-                DeclaredVariable lockedDeclared = FindDeclaredVariable(new[] { parent, requestedObject, currentInstance }, variableName);
-                XDocument lockedBefore = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                XDocument lockedAfter = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                JObject lockedMutation = ApplyAddGridVariableXml(lockedAfter, args, lockedDeclared);
-                if (lockedMutation["error"] != null)
-                    return McpResponse.Err(code: lockedMutation["code"]?.ToString() ?? "WwpGridVariableInvalid",
-                        message: lockedMutation["error"].ToString(), target: target, extra: lockedMutation);
-                JObject planError = PlanGridVariable(args, lockedDeclared, out GridVariablePlan plan);
-                if (planError != null)
-                    return McpResponse.Err(code: planError["code"]?.ToString() ?? "WwpGridVariableInvalid",
-                        message: planError["error"].ToString(), target: target, extra: planError);
-                JObject gridError = FindRequestedGrid(lockedBefore, args?["gridPath"]?.ToString(), out XElement requestedGrid);
-                if (gridError != null)
-                    return McpResponse.Err(code: gridError["code"]?.ToString() ?? "GridNotFound",
-                        message: gridError["error"].ToString(), target: target, extra: gridError);
-                // The projection renders the WorkWithPlus grid as the WebForm grid control named after it.
-                string[] gridControlNames = ProjectedGridControlNames(requestedGrid);
-
-                string parentWebFormBefore = ReadPart(parent, "WebForm");
-                byte[] nativeBytes = ReadPartBytes(currentPart);
-                SnapshotBundle snapshots = CaptureSnapshots(currentInstance, currentXml, parent, parentWebFormBefore);
-                string applyOnSaveBefore = ReadObjectProperty(currentInstance, "SDPlus_Editor_Apply_On_Save");
-                if (WwpSnapshotsIncomplete(nativeBytes, parent, parentWebFormBefore, snapshots))
-                    return McpResponse.Err(code: "WwpSnapshotRequired",
-                        message: "Exact PatternInstance and parent WebForm snapshots were not available; no grid variable was added.",
-                        target: target, extra: new JObject { ["snapshot"] = snapshots.ToJson(), ["persisted"] = false });
-
-                bool persistenceStarted = false;
-                JObject projection = null;
-                try
+                Target = target,
+                RequestedObject = requestedObject,
+                ExpectedVersion = expectedVersion,
+                StaleMessage = "The WorkWithPlus PatternInstance changed after the caller's read/dry-run; no grid variable was added.",
+                RollbackOnFailure = rollbackOnFailure,
+                LogPrefix = "[WWP-GRIDVARIABLE] failed",
+                DefaultErrorCode = "WwpGridVariableFailed",
+                PlanLocked = ctx =>
                 {
-                    JObject nativeMutation = ApplyNativeAddGridVariable(currentPart, lockedBefore, args, plan);
+                    KBObject parent = ctx.EnsureParentResolved();
+                    DeclaredVariable lockedDeclared = FindDeclaredVariable(new[] { parent, requestedObject, ctx.CurrentInstance }, variableName);
+                    lockedBefore = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    XDocument lockedAfter = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    lockedMutation = ApplyAddGridVariableXml(lockedAfter, args, lockedDeclared);
+                    if (lockedMutation["error"] != null)
+                        return McpResponse.Err(code: lockedMutation["code"]?.ToString() ?? "WwpGridVariableInvalid",
+                            message: lockedMutation["error"].ToString(), target: target, extra: lockedMutation);
+                    JObject planError = PlanGridVariable(args, lockedDeclared, out plan);
+                    if (planError != null)
+                        return McpResponse.Err(code: planError["code"]?.ToString() ?? "WwpGridVariableInvalid",
+                            message: planError["error"].ToString(), target: target, extra: planError);
+                    JObject gridError = FindRequestedGrid(lockedBefore, args?["gridPath"]?.ToString(), out XElement requestedGrid);
+                    if (gridError != null)
+                        return McpResponse.Err(code: gridError["code"]?.ToString() ?? "GridNotFound",
+                            message: gridError["error"].ToString(), target: target, extra: gridError);
+                    // The projection renders the WorkWithPlus grid as the WebForm grid control named after it.
+                    gridControlNames = ProjectedGridControlNames(requestedGrid);
+                    return null;
+                },
+                BuildSnapshotRequired = ctx => McpResponse.Err(
+                    code: "WwpSnapshotRequired",
+                    message: "Exact PatternInstance and parent WebForm snapshots were not available; no grid variable was added.",
+                    target: target,
+                    extra: new JObject { ["snapshot"] = ctx.Snapshots.ToJson(), ["persisted"] = false }),
+                Execute = ctx =>
+                {
+                    JObject nativeMutation = ApplyNativeAddGridVariable(ctx.CurrentPart, lockedBefore, args, plan);
                     if (nativeMutation["error"] != null)
                         throw new WwpTabException(nativeMutation["code"]?.ToString() ?? "WwpNativeMutationRejected", nativeMutation["error"].ToString());
 
-                    persistenceStarted = true;
-                    SaveNativePattern(currentInstance, currentPart);
-                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(currentInstance);
-                    string persistedXml = _patterns.ReadPatternPartXml(currentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
+                    ctx.MarkPersistenceStarted();
+                    SaveNativePattern(ctx.CurrentInstance, ctx.CurrentPart);
+                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(ctx.CurrentInstance);
+                    string persistedXml = _patterns.ReadPatternPartXml(ctx.CurrentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
                         out KBObject persistedInstance, out _);
                     if (string.IsNullOrWhiteSpace(persistedXml))
                         throw new WwpTabException("WwpGridVariableNotPersisted", "The SDK save completed, but the PatternInstance could not be re-read.");
@@ -122,34 +114,34 @@ namespace GxMcp.Worker.Services
                     if (verification["confirmed"]?.ToObject<bool?>() != true)
                         throw new WwpTabException("WwpGridVariableNotPersisted", verification["error"]?.ToString() ?? "The requested grid variable was not confirmed after re-read.");
 
-                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? currentInstance, "SDPlus_Editor_Apply_On_Save");
+                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? ctx.CurrentInstance, "SDPlus_Editor_Apply_On_Save");
                     if (IsFalse(applyOnSaveAfter))
                         throw new WwpTabException("WwpApplyOnSaveDisabled", "SDPlus_Editor_Apply_On_Save became False after the native grid variable save.");
 
-                    if (!WwpProjectionHelper.TryProjectHostOntoParent(parent, persistedInstance ?? currentInstance))
+                    if (!WwpProjectionHelper.TryProjectHostOntoParent(ctx.Parent, persistedInstance ?? ctx.CurrentInstance))
                         throw new WwpTabException("WwpProjectionFailed", "The PatternInstance persisted, but the WorkWithPlus SDK did not project the parent WebForm.");
                     // The projection declares an undeclared variable in the parent; the column binds that declaration's layout id.
-                    string projectedWebForm = ReadPart(parent, "WebForm");
-                    projection = VerifyProjectedGridVariable(parentWebFormBefore, projectedWebForm, gridControlNames, plan.Name,
-                        DeclaredVariableLayoutId(parent, plan.Name));
+                    string projectedWebForm = ReadPart(ctx.Parent, "WebForm");
+                    projection = VerifyProjectedGridVariable(ctx.ParentWebFormBefore, projectedWebForm, gridControlNames, plan.Name,
+                        DeclaredVariableLayoutId(ctx.Parent, plan.Name));
                     if (projection["confirmed"]?.ToObject<bool?>() != true)
                         throw new WwpTabException("WwpProjectionNotConfirmed", projection["message"]?.ToString()
                             ?? "The projected parent WebForm does not hold the requested variable column in the requested grid.");
 
-                    DeclaredVariable afterDeclared = FindDeclaredVariable(new[] { parent, requestedObject, persistedInstance ?? currentInstance }, plan.Name);
+                    DeclaredVariable afterDeclared = FindDeclaredVariable(new[] { ctx.Parent, requestedObject, persistedInstance ?? ctx.CurrentInstance }, plan.Name);
 
                     WriteService.NotePerTargetWrite(target);
                     var added = new JObject
                     {
-                        ["instance"] = persistedInstance?.Name ?? currentInstance.Name,
-                        ["parent"] = parent.Name,
+                        ["instance"] = persistedInstance?.Name ?? ctx.CurrentInstance.Name,
+                        ["parent"] = ctx.Parent.Name,
                         ["operation"] = "add_grid_variable",
                         ["variable"] = plan.Name,
                         ["caption"] = plan.Caption,
                         ["typeSource"] = plan.TypeSource,
                         ["column"] = lockedMutation,
                         ["diff"] = new JObject { ["before"] = Project(lockedBefore), ["after"] = Project(persistedDocument) },
-                        ["versionToken"] = WriteService.ComputeContentVersionToken(persistedInstance ?? currentInstance, persistedXml),
+                        ["versionToken"] = WriteService.ComputeContentVersionToken(persistedInstance ?? ctx.CurrentInstance, persistedXml),
                         ["persisted"] = true,
                         ["saved"] = true,
                         ["patternReReadConfirmed"] = true,
@@ -159,7 +151,7 @@ namespace GxMcp.Worker.Services
                         ["applyOnSaveReenabled"] = applyOnSaveReenabled,
                         ["mutationMode"] = "native-pattern-sdk",
                         ["sdkOperation"] = "PatternInstance.RootElement + CreateChildElement(gridVariable) + AddElementCommand/InsertElementCommand",
-                        ["snapshot"] = snapshots.ToJson(),
+                        ["snapshot"] = ctx.Snapshots.ToJson(),
                         ["rollbackPerformed"] = false,
                         ["lifecycleExecuted"] = false,
                         ["specified"] = false,
@@ -167,37 +159,22 @@ namespace GxMcp.Worker.Services
                         ["built"] = false
                     };
                     if (afterDeclared == null)
-                        added["warning"] = "Variable '&" + plan.Name + "' is not declared in " + parent.TypeDescriptor?.Name + " '" + parent.Name
+                        added["warning"] = "Variable '&" + plan.Name + "' is not declared in " + ctx.Parent.TypeDescriptor?.Name + " '" + ctx.Parent.Name
                             + "' after the projection; declare it with genexus_variable action=add.";
                     return McpResponse.Ok(target: target, code: "WwpGridVariableAdded", result: added);
-                }
-                catch (Exception ex)
+                },
+                BuildError = (ctx, ex, rollback) =>
                 {
                     WwpTabException typed = ex as WwpTabException;
-                    JObject rollback = rollbackOnFailure
-                        ? RestoreSnapshots(currentInstance, currentPart, nativeBytes, currentXml, parent, parentWebFormBefore, applyOnSaveBefore)
-                        : new JObject { ["performed"] = false, ["skipped"] = true, ["exact"] = false };
-                    ExceptionRoot.Log("[WWP-GRIDVARIABLE] failed", ex);
-                    return McpResponse.Err(code: typed?.Code ?? "WwpGridVariableFailed", message: ExceptionRoot.Message(ex),
-                        target: target, extra: new JObject
-                        {
-                            ["exceptionType"] = ExceptionRoot.Unwrap(ex)?.GetType().Name,
-                            ["failureTrace"] = ExceptionRoot.FailureTrace(ex),
-                            ["persisted"] = false,
-                            ["saved"] = false,
-                            ["partialPersistenceDetected"] = PartialPersistenceAfterRollback(persistenceStarted, rollback),
-                            ["patternReReadConfirmed"] = false,
-                            ["webFormProjectionConfirmed"] = false,
-                            ["webFormProjection"] = projection,
-                            ["rollback"] = rollback,
-                            ["rollbackPerformed"] = rollbackOnFailure,
-                            ["stateRestoredExactly"] = rollback["exact"]?.DeepClone() ?? false,
-                            ["snapshot"] = snapshots.ToJson(),
-                            ["rollbackOnFailure"] = rollbackOnFailure,
-                            ["lifecycleExecuted"] = false
-                        });
+                    JObject extra = BuildTrackedMutationFailureExtra(ctx, ex, rollback, rollbackOnFailure);
+                    extra["webFormProjection"] = projection;
+                    return McpResponse.Err(
+                        code: typed?.Code ?? "WwpGridVariableFailed",
+                        message: ExceptionRoot.Message(ex),
+                        target: target,
+                        extra: extra);
                 }
-            }
+            });
         }
 
         internal static DeclaredVariable FindDeclaredVariable(IEnumerable<KBObject> hosts, string name)

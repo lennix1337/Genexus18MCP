@@ -63,61 +63,43 @@ namespace GxMcp.Worker.Services
                     ["lifecycleExecuted"] = false
                 });
 
-            lock (WriteService.AcquirePerTargetLock(target))
+            JObject lockedMutation = null;
+            JObject expectedTabs = null;
+
+            return ExecuteLockedMutation(new WwpMutationOptions
             {
-                KBObject lockedTarget = _objects.FindObject(target) ?? requestedObject;
-                string currentXml = _patterns.ReadPatternPartXml(lockedTarget, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
-                    out KBObject currentInstance, out _);
-                if (currentInstance == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-                // The part is resolved from the instance that was read (issue #638): resolving it from
-                // the requested host yields another copy of the WorkWithPlus object, and saving one copy
-                // with the other's part persists nothing.
-                _patterns.BuildPatternPartEnvelope(currentInstance, "PatternInstance", currentXml, PatternRegistry.WorkWithPlusPatternId,
-                    out currentInstance, out KBObjectPart currentPart);
-                if (currentInstance == null || currentPart == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-
-                string expectedVersion = args?["baseVersion"]?.ToString()
-                    ?? args?["expectedVersion"]?.ToString()
-                    ?? args?["versionToken"]?.ToString();
-                string currentVersion = WriteService.ComputeContentVersionToken(currentInstance, currentXml);
-                if (!string.IsNullOrWhiteSpace(expectedVersion)
-                    && !string.Equals(expectedVersion, currentVersion, StringComparison.Ordinal))
-                    return BuildWwpStaleObject(target, expectedVersion, currentVersion,
-                        "The PatternInstance changed after the caller's read/dry-run; no tab mutation was applied.");
-
-                // Recompute the requested state under the per-object lock. This prevents a
-                // dry-run diff from being applied to a newer in-memory PatternInstance.
-                XDocument lockedAfter = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                JObject lockedMutation = ApplyTabXml(lockedAfter, operation, args);
-                if (lockedMutation["error"] != null)
-                    return McpResponse.Err(code: lockedMutation["code"]?.ToString() ?? "WwpTabInvalid",
-                        message: lockedMutation["error"].ToString(), target: target, extra: lockedMutation);
-                JObject expectedTabs = ProjectTabs(lockedAfter);
-
-                KBObject parent = WwpProjectionHelper.ResolveHostParent(currentInstance, _objects, currentXml);
-                string parentWebFormBefore = ReadPart(parent, "WebForm");
-                byte[] nativeBytes = ReadPartBytes(currentPart);
-                SnapshotBundle snapshots = CaptureSnapshots(currentInstance, currentXml, parent, parentWebFormBefore);
-                string applyOnSaveBefore = ReadObjectProperty(currentInstance, "SDPlus_Editor_Apply_On_Save");
-
-                if (WwpSnapshotsIncomplete(nativeBytes, parent, parentWebFormBefore, snapshots))
-                    return McpResponse.Err(code: "WwpSnapshotRequired",
-                        message: "The exact PatternInstance/WebForm snapshots could not be captured; no mutation was applied.",
-                        target: target, extra: new JObject { ["snapshot"] = snapshots.ToJson(), ["persisted"] = false });
-
-                try
+                Target = target,
+                RequestedObject = requestedObject,
+                ExpectedVersion = ReadExpectedVersion(args),
+                StaleMessage = "The PatternInstance changed after the caller's read/dry-run; no tab mutation was applied.",
+                LogPrefix = "[WWP-TAB] failed",
+                DefaultErrorCode = "WwpTabFailed",
+                PlanLocked = ctx =>
                 {
-                    JObject nativeMutation = ApplyNativeTabMutation(currentPart, operation, args);
+                    // Recompute the requested state under the per-object lock. This prevents a
+                    // dry-run diff from being applied to a newer in-memory PatternInstance.
+                    XDocument lockedAfter = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    lockedMutation = ApplyTabXml(lockedAfter, operation, args);
+                    if (lockedMutation["error"] != null)
+                        return McpResponse.Err(code: lockedMutation["code"]?.ToString() ?? "WwpTabInvalid",
+                            message: lockedMutation["error"].ToString(), target: target, extra: lockedMutation);
+                    expectedTabs = ProjectTabs(lockedAfter);
+                    return null;
+                },
+                BuildSnapshotRequired = ctx => McpResponse.Err(code: "WwpSnapshotRequired",
+                    message: "The exact PatternInstance/WebForm snapshots could not be captured; no mutation was applied.",
+                    target: target, extra: new JObject { ["snapshot"] = ctx.Snapshots.ToJson(), ["persisted"] = false }),
+                Execute = ctx =>
+                {
+                    JObject nativeMutation = ApplyNativeTabMutation(ctx.CurrentPart, operation, args);
                     if (nativeMutation["error"] != null)
                         throw new WwpTabException(nativeMutation["code"]?.ToString() ?? "WwpNativeMutationRejected",
                             nativeMutation["error"].ToString());
 
-                    SaveNativePattern(currentInstance, currentPart);
-                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(currentInstance);
+                    SaveNativePattern(ctx.CurrentInstance, ctx.CurrentPart);
+                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(ctx.CurrentInstance);
 
-                    string persistedXml = _patterns.ReadPatternPartXml(currentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
+                    string persistedXml = _patterns.ReadPatternPartXml(ctx.CurrentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
                         out KBObject persistedInstance, out _);
                     JObject persistedTabs = string.IsNullOrWhiteSpace(persistedXml)
                         ? new JObject()
@@ -137,19 +119,19 @@ namespace GxMcp.Worker.Services
                             moveVerification?["message"]?.ToString()
                                 ?? "The SDK save completed, but a moved attribute did not leave its source table.");
 
-                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? currentInstance,
+                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? ctx.CurrentInstance,
                         "SDPlus_Editor_Apply_On_Save");
                     if (IsFalse(applyOnSaveAfter))
                         throw new WwpTabException("WwpApplyOnSaveDisabled",
                             "SDPlus_Editor_Apply_On_Save became False after the native tab save.");
 
-                    bool projected = parent != null
-                        && WwpProjectionHelper.TryProjectHostOntoParent(parent, persistedInstance ?? currentInstance);
+                    bool projected = ctx.Parent != null
+                        && WwpProjectionHelper.TryProjectHostOntoParent(ctx.Parent, persistedInstance ?? ctx.CurrentInstance);
                     if (!projected)
                         throw new WwpTabException("WwpProjectionFailed",
                             "The PatternInstance persisted, but the WorkWithPlus SDK did not project the parent WebForm.");
 
-                    string projectedWebForm = ReadPart(parent, "WebForm");
+                    string projectedWebForm = ReadPart(ctx.Parent, "WebForm");
                     JObject projection = VerifyWebFormProjection(projectedWebForm, expectedTabs,
                         operation, args["controlName"].ToString());
                     if (projection["confirmed"]?.ToObject<bool?>() != true)
@@ -159,26 +141,26 @@ namespace GxMcp.Worker.Services
                     WriteService.NotePerTargetWrite(target);
                     return McpResponse.Ok(target: target, code: "WwpTabUpdated", result: new JObject
                     {
-                        ["instance"] = persistedInstance?.Name ?? currentInstance.Name,
-                        ["parent"] = parent.Name,
+                        ["instance"] = persistedInstance?.Name ?? ctx.CurrentInstance.Name,
+                        ["parent"] = ctx.Parent.Name,
                         ["operation"] = operation,
                         ["typedDiff"] = new JObject
                         {
                             ["operation"] = operation,
                             ["controlName"] = args["controlName"].ToString(),
-                            ["before"] = ProjectTabs(XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace)),
+                            ["before"] = ProjectTabs(XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace)),
                             ["after"] = persistedTabs
                         },
                         ["movedAttributes"] = movedAttributes,
-                        ["versionToken"] = WriteService.ComputeContentVersionToken(persistedInstance ?? currentInstance, persistedXml),
+                        ["versionToken"] = WriteService.ComputeContentVersionToken(persistedInstance ?? ctx.CurrentInstance, persistedXml),
                         ["persisted"] = true,
                         ["patternReReadConfirmed"] = true,
                         ["webFormProjectionConfirmed"] = true,
                         ["actionEventConfirmed"] = projection["actionEventConfirmed"]?.DeepClone() ?? true,
-                        ["applyOnSaveBefore"] = applyOnSaveBefore,
+                        ["applyOnSaveBefore"] = ctx.ApplyOnSaveBefore,
                         ["applyOnSaveAfter"] = applyOnSaveAfter,
                         ["applyOnSaveReenabled"] = applyOnSaveReenabled,
-                        ["snapshot"] = snapshots.ToJson(),
+                        ["snapshot"] = ctx.Snapshots.ToJson(),
                         ["rollbackPerformed"] = false,
                         ["lifecycleExecuted"] = false,
                         ["specified"] = false,
@@ -186,26 +168,7 @@ namespace GxMcp.Worker.Services
                         ["built"] = false
                     });
                 }
-                catch (Exception ex)
-                {
-                    WwpTabException typed = ex as WwpTabException;
-                    JObject rollback = RestoreSnapshots(currentInstance, currentPart, nativeBytes,
-                        currentXml, parent, parentWebFormBefore, applyOnSaveBefore);
-                    ExceptionRoot.Log("[WWP-TAB] failed", ex);
-                    return McpResponse.Err(code: typed?.Code ?? "WwpTabFailed", message: ExceptionRoot.Message(ex),
-                        target: target, extra: new JObject
-                        {
-                            ["exceptionType"] = ExceptionRoot.Unwrap(ex)?.GetType().Name,
-                            ["failureTrace"] = ExceptionRoot.FailureTrace(ex),
-                            ["persisted"] = false,
-                            ["patternReReadConfirmed"] = false,
-                            ["webFormProjectionConfirmed"] = false,
-                            ["snapshot"] = snapshots.ToJson(),
-                            ["rollback"] = rollback,
-                            ["lifecycleExecuted"] = false
-                        });
-                }
-            }
+            });
         }
 
         internal static JObject ApplyTabXml(XDocument document, string operation, JObject args)

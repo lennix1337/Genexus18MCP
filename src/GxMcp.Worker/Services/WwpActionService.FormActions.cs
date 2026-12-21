@@ -70,68 +70,57 @@ namespace GxMcp.Worker.Services
                     ["sdkOperation"] = "PatternInstance.RootElement + AddElementCommand(userAction)"
                 });
 
-            lock (WriteService.AcquirePerTargetLock(target))
+            XDocument lockedBefore = null;
+            JObject lockedBeforeProjection = null;
+            return ExecuteLockedMutation(new WwpMutationOptions
             {
-                KBObject lockedTarget = _objects.FindObject(target) ?? requestedObject;
-                string currentXml = _patterns.ReadPatternPartXml(lockedTarget, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
-                    out KBObject currentInstance, out _);
-                if (currentInstance == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-                _patterns.BuildPatternPartEnvelope(currentInstance, "PatternInstance", currentXml, PatternRegistry.WorkWithPlusPatternId,
-                    out currentInstance, out KBObjectPart currentPart);
-                if (currentInstance == null || currentPart == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-
-                string expectedVersion = args?["baseVersion"]?.ToString()
-                    ?? args?["expectedVersion"]?.ToString()
-                    ?? args?["versionToken"]?.ToString();
-                string currentVersion = WriteService.ComputeContentVersionToken(currentInstance, currentXml);
-                if (!string.IsNullOrWhiteSpace(expectedVersion)
-                    && !string.Equals(expectedVersion, currentVersion, StringComparison.Ordinal))
-                    return BuildWwpStaleObject(target, expectedVersion, currentVersion,
-                        "The WorkWithPlus PatternInstance changed after the caller's read/dry-run; no form action was changed.");
-
-                XDocument lockedBefore = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                XDocument lockedAfter = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                JObject lockedMutation = Apply(lockedAfter, "add_user_action", args, ResolveProcedure);
-                if (lockedMutation["error"] != null)
-                    return McpResponse.Err(code: lockedMutation["code"]?.ToString() ?? "WwpFormActionInvalid",
-                        message: lockedMutation["error"].ToString(), target: target, extra: lockedMutation);
-
-                containerName = lockedMutation["containerName"]?.ToString();
-                actionName = lockedMutation["actionName"]?.ToString();
-                caption = lockedMutation["caption"]?.ToString();
-                eventName = lockedMutation["event"]?.ToString();
-                JObject lockedBeforeProjection = Project(lockedBefore);
-                JObject lockedAfterProjection = Project(lockedAfter);
-                diff = new JObject { ["before"] = lockedBeforeProjection, ["after"] = lockedAfterProjection };
-
-                KBObject parent = WwpProjectionHelper.ResolveHostParent(currentInstance, _objects, currentXml);
-                string parentWebFormBefore = ReadPart(parent, "WebForm");
-                byte[] nativeBytes = ReadPartBytes(currentPart);
-                SnapshotBundle snapshots = CaptureSnapshots(currentInstance, currentXml, parent, parentWebFormBefore);
-                string applyOnSaveBefore = ReadObjectProperty(currentInstance, "SDPlus_Editor_Apply_On_Save");
-                if (WwpSnapshotsIncomplete(nativeBytes, parent, parentWebFormBefore, snapshots))
-                    return McpResponse.Err(code: "WwpSnapshotRequired",
-                        message: "Exact PatternInstance and parent WebForm snapshots were not available; no form action was added.",
-                        target: target, extra: new JObject
-                        {
-                            ["snapshot"] = snapshots.ToJson(),
-                            ["nativeBytesAvailable"] = nativeBytes != null,
-                            ["parentResolved"] = parent != null,
-                            ["parentWebFormAvailable"] = parentWebFormBefore != null,
-                            ["persisted"] = false
-                        });
-
-                bool persistenceStarted = false;
-                try
+                Target = target,
+                RequestedObject = requestedObject,
+                ExpectedVersion = ReadExpectedVersion(args),
+                StaleMessage = "The WorkWithPlus PatternInstance changed after the caller's read/dry-run; no form action was changed.",
+                RollbackOnFailure = rollbackOnFailure,
+                LogPrefix = "[WWP-FORMACTION] failed",
+                DefaultErrorCode = "WwpFormActionFailed",
+                PlanLocked = ctx =>
                 {
+                    lockedBefore = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    XDocument lockedAfter = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    JObject lockedMutation = Apply(lockedAfter, "add_user_action", args, ResolveProcedure);
+                    if (lockedMutation["error"] != null)
+                        return McpResponse.Err(code: lockedMutation["code"]?.ToString() ?? "WwpFormActionInvalid",
+                            message: lockedMutation["error"].ToString(), target: target, extra: lockedMutation);
+
+                    containerName = lockedMutation["containerName"]?.ToString();
+                    actionName = lockedMutation["actionName"]?.ToString();
+                    caption = lockedMutation["caption"]?.ToString();
+                    eventName = lockedMutation["event"]?.ToString();
+                    lockedBeforeProjection = Project(lockedBefore);
+                    JObject lockedAfterProjection = Project(lockedAfter);
+                    diff = new JObject { ["before"] = lockedBeforeProjection, ["after"] = lockedAfterProjection };
+                    return null;
+                },
+                BuildSnapshotRequired = ctx => McpResponse.Err(
+                    code: "WwpSnapshotRequired",
+                    message: "Exact PatternInstance and parent WebForm snapshots were not available; no form action was added.",
+                    target: target,
+                    extra: new JObject
+                    {
+                        ["snapshot"] = ctx.Snapshots.ToJson(),
+                        ["nativeBytesAvailable"] = ctx.NativeBytes != null,
+                        ["parentResolved"] = ctx.Parent != null,
+                        ["parentWebFormAvailable"] = ctx.ParentWebFormBefore != null,
+                        ["persisted"] = false
+                    }),
+                Execute = ctx =>
+                {
+                    KBObject currentInstance = ctx.CurrentInstance;
+                    KBObjectPart currentPart = ctx.CurrentPart;
                     JObject nativeMutation = ApplyNativeFormUserAction(currentPart, args, callObject);
                     if (nativeMutation["error"] != null)
                         throw new WwpTabException(nativeMutation["code"]?.ToString() ?? "WwpNativeMutationRejected",
                             nativeMutation["error"].ToString());
 
-                    persistenceStarted = true;
+                    ctx.MarkPersistenceStarted();
                     SaveNativePattern(currentInstance, currentPart);
                     bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(currentInstance);
                     KBObject persistedInstance;
@@ -158,11 +147,11 @@ namespace GxMcp.Worker.Services
                             "SDPlus_Editor_Apply_On_Save became False after the native form-action save.");
 
                     bool projected = WwpProjectionHelper.TryProjectHostOntoParent(
-                        parent, persistedInstance ?? currentInstance);
+                        ctx.Parent, persistedInstance ?? currentInstance);
                     if (!projected)
                         throw new WwpTabException("WwpProjectionFailed",
                             "The PatternInstance persisted, but the WorkWithPlus SDK did not project the parent WebForm.");
-                    string projectedWebForm = ReadPart(parent, "WebForm");
+                    string projectedWebForm = ReadPart(ctx.Parent, "WebForm");
                     if (string.IsNullOrWhiteSpace(projectedWebForm))
                         throw new WwpTabException("WwpProjectionNotConfirmed",
                             "The projected parent WebForm could not be re-read.");
@@ -172,7 +161,7 @@ namespace GxMcp.Worker.Services
                     return McpResponse.Ok(target: target, code: "WwpFormActionUpdated", result: new JObject
                     {
                         ["instance"] = persistedInstance?.Name ?? currentInstance.Name,
-                        ["parent"] = parent.Name,
+                        ["parent"] = ctx.Parent.Name,
                         ["operation"] = "add_user_action",
                         ["containerName"] = containerName,
                         ["actionName"] = actionName,
@@ -189,12 +178,12 @@ namespace GxMcp.Worker.Services
                         ["saved"] = true,
                         ["patternReReadConfirmed"] = true,
                         ["webFormProjectionConfirmed"] = true,
-                        ["applyOnSaveBefore"] = applyOnSaveBefore,
+                        ["applyOnSaveBefore"] = ctx.ApplyOnSaveBefore,
                         ["applyOnSaveAfter"] = applyOnSaveAfter,
                         ["applyOnSaveReenabled"] = applyOnSaveReenabled,
                         ["mutationMode"] = "native-pattern-sdk",
                         ["sdkOperation"] = "PatternInstance.RootElement + AddElementCommand(userAction)",
-                        ["snapshot"] = snapshots.ToJson(),
+                        ["snapshot"] = ctx.Snapshots.ToJson(),
                         ["rollbackPerformed"] = false,
                         ["partialPersistenceDetected"] = false,
                         ["rollbackOnFailure"] = rollbackOnFailure,
@@ -204,42 +193,21 @@ namespace GxMcp.Worker.Services
                         ["built"] = false,
                         ["securityPermissionsAdded"] = false
                     });
-                }
-                catch (Exception ex)
+                },
+                BuildError = (ctx, ex, rollback) =>
                 {
                     WwpTabException typed = ex as WwpTabException;
-                    JObject rollback = rollbackOnFailure
-                        ? RestoreSnapshots(currentInstance, currentPart, nativeBytes,
-                            currentXml, parent, parentWebFormBefore, applyOnSaveBefore)
-                        : new JObject
-                        {
-                            ["performed"] = false,
-                            ["skipped"] = true,
-                            ["exact"] = false
-                        };
-                    ExceptionRoot.Log("[WWP-FORMACTION] failed", ex);
-                    return McpResponse.Err(code: typed?.Code ?? "WwpFormActionFailed", message: ExceptionRoot.Message(ex),
-                        target: target, extra: new JObject
-                        {
-                            ["exceptionType"] = ExceptionRoot.Unwrap(ex)?.GetType().Name,
-                            ["failureTrace"] = ExceptionRoot.FailureTrace(ex),
-                            ["persisted"] = false,
-                            ["saved"] = false,
-                            ["partialPersistenceDetected"] = PartialPersistenceAfterRollback(persistenceStarted, rollback),
-                            ["patternReReadConfirmed"] = false,
-                            ["webFormProjectionConfirmed"] = false,
-                            ["rollback"] = rollback,
-                            ["rollbackPerformed"] = rollbackOnFailure,
-                            ["stateRestoredExactly"] = rollback["exact"]?.DeepClone() ?? false,
-                            ["snapshot"] = snapshots.ToJson(),
-                            ["rollbackOnFailure"] = rollbackOnFailure,
-                            ["lifecycleExecuted"] = false,
-                            ["specified"] = false,
-                            ["generated"] = false,
-                            ["built"] = false
-                        });
+                    JObject extra = BuildTrackedMutationFailureExtra(ctx, ex, rollback, rollbackOnFailure);
+                    extra["specified"] = false;
+                    extra["generated"] = false;
+                    extra["built"] = false;
+                    return McpResponse.Err(
+                        code: typed?.Code ?? "WwpFormActionFailed",
+                        message: ExceptionRoot.Message(ex),
+                        target: target,
+                        extra: extra);
                 }
-            }
+            });
         }
 
         internal static JObject ApplyNativeFormUserAction(object part, JObject args, KBObject callObject = null)

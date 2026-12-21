@@ -14,6 +14,7 @@ namespace GxMcp.Worker.Tests
             File.ReadAllText(Path.Combine(TestFixtures.FindRepoRoot(), Path.Combine(relative)));
 
         private static string Combo => Source("src", "GxMcp.Worker", "Services", "WwpActionService.ComboProperties.cs");
+        private static string Envelope => Source("src", "GxMcp.Worker", "Services", "WwpActionService.MutationEnvelope.cs");
 
         private static int After(string source, string marker, int from)
         {
@@ -27,14 +28,14 @@ namespace GxMcp.Worker.Tests
         {
             string source = Combo;
             int write = After(source, "private string WriteComboProperties", 0);
-            int update = After(source, "ExecuteNativeUpdate(currentPart", write);
+            int update = After(source, "ExecuteNativeUpdate(ctx.CurrentPart", write);
             int apply = After(source, "WwpComboPlanner.Apply(lockedElement.Element, plan)", update);
-            int save = After(source, "SaveNativePattern(currentInstance, currentPart)", apply);
-            int fresh = After(source, "ReadFreshInstance(currentInstance, out KBObject persistedInstance)", save);
-            int verify = After(source, "VerifyPersistedComboProperties(currentXml, persistedXml", fresh);
-            int project = After(source, "WwpProjectionHelper.TryProjectHostOntoParent(parent", verify);
-            int projection = After(source, "VerifyComboProjection(parentWebFormBefore, projectedWebForm)", project);
-            int final = After(source, "ReadFreshInstance(currentInstance, out KBObject finalInstance)", projection);
+            int save = After(source, "SaveNativePattern(ctx.CurrentInstance, ctx.CurrentPart)", apply);
+            int fresh = After(source, "ReadFreshInstance(ctx.CurrentInstance, out KBObject persistedInstance)", save);
+            int verify = After(source, "VerifyPersistedComboProperties(ctx.CurrentXml, persistedXml", fresh);
+            int project = After(source, "WwpProjectionHelper.TryProjectHostOntoParent(ctx.Parent", verify);
+            int projection = After(source, "VerifyComboProjection(ctx.ParentWebFormBefore, projectedWebForm)", project);
+            int final = After(source, "ReadFreshInstance(ctx.CurrentInstance, out KBObject finalInstance)", projection);
             int success = After(source, "code: \"WwpComboPropertiesUpdated\"", final);
 
             Assert.True(success > final);
@@ -48,8 +49,9 @@ namespace GxMcp.Worker.Tests
 
             // For a Transaction/WebPanel target the read and the envelope resolve different copies of
             // the WorkWithPlus object; the change lives in the envelope's part, so that owner is saved.
-            Assert.Matches(new Regex(@"BuildPatternPartEnvelope\(lockedTarget, ""PatternInstance"", readXml, PatternRegistry\.WorkWithPlusPatternId,\s+out KBObject currentInstance, out KBObjectPart currentPart\)"),
-                source.Substring(write));
+            Assert.Contains("ResolvePartOwnerFromTarget = true", source.Substring(write));
+            Assert.Matches(new Regex(@"BuildPatternPartEnvelope\(lockedTarget, ""PatternInstance"", readXml, PatternRegistry\.WorkWithPlusPatternId,\s+out currentInstance, out currentPart\)"),
+                Envelope);
             Assert.DoesNotContain("out KBObject currentInstance, out _", source);
         }
 
@@ -58,25 +60,32 @@ namespace GxMcp.Worker.Tests
         {
             string source = Combo;
             int required = After(source, "code: \"ExpectedVersionRequired\"", 0);
-            int lockAt = After(source, "lock (WriteService.AcquirePerTargetLock(target))", required);
-            int stale = After(source, "BuildWwpStaleObject(target, expectedVersion, currentVersion", lockAt);
-            int replan = After(source, "WwpComboPlanner.Plan(lockedElement.Element", stale);
+            int envelopeCall = After(source, "ExecuteLockedMutation(", required);
+            int requireVersion = After(source, "RequireExpectedVersion = true", envelopeCall);
+            int replan = After(source, "WwpComboPlanner.Plan(lockedElement.Element", requireVersion);
 
-            Assert.True(replan > stale, "the plan is recomputed under the lock, after the token check");
-            Assert.Matches(new Regex(@"if \(!string\.Equals\(expectedVersion, currentVersion, StringComparison\.Ordinal\)\)\s+return BuildWwpStaleObject\(target, expectedVersion, currentVersion"), source);
+            Assert.True(replan > requireVersion, "the plan is recomputed under the lock, after the token check");
             Assert.Contains("!dryRun && string.IsNullOrWhiteSpace(expectedVersion)", source);
+
+            string envelope = Envelope;
+            int lockAt = After(envelope, "lock (WriteService.AcquirePerTargetLock(target))", 0);
+            int stale = After(envelope, "BuildWwpStaleObject(target, expectedVersion, currentVersion", lockAt);
+            int planCall = After(envelope, "options.PlanLocked(ctx)", stale);
+            Assert.True(planCall > stale, "PlanLocked runs under the lock after the version check");
         }
 
         [Fact]
         public void TheSnapshotsAreCaptured_BeforeAnythingIsChanged_AndIncompleteOnesRefuse()
         {
-            string source = Combo;
-            int snapshots = After(source, "CaptureSnapshots(currentInstance, currentXml, parent, parentWebFormBefore)", 0);
-            int guard = After(source, "WwpSnapshotsIncomplete(nativeBytes, parent, parentWebFormBefore, snapshots)", snapshots);
-            int update = After(source, "ExecuteNativeUpdate(currentPart", guard);
+            string envelope = Envelope;
+            int capture = After(envelope, "ctx.CaptureBeforeMutationState();", 0);
+            int guard = After(envelope, "WwpSnapshotsIncomplete(ctx.NativeBytes, ctx.Parent, ctx.ParentWebFormBefore, ctx.Snapshots)", capture);
+            int execute = After(envelope, "options.Execute(ctx)", guard);
 
-            Assert.True(update > guard);
-            Assert.Contains("code: \"WwpSnapshotRequired\"", source);
+            Assert.True(execute > guard);
+            Assert.Contains("CaptureSnapshots(CurrentInstance, CurrentXml, parent, ParentWebFormBefore)", envelope);
+            Assert.Contains("code: \"WwpSnapshotRequired\"", Combo);
+            Assert.Contains("ExecuteNativeUpdate(ctx.CurrentPart", Combo);
         }
 
         [Fact]
@@ -92,7 +101,7 @@ namespace GxMcp.Worker.Tests
             Assert.Contains("ContentMatches(freshWebForm, webForm)", body);
             Assert.Contains("rollback[\"rollbackVerified\"] = patternMatches && webFormMatches", body);
             // The failure envelope derives persisted/partialPersistence from that verified flag, not from the attempt.
-            Assert.Contains("[\"persisted\"] = saveAttempted && !restored", source);
+            Assert.Contains("[\"persisted\"] = ctx.PersistenceStarted && !restored", source);
             Assert.Contains("bool restored = (bool?)rollback[\"rollbackVerified\"] == true;", source);
         }
 

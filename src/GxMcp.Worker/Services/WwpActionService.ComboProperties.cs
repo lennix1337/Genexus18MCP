@@ -57,9 +57,7 @@ namespace GxMcp.Worker.Services
             bool dryRun = args["dryRun"]?.ToObject<bool?>() == true;
             bool rollbackOnFailure = args["rollbackOnFailure"]?.ToObject<bool?>() ?? true;
             string containerName = args["containerName"]?.ToString()?.Trim();
-            string expectedVersion = args["baseVersion"]?.ToString()
-                ?? args["expectedVersion"]?.ToString()
-                ?? args["versionToken"]?.ToString();
+            string expectedVersion = ReadExpectedVersion(args);
             string versionToken = WriteService.ComputeContentVersionToken(instance, xml);
             if (!dryRun && string.IsNullOrWhiteSpace(expectedVersion))
                 return McpResponse.Err(code: "ExpectedVersionRequired",
@@ -118,51 +116,41 @@ namespace GxMcp.Worker.Services
         private string WriteComboProperties(string target, KBObject requestedObject, string attributeName, string containerName,
             List<WwpComboProperties.Requested> requested, string expectedVersion, bool rollbackOnFailure)
         {
-            lock (WriteService.AcquirePerTargetLock(target))
+            ComboTarget lockedElement = null;
+            WwpComboPlan plan = null;
+            JObject report = null;
+            string reference = null;
+            return ExecuteLockedMutation(new WwpMutationOptions
             {
-                KBObject lockedTarget = _objects.FindObject(target) ?? requestedObject;
-                string readXml = _patterns.ReadPatternPartXml(lockedTarget, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
-                    out _, out _);
-                // The instance that is saved, snapshotted and re-read must be the object that owns
-                // the part being changed. For a Transaction/WebPanel target the read and the envelope
-                // each resolve their own copy of the WorkWithPlus object, so the part's owner is used
-                // for everything below; saving a different copy would leave the change unpersisted.
-                _patterns.BuildPatternPartEnvelope(lockedTarget, "PatternInstance", readXml, PatternRegistry.WorkWithPlusPatternId,
-                    out KBObject currentInstance, out KBObjectPart currentPart);
-                if (currentInstance == null || currentPart == null || string.IsNullOrWhiteSpace(readXml))
-                    return BuildWwpInstanceNotResolvable(target);
-                string currentXml = _patterns.ReadPatternPartXml(currentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
-                    out _, out _);
-                if (string.IsNullOrWhiteSpace(currentXml)) currentXml = readXml;
-
-                string currentVersion = WriteService.ComputeContentVersionToken(currentInstance, currentXml);
-                if (!string.Equals(expectedVersion, currentVersion, StringComparison.Ordinal))
-                    return BuildWwpStaleObject(target, expectedVersion, currentVersion,
-                        "The PatternInstance changed after the caller's read/dry-run; no combo property was written.");
-
-                // The plan is recomputed under the per-object lock so a dry-run diff is never applied to a newer instance.
-                JObject located = LocateComboTarget(currentXml, currentPart, attributeName, containerName, out ComboTarget lockedElement);
-                if (located != null) return FailComboRequest(target, located);
-                WwpComboPlan plan = WwpComboPlanner.Plan(lockedElement.Element, requested, WwpComboPlanner.CandidateNames(lockedElement.XmlTarget));
-                if (plan.Error != null) return FailComboRequest(target, plan.Error);
-                JObject report = plan.ToReport(lockedElement.Element.Path, lockedElement.Element.Reference);
-                string reference = lockedElement.Element.Reference;
-
-                KBObject parent = WwpProjectionHelper.ResolveHostParent(currentInstance, _objects, currentXml);
-                string parentWebFormBefore = ReadPart(parent, "WebForm");
-                byte[] nativeBytes = ReadPartBytes(currentPart);
-                SnapshotBundle snapshots = CaptureSnapshots(currentInstance, currentXml, parent, parentWebFormBefore);
-                string applyOnSaveBefore = ReadObjectProperty(currentInstance, "SDPlus_Editor_Apply_On_Save");
-                if (WwpSnapshotsIncomplete(nativeBytes, parent, parentWebFormBefore, snapshots))
-                    return McpResponse.Err(code: "WwpSnapshotRequired",
-                        message: "The exact PatternInstance/WebForm snapshots could not be captured; no combo property was written.",
-                        target: target, extra: new JObject { ["snapshot"] = snapshots.ToJson(), ["persisted"] = false });
-
-                bool saveAttempted = false;
-                try
+                Target = target,
+                RequestedObject = requestedObject,
+                ExpectedVersion = expectedVersion,
+                RequireExpectedVersion = true,
+                ResolvePartOwnerFromTarget = true,
+                StaleMessage = "The PatternInstance changed after the caller's read/dry-run; no combo property was written.",
+                RollbackOnFailure = rollbackOnFailure,
+                LogPrefix = "[WWP-COMBO] failed",
+                DefaultErrorCode = "WwpComboFailed",
+                PlanLocked = ctx =>
+                {
+                    // The plan is recomputed under the per-object lock so a dry-run diff is never applied to a newer instance.
+                    JObject located = LocateComboTarget(ctx.CurrentXml, ctx.CurrentPart, attributeName, containerName, out lockedElement);
+                    if (located != null) return FailComboRequest(target, located);
+                    plan = WwpComboPlanner.Plan(lockedElement.Element, requested, WwpComboPlanner.CandidateNames(lockedElement.XmlTarget));
+                    if (plan.Error != null) return FailComboRequest(target, plan.Error);
+                    report = plan.ToReport(lockedElement.Element.Path, lockedElement.Element.Reference);
+                    reference = lockedElement.Element.Reference;
+                    return null;
+                },
+                BuildSnapshotRequired = ctx => McpResponse.Err(
+                    code: "WwpSnapshotRequired",
+                    message: "The exact PatternInstance/WebForm snapshots could not be captured; no combo property was written.",
+                    target: target,
+                    extra: new JObject { ["snapshot"] = ctx.Snapshots.ToJson(), ["persisted"] = false }),
+                Execute = ctx =>
                 {
                     Exception applyFailure = null;
-                    ExecuteNativeUpdate(currentPart, "genexus_wwp " + SetComboPropertiesOperation, () =>
+                    ExecuteNativeUpdate(ctx.CurrentPart, "genexus_wwp " + SetComboPropertiesOperation, () =>
                     {
                         try
                         {
@@ -175,61 +163,61 @@ namespace GxMcp.Worker.Services
                     });
                     if (applyFailure != null) throw applyFailure;
 
-                    saveAttempted = true;
-                    SaveNativePattern(currentInstance, currentPart);
+                    ctx.MarkPersistenceStarted();
+                    SaveNativePattern(ctx.CurrentInstance, ctx.CurrentPart);
                     WriteService.NotePerTargetWrite(target);
-                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(currentInstance);
+                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(ctx.CurrentInstance);
 
-                    string persistedXml = ReadFreshInstance(currentInstance, out KBObject persistedInstance);
-                    JObject patternVerification = VerifyPersistedComboProperties(currentXml, persistedXml, persistedInstance,
+                    string persistedXml = ReadFreshInstance(ctx.CurrentInstance, out KBObject persistedInstance);
+                    JObject patternVerification = VerifyPersistedComboProperties(ctx.CurrentXml, persistedXml, persistedInstance,
                         reference, lockedElement.Ordinal, plan);
                     if (!(bool)patternVerification["confirmed"])
                         throw new WwpComboException("WwpComboNotPersisted",
                             patternVerification["message"]?.ToString() ?? "The fresh re-read did not confirm the requested combo properties.",
                             patternVerification);
 
-                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? currentInstance, "SDPlus_Editor_Apply_On_Save");
+                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? ctx.CurrentInstance, "SDPlus_Editor_Apply_On_Save");
                     if (IsFalse(applyOnSaveAfter))
                         throw new WwpComboException("WwpComboApplyOnSaveDisabled", "SDPlus_Editor_Apply_On_Save became False after the native save.");
 
-                    bool projected = WwpProjectionHelper.TryProjectHostOntoParent(parent, persistedInstance ?? currentInstance,
+                    bool projected = WwpProjectionHelper.TryProjectHostOntoParent(ctx.Parent, persistedInstance ?? ctx.CurrentInstance,
                         out WwpProjectionHelper.ProjectionResult projectionResult);
                     if (!projected)
                         throw new WwpComboException("WwpComboProjectionFailed",
                             "The PatternInstance persisted, but the WorkWithPlus SDK did not project the parent WebForm"
                             + (string.IsNullOrWhiteSpace(projectionResult?.Failure) ? "." : ": " + projectionResult.Failure));
 
-                    string projectedWebForm = ReadPart(parent, "WebForm");
-                    JObject projection = VerifyComboProjection(parentWebFormBefore, projectedWebForm);
+                    string projectedWebForm = ReadPart(ctx.Parent, "WebForm");
+                    JObject projection = VerifyComboProjection(ctx.ParentWebFormBefore, projectedWebForm);
                     if (!(bool)projection["confirmed"])
                         throw new WwpComboException("WwpComboProjectionNotConfirmed",
                             projection["message"]?.ToString() ?? "The projected WebForm was not confirmed.", projection);
 
                     // The projection must not have changed the instance it projects: read it again.
-                    string finalXml = ReadFreshInstance(currentInstance, out KBObject finalInstance);
-                    JObject finalVerification = VerifyPersistedComboProperties(currentXml, finalXml, finalInstance,
+                    string finalXml = ReadFreshInstance(ctx.CurrentInstance, out KBObject finalInstance);
+                    JObject finalVerification = VerifyPersistedComboProperties(ctx.CurrentXml, finalXml, finalInstance,
                         reference, lockedElement.Ordinal, plan);
                     if (!(bool)finalVerification["confirmed"])
                         throw new WwpComboException("WwpComboNotPersisted",
                             "After the projection the instance no longer holds the requested combo properties: " + finalVerification["message"],
                             finalVerification);
 
-                    JObject derivedContract = DescribeDerivedContract(finalInstance ?? currentInstance, finalXml, parent);
+                    JObject derivedContract = DescribeDerivedContract(finalInstance ?? ctx.CurrentInstance, finalXml, ctx.Parent);
                     var updated = new JObject
                     {
-                        ["instance"] = (finalInstance ?? currentInstance).Name,
-                        ["parent"] = parent.Name,
+                        ["instance"] = (finalInstance ?? ctx.CurrentInstance).Name,
+                        ["parent"] = ctx.Parent.Name,
                         ["operation"] = SetComboPropertiesOperation,
                         ["attribute"] = reference,
                         ["element"] = lockedElement.Element.Path,
                         ["changed"] = true,
                         ["properties"] = report["properties"],
                         ["confirmedOnReread"] = finalVerification,
-                        ["versionTokenBefore"] = currentVersion,
-                        ["versionToken"] = WriteService.ComputeContentVersionToken(finalInstance ?? currentInstance, finalXml),
-                        ["patternSha256Before"] = Sha256(currentXml),
+                        ["versionTokenBefore"] = ctx.CurrentVersion,
+                        ["versionToken"] = WriteService.ComputeContentVersionToken(finalInstance ?? ctx.CurrentInstance, finalXml),
+                        ["patternSha256Before"] = Sha256(ctx.CurrentXml),
                         ["patternSha256After"] = Sha256(finalXml),
-                        ["webFormSha256Before"] = Sha256(parentWebFormBefore),
+                        ["webFormSha256Before"] = Sha256(ctx.ParentWebFormBefore),
                         ["webFormSha256After"] = Sha256(projectedWebForm),
                         ["projection"] = new JObject
                         {
@@ -240,10 +228,10 @@ namespace GxMcp.Worker.Services
                         ["persisted"] = true,
                         ["patternReReadConfirmed"] = true,
                         ["webFormProjectionConfirmed"] = true,
-                        ["applyOnSaveBefore"] = applyOnSaveBefore,
+                        ["applyOnSaveBefore"] = ctx.ApplyOnSaveBefore,
                         ["applyOnSaveAfter"] = applyOnSaveAfter,
                         ["applyOnSaveReenabled"] = applyOnSaveReenabled,
-                        ["snapshot"] = snapshots.ToJson(),
+                        ["snapshot"] = ctx.Snapshots.ToJson(),
                         ["rollbackPerformed"] = false,
                         ["lifecycleExecuted"] = false,
                         ["specified"] = false,
@@ -260,29 +248,28 @@ namespace GxMcp.Worker.Services
                             args: new JObject { ["action"] = RegenerateDerivedOperation, ["name"] = target, ["dryRun"] = true },
                             why: "A derived helper no longer matches the calls the parent makes; plan its regeneration."));
                     return McpResponse.Ok(target: target, code: "WwpComboPropertiesUpdated", result: updated);
-                }
-                catch (Exception ex)
+                },
+                CustomRestore = ctx => rollbackOnFailure
+                    ? RestoreAfterComboFailure(ctx.CurrentInstance, ctx.CurrentPart, ctx.NativeBytes, ctx.CurrentXml,
+                        ctx.Parent, ctx.ParentWebFormBefore, ctx.ApplyOnSaveBefore, ctx.Snapshots, ctx.PersistenceStarted)
+                    : new JObject { ["attempted"] = false, ["rollbackVerified"] = false, ["reason"] = "rollbackOnFailure=false" },
+                BuildError = (ctx, ex, rollback) =>
                 {
                     Exception root = ExceptionRoot.Unwrap(ex) ?? ex;
                     WwpComboException typed = root as WwpComboException;
-                    JObject rollback = rollbackOnFailure
-                        ? RestoreAfterComboFailure(currentInstance, currentPart, nativeBytes, currentXml, parent, parentWebFormBefore,
-                            applyOnSaveBefore, snapshots, saveAttempted)
-                        : new JObject { ["attempted"] = false, ["rollbackVerified"] = false, ["reason"] = "rollbackOnFailure=false" };
                     bool restored = (bool?)rollback["rollbackVerified"] == true;
-                    ExceptionRoot.Log("[WWP-COMBO] failed", ex);
                     if (typed?.Detail != null) Logger.Info("[WWP-COMBO] detail: " + typed.Detail.ToString(Newtonsoft.Json.Formatting.None));
                     var extra = new JObject
                     {
                         ["exceptionType"] = root.GetType().Name,
                         ["failureTrace"] = ExceptionRoot.FailureTrace(ex),
                         ["properties"] = report["properties"],
-                        ["persisted"] = saveAttempted && !restored,
-                        ["partialPersistence"] = saveAttempted && !restored,
+                        ["persisted"] = ctx.PersistenceStarted && !restored,
+                        ["partialPersistence"] = ctx.PersistenceStarted && !restored,
                         ["patternReReadConfirmed"] = false,
                         ["webFormProjectionConfirmed"] = false,
-                        ["versionTokenBefore"] = currentVersion,
-                        ["snapshot"] = snapshots.ToJson(),
+                        ["versionTokenBefore"] = ctx.CurrentVersion,
+                        ["snapshot"] = ctx.Snapshots.ToJson(),
                         ["rollback"] = rollback,
                         ["rollbackPerformed"] = (bool?)rollback["attempted"] != false,
                         ["rollbackVerified"] = restored,
@@ -291,7 +278,7 @@ namespace GxMcp.Worker.Services
                     if (typed?.Detail != null) extra["detail"] = typed.Detail;
                     return McpResponse.Err(code: typed?.Code ?? "WwpComboFailed", message: ExceptionRoot.Message(ex), target: target, extra: extra);
                 }
-            }
+            });
         }
 
         // Read-only: do the derived helpers of the instance still agree with the calls the parent

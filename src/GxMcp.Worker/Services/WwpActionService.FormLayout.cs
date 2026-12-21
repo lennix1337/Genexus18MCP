@@ -76,66 +76,51 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Ok(target: target, code: op.DryRunCode,
                     result: BuildFormLayoutReceipt(instance.Name, op, preview, versionToken, persisted: false, rollbackOnFailure));
 
-            lock (WriteService.AcquirePerTargetLock(target))
+            XDocument lockedAfter = null;
+            JObject plan = null;
+            return ExecuteLockedMutation(new WwpMutationOptions
             {
-                KBObject lockedTarget = _objects.FindObject(target) ?? requestedObject;
-                string currentXml = _patterns.ReadPatternPartXml(lockedTarget, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
-                    out KBObject currentInstance, out _);
-                if (currentInstance == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-                // The instance that is saved, snapshotted and re-read must be the object that owns the
-                // part being changed (as add_grid does). Resolving the part from the requested host
-                // while the instance came from the read can yield two copies of the WorkWithPlus
-                // object, and saving one with the other's part leaves the new table unpersisted.
-                _patterns.BuildPatternPartEnvelope(currentInstance, "PatternInstance", currentXml, PatternRegistry.WorkWithPlusPatternId,
-                    out currentInstance, out KBObjectPart currentPart);
-                if (currentInstance == null || currentPart == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-
-                string expectedVersion = args["baseVersion"]?.ToString()
-                    ?? args["expectedVersion"]?.ToString()
-                    ?? args["versionToken"]?.ToString();
-                string currentVersion = WriteService.ComputeContentVersionToken(currentInstance, currentXml);
-                if (!string.IsNullOrWhiteSpace(expectedVersion)
-                    && !string.Equals(expectedVersion, currentVersion, StringComparison.Ordinal))
-                    return BuildWwpStaleObject(target, expectedVersion, currentVersion, op.StaleMessage);
-
-                // Recomputed under the per-object lock so a preview is never applied to a
-                // PatternInstance that moved in the meantime.
-                XDocument lockedAfter = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                JObject plan = op.Plan(lockedAfter, args);
-                if (plan["error"] != null)
-                    return McpResponse.Err(code: plan["code"]?.ToString() ?? "WwpLayoutInvalid",
-                        message: plan["error"].ToString(), target: target, extra: plan);
-
-                KBObject parent = WwpProjectionHelper.ResolveHostParent(currentInstance, _objects, currentXml);
-                string parentWebFormBefore = ReadPart(parent, "WebForm");
-                byte[] nativeBytes = ReadPartBytes(currentPart);
-                SnapshotBundle snapshots = CaptureSnapshots(currentInstance, currentXml, parent, parentWebFormBefore);
-                string applyOnSaveBefore = ReadObjectProperty(currentInstance, "SDPlus_Editor_Apply_On_Save");
-                if (WwpSnapshotsIncomplete(nativeBytes, parent, parentWebFormBefore, snapshots))
-                    return McpResponse.Err(code: "WwpSnapshotRequired", message: op.SnapshotMessage,
-                        target: target, extra: new JObject
-                        {
-                            ["snapshot"] = snapshots.ToJson(),
-                            ["nativeBytesAvailable"] = nativeBytes != null,
-                            ["parentResolved"] = parent != null,
-                            ["parentWebFormAvailable"] = parentWebFormBefore != null,
-                            ["persisted"] = false
-                        });
-
-                bool persistenceStarted = false;
-                try
+                Target = target,
+                RequestedObject = requestedObject,
+                ExpectedVersion = ReadExpectedVersion(args),
+                StaleMessage = op.StaleMessage,
+                RollbackOnFailure = rollbackOnFailure,
+                LogPrefix = "[WWP-" + op.LogTag + "] failed",
+                DefaultErrorCode = op.FailedCode,
+                PlanLocked = ctx =>
                 {
-                    JObject nativeMutation = op.ApplyNative(currentPart, args, plan);
+                    // Recomputed under the per-object lock so a preview is never applied to a
+                    // PatternInstance that moved in the meantime.
+                    lockedAfter = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    plan = op.Plan(lockedAfter, args);
+                    if (plan["error"] != null)
+                        return McpResponse.Err(code: plan["code"]?.ToString() ?? "WwpLayoutInvalid",
+                            message: plan["error"].ToString(), target: target, extra: plan);
+                    return null;
+                },
+                BuildSnapshotRequired = ctx => McpResponse.Err(
+                    code: "WwpSnapshotRequired",
+                    message: op.SnapshotMessage,
+                    target: target,
+                    extra: new JObject
+                    {
+                        ["snapshot"] = ctx.Snapshots.ToJson(),
+                        ["nativeBytesAvailable"] = ctx.NativeBytes != null,
+                        ["parentResolved"] = ctx.Parent != null,
+                        ["parentWebFormAvailable"] = ctx.ParentWebFormBefore != null,
+                        ["persisted"] = false
+                    }),
+                Execute = ctx =>
+                {
+                    JObject nativeMutation = op.ApplyNative(ctx.CurrentPart, args, plan);
                     if (nativeMutation["error"] != null)
                         throw new WwpTabException(nativeMutation["code"]?.ToString() ?? "WwpNativeMutationRejected",
                             nativeMutation["error"].ToString());
 
-                    persistenceStarted = true;
-                    SaveNativePattern(currentInstance, currentPart);
-                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(currentInstance);
-                    string persistedXml = _patterns.ReadPatternPartXml(currentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
+                    ctx.MarkPersistenceStarted();
+                    SaveNativePattern(ctx.CurrentInstance, ctx.CurrentPart);
+                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(ctx.CurrentInstance);
+                    string persistedXml = _patterns.ReadPatternPartXml(ctx.CurrentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
                         out KBObject persistedInstance, out _);
                     if (string.IsNullOrWhiteSpace(persistedXml))
                         throw new WwpTabException(op.NotPersistedCode, "The SDK save completed, but the PatternInstance could not be re-read.");
@@ -147,62 +132,47 @@ namespace GxMcp.Worker.Services
                             verification["message"]?.ToString()
                                 ?? "The SDK save completed, but the requested layout state did not survive the PatternInstance re-read.");
 
-                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? currentInstance, "SDPlus_Editor_Apply_On_Save");
+                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? ctx.CurrentInstance, "SDPlus_Editor_Apply_On_Save");
                     if (IsFalse(applyOnSaveAfter))
                         throw new WwpTabException("WwpApplyOnSaveDisabled",
                             "SDPlus_Editor_Apply_On_Save became False after the native layout save.");
 
-                    bool projected = WwpProjectionHelper.TryProjectHostOntoParent(parent, persistedInstance ?? currentInstance);
+                    bool projected = WwpProjectionHelper.TryProjectHostOntoParent(ctx.Parent, persistedInstance ?? ctx.CurrentInstance);
                     if (!projected)
                         throw new WwpTabException("WwpProjectionFailed",
                             "The PatternInstance persisted, but the WorkWithPlus SDK did not project the parent WebForm.");
-                    JObject projection = op.VerifyWebForm(ReadPart(parent, "WebForm"), plan);
+                    JObject projection = op.VerifyWebForm(ReadPart(ctx.Parent, "WebForm"), plan);
                     if (projection["confirmed"]?.ToObject<bool?>() != true)
                         throw new WwpTabException("WwpProjectionNotConfirmed",
                             projection["message"]?.ToString() ?? "The projected WebForm did not contain the requested layout state.");
 
                     WriteService.NotePerTargetWrite(target);
-                    JObject receipt = BuildFormLayoutReceipt(persistedInstance?.Name ?? currentInstance.Name, op, plan,
-                        WriteService.ComputeContentVersionToken(persistedInstance ?? currentInstance, persistedXml),
+                    JObject receipt = BuildFormLayoutReceipt(persistedInstance?.Name ?? ctx.CurrentInstance.Name, op, plan,
+                        WriteService.ComputeContentVersionToken(persistedInstance ?? ctx.CurrentInstance, persistedXml),
                         persisted: true, rollbackOnFailure);
-                    receipt["parent"] = parent.Name;
+                    receipt["parent"] = ctx.Parent.Name;
                     receipt["patternVerification"] = verification;
                     receipt["projection"] = projection;
-                    receipt["applyOnSaveBefore"] = applyOnSaveBefore;
+                    receipt["applyOnSaveBefore"] = ctx.ApplyOnSaveBefore;
                     receipt["applyOnSaveAfter"] = applyOnSaveAfter;
                     receipt["applyOnSaveReenabled"] = applyOnSaveReenabled;
-                    receipt["snapshot"] = snapshots.ToJson();
+                    receipt["snapshot"] = ctx.Snapshots.ToJson();
                     receipt["rollbackPerformed"] = false;
                     receipt["partialPersistenceDetected"] = false;
                     return McpResponse.Ok(target: target, code: op.UpdatedCode, result: receipt);
-                }
-                catch (Exception ex)
+                },
+                BuildError = (ctx, ex, rollback) =>
                 {
                     WwpTabException typed = ex as WwpTabException;
-                    JObject rollback = rollbackOnFailure
-                        ? RestoreSnapshots(currentInstance, currentPart, nativeBytes, currentXml, parent, parentWebFormBefore, applyOnSaveBefore)
-                        : new JObject { ["performed"] = false, ["skipped"] = true, ["exact"] = false };
-                    ExceptionRoot.Log("[WWP-" + op.LogTag + "] failed", ex);
-                    return McpResponse.Err(code: typed?.Code ?? op.FailedCode, message: ExceptionRoot.Message(ex),
-                        target: target, extra: new JObject
-                        {
-                            ["operation"] = op.Name,
-                            ["exceptionType"] = ExceptionRoot.Unwrap(ex)?.GetType().Name,
-                            ["failureTrace"] = ExceptionRoot.FailureTrace(ex),
-                            ["persisted"] = false,
-                            ["saved"] = false,
-                            ["partialPersistenceDetected"] = PartialPersistenceAfterRollback(persistenceStarted, rollback),
-                            ["patternReReadConfirmed"] = false,
-                            ["webFormProjectionConfirmed"] = false,
-                            ["rollback"] = rollback,
-                            ["rollbackPerformed"] = rollbackOnFailure,
-                            ["stateRestoredExactly"] = rollback["exact"]?.DeepClone() ?? false,
-                            ["snapshot"] = snapshots.ToJson(),
-                            ["rollbackOnFailure"] = rollbackOnFailure,
-                            ["lifecycleExecuted"] = false
-                        });
+                    JObject extra = BuildTrackedMutationFailureExtra(ctx, ex, rollback, rollbackOnFailure);
+                    extra["operation"] = op.Name;
+                    return McpResponse.Err(
+                        code: typed?.Code ?? op.FailedCode,
+                        message: ExceptionRoot.Message(ex),
+                        target: target,
+                        extra: extra);
                 }
-            }
+            });
         }
 
         internal static JObject BuildFormLayoutReceipt(string instanceName, string operation, JObject plan, string versionToken, bool persisted)

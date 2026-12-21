@@ -138,17 +138,26 @@ namespace GxMcp.Worker.Tests
             Assert.Equal(1, SourceAssert.Count(body, "snapshots.Pattern == null"));
             Assert.Equal(1, SourceAssert.Count(body, "snapshots.WebForm == null"));
 
+            string envelope = RepoSource.WithoutComments(Read("WwpActionService.MutationEnvelope.cs"));
+            Assert.Equal(1, SourceAssert.Count(envelope, "WwpSnapshotsIncomplete(ctx.NativeBytes, ctx.Parent, ctx.ParentWebFormBefore, ctx.Snapshots)"));
+            Assert.Equal(1, SourceAssert.Count(envelope, "return options.BuildSnapshotRequired(ctx);"));
+
             foreach (string file in new[]
             {
+                "WwpActionService.AddGrid.cs",
+                "WwpActionService.ComboProperties.cs",
                 "WwpActionService.FormActions.cs",
+                "WwpActionService.FormLayout.cs",
                 "WwpActionService.Grid.cs",
+                "WwpActionService.GridVariable.cs",
                 "WwpActionService.Tables.cs",
                 "WwpActionService.Tabs.cs",
                 "WwpActionService.WebComponentReplacement.cs",
             })
             {
                 string source = RepoSource.WithoutComments(Read(file));
-                Assert.True(SourceAssert.Count(source, "WwpSnapshotsIncomplete(nativeBytes, parent, parentWebFormBefore, snapshots)") == 1, file + ": call site");
+                Assert.True(SourceAssert.Count(source, "ExecuteLockedMutation(") == 1, file + ": envelope call site");
+                Assert.True(SourceAssert.Count(source, "BuildSnapshotRequired =") == 1, file + ": snapshot refusal callback");
                 Assert.True(source.IndexOf("nativeBytes == null || parent == null", StringComparison.Ordinal) < 0, file + ": the terms are spelled out again");
             }
         }

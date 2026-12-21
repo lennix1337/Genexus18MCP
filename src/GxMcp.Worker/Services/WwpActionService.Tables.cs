@@ -73,95 +73,84 @@ namespace GxMcp.Worker.Services
                     ["lifecycleExecuted"] = false
                 });
 
-            lock (WriteService.AcquirePerTargetLock(target))
+            XDocument lockedBeforeDocument = null;
+            XElement lockedBeforeTable = null;
+            object nativeTable = null;
+            string nativeBeforeDefaultType = null;
+            string nativeBeforeChildren = null;
+
+            return ExecuteLockedMutation(new WwpMutationOptions
             {
-                KBObject lockedTarget = _objects.FindObject(target) ?? requestedObject;
-                string currentXml = _patterns.ReadPatternPartXml(lockedTarget, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
-                    out KBObject currentInstance, out _);
-                if (currentInstance == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-                // The part is resolved from the instance that was read (issue #638): resolving it from
-                // the requested host yields another copy of the WorkWithPlus object, and saving one copy
-                // with the other's part persists nothing.
-                _patterns.BuildPatternPartEnvelope(currentInstance, "PatternInstance", currentXml, PatternRegistry.WorkWithPlusPatternId,
-                    out currentInstance, out KBObjectPart currentPart);
-                if (currentInstance == null || currentPart == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-
-                string expectedVersion = args?["baseVersion"]?.ToString()
-                    ?? args?["expectedVersion"]?.ToString()
-                    ?? args?["versionToken"]?.ToString();
-                string currentVersion = WriteService.ComputeContentVersionToken(currentInstance, currentXml);
-                if (!string.IsNullOrWhiteSpace(expectedVersion)
-                    && !string.Equals(expectedVersion, currentVersion, StringComparison.Ordinal))
-                    return BuildWwpStaleObject(target, expectedVersion, currentVersion,
-                        "The WorkWithPlus PatternInstance changed after the caller's read/dry-run; no table type mutation was applied.");
-
-                XDocument lockedBeforeDocument = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                XDocument lockedPreviewDocument = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                JObject lockedMutation = ApplyTableTypeXml(lockedPreviewDocument, tablePath, tableType);
-                if (lockedMutation["error"] != null)
-                    return McpResponse.Err(code: lockedMutation["code"]?.ToString() ?? "WwpTableTypeInvalid",
-                        message: lockedMutation["error"].ToString(), target: target, extra: lockedMutation);
-                XElement lockedBeforeTable = FindXmlTableOrNull(lockedBeforeDocument, tablePath);
-                XElement lockedPreviewTable = FindXmlTableOrNull(lockedPreviewDocument, tablePath);
-                JObject lockedDiff = BuildTableTypeDiff(tablePath, lockedBeforeTable, lockedPreviewTable, tableType);
-                if (!lockedMutation["changed"].ToObject<bool>())
-                    return McpResponse.Ok(target: target, code: "WwpTableTypeNoChange", result: new JObject
-                    {
-                        ["instance"] = currentInstance.Name,
-                        ["typedDiff"] = lockedDiff,
-                        ["versionToken"] = currentVersion,
-                        ["persisted"] = false,
-                        ["saved"] = false,
-                        ["unchanged"] = true,
-                        ["lifecycleExecuted"] = false
-                    });
-
-                KBObject parent = WwpProjectionHelper.ResolveHostParent(currentInstance, _objects, currentXml);
-                string parentWebFormBefore = ReadPart(parent, "WebForm");
-                byte[] nativeBytes = ReadPartBytes(currentPart);
-                SnapshotBundle snapshots = CaptureSnapshots(currentInstance, currentXml, parent, parentWebFormBefore);
-                string applyOnSaveBefore = ReadObjectProperty(currentInstance, "SDPlus_Editor_Apply_On_Save");
-                if (WwpSnapshotsIncomplete(nativeBytes, parent, parentWebFormBefore, snapshots))
-                    return McpResponse.Err(code: "WwpSnapshotRequired",
-                        message: "Exact PatternInstance/WebForm snapshots could not be captured; no table type mutation was applied.",
-                        target: target, extra: new JObject
-                        {
-                            ["snapshot"] = snapshots.ToJson(),
-                            ["nativeBytesAvailable"] = nativeBytes != null,
-                            ["parentResolved"] = parent != null,
-                            ["parentWebFormAvailable"] = parentWebFormBefore != null,
-                            ["persisted"] = false
-                        });
-
-                object root = GetProperty(currentPart, "RootElement");
-                if (!TryFindNativeTable(root, tablePath, out object nativeTable, out string nativePathError))
-                    return McpResponse.Err(code: "WwpTableNotFound", message: nativePathError, target: target,
-                        extra: new JObject { ["tablePath"] = tablePath, ["persisted"] = false });
-
-                string nativeBeforeType = NativeAttributeOrXml(nativeTable, "type");
-                string nativeBeforeDefaultType = NativeAttributeOrXml(nativeTable, "defaultType");
-                string nativeBeforeChildren = NativeAttributeOrXml(nativeTable, "childrenOrderedList");
-                string xmlBeforeType = Attr(lockedBeforeTable, "type");
-                if (!string.Equals(nativeBeforeType, xmlBeforeType, StringComparison.OrdinalIgnoreCase))
-                    return McpResponse.Err(code: "WwpTableIdentityMismatch",
-                        message: "The native table identity resolved to a different type than the persisted PatternInstance path; no mutation was applied.",
-                        target: target, extra: new JObject
-                        {
-                            ["tablePath"] = tablePath,
-                            ["xmlType"] = xmlBeforeType,
-                            ["nativeType"] = nativeBeforeType,
-                            ["persisted"] = false
-                        });
-
-                try
+                Target = target,
+                RequestedObject = requestedObject,
+                ExpectedVersion = ReadExpectedVersion(args),
+                StaleMessage = "The WorkWithPlus PatternInstance changed after the caller's read/dry-run; no table type mutation was applied.",
+                LogPrefix = "[WWP-TABLE] failed",
+                DefaultErrorCode = "WwpTableTypeFailed",
+                PlanLocked = ctx =>
                 {
-                    MethodInfo executeUpdate = currentPart.GetType().GetMethod("ExecuteUpdate",
+                    lockedBeforeDocument = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    XDocument lockedPreviewDocument = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    JObject lockedMutation = ApplyTableTypeXml(lockedPreviewDocument, tablePath, tableType);
+                    if (lockedMutation["error"] != null)
+                        return McpResponse.Err(code: lockedMutation["code"]?.ToString() ?? "WwpTableTypeInvalid",
+                            message: lockedMutation["error"].ToString(), target: target, extra: lockedMutation);
+                    lockedBeforeTable = FindXmlTableOrNull(lockedBeforeDocument, tablePath);
+                    XElement lockedPreviewTable = FindXmlTableOrNull(lockedPreviewDocument, tablePath);
+                    JObject lockedDiff = BuildTableTypeDiff(tablePath, lockedBeforeTable, lockedPreviewTable, tableType);
+                    if (!lockedMutation["changed"].ToObject<bool>())
+                        return McpResponse.Ok(target: target, code: "WwpTableTypeNoChange", result: new JObject
+                        {
+                            ["instance"] = ctx.CurrentInstance.Name,
+                            ["typedDiff"] = lockedDiff,
+                            ["versionToken"] = ctx.CurrentVersion,
+                            ["persisted"] = false,
+                            ["saved"] = false,
+                            ["unchanged"] = true,
+                            ["lifecycleExecuted"] = false
+                        });
+                    return null;
+                },
+                BuildSnapshotRequired = ctx => McpResponse.Err(code: "WwpSnapshotRequired",
+                    message: "Exact PatternInstance/WebForm snapshots could not be captured; no table type mutation was applied.",
+                    target: target, extra: new JObject
+                    {
+                        ["snapshot"] = ctx.Snapshots.ToJson(),
+                        ["nativeBytesAvailable"] = ctx.NativeBytes != null,
+                        ["parentResolved"] = ctx.Parent != null,
+                        ["parentWebFormAvailable"] = ctx.ParentWebFormBefore != null,
+                        ["persisted"] = false
+                    }),
+                BeforeExecute = ctx =>
+                {
+                    object root = GetProperty(ctx.CurrentPart, "RootElement");
+                    if (!TryFindNativeTable(root, tablePath, out nativeTable, out string nativePathError))
+                        return McpResponse.Err(code: "WwpTableNotFound", message: nativePathError, target: target,
+                            extra: new JObject { ["tablePath"] = tablePath, ["persisted"] = false });
+
+                    string nativeBeforeType = NativeAttributeOrXml(nativeTable, "type");
+                    nativeBeforeDefaultType = NativeAttributeOrXml(nativeTable, "defaultType");
+                    nativeBeforeChildren = NativeAttributeOrXml(nativeTable, "childrenOrderedList");
+                    string xmlBeforeType = Attr(lockedBeforeTable, "type");
+                    if (!string.Equals(nativeBeforeType, xmlBeforeType, StringComparison.OrdinalIgnoreCase))
+                        return McpResponse.Err(code: "WwpTableIdentityMismatch",
+                            message: "The native table identity resolved to a different type than the persisted PatternInstance path; no mutation was applied.",
+                            target: target, extra: new JObject
+                            {
+                                ["tablePath"] = tablePath,
+                                ["xmlType"] = xmlBeforeType,
+                                ["nativeType"] = nativeBeforeType,
+                                ["persisted"] = false
+                            });
+                    return null;
+                },
+                Execute = ctx =>
+                {
+                    MethodInfo executeUpdate = ctx.CurrentPart.GetType().GetMethod("ExecuteUpdate",
                         BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(string), typeof(Action) }, null);
                     Action mutation = () => SetNativeAttribute(nativeTable, "type", tableType);
                     if (executeUpdate != null)
-                        executeUpdate.Invoke(currentPart, new object[] { "genexus_wwp set_table_type", mutation });
+                        executeUpdate.Invoke(ctx.CurrentPart, new object[] { "genexus_wwp set_table_type", mutation });
                     else
                         mutation();
 
@@ -172,9 +161,9 @@ namespace GxMcp.Worker.Services
                     if (!string.Equals(NativeAttributeOrXml(nativeTable, "childrenOrderedList"), nativeBeforeChildren, StringComparison.Ordinal))
                         throw new WwpTabException("WwpTableMetadataChanged", "The native table type mutation changed childrenOrderedList.");
 
-                    SaveNativePattern(currentInstance, currentPart);
-                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(currentInstance);
-                    string persistedXml = _patterns.ReadPatternPartXml(currentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
+                    SaveNativePattern(ctx.CurrentInstance, ctx.CurrentPart);
+                    bool applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(ctx.CurrentInstance);
+                    string persistedXml = _patterns.ReadPatternPartXml(ctx.CurrentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
                         out KBObject persistedInstance, out _);
                     if (string.IsNullOrWhiteSpace(persistedXml))
                         throw new WwpTabException("WwpTableTypeNotPersisted", "The SDK save completed, but the PatternInstance could not be re-read.");
@@ -184,18 +173,18 @@ namespace GxMcp.Worker.Services
                         out string verificationError))
                         throw new WwpTabException("WwpTableTypeNotPersisted", verificationError);
 
-                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? currentInstance,
+                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? ctx.CurrentInstance,
                         "SDPlus_Editor_Apply_On_Save");
                     if (IsFalse(applyOnSaveAfter))
                         throw new WwpTabException("WwpApplyOnSaveDisabled",
                             "SDPlus_Editor_Apply_On_Save became False after the native table type save.");
 
-                    bool projected = WwpProjectionHelper.TryProjectHostOntoParent(parent,
-                        persistedInstance ?? currentInstance);
+                    bool projected = WwpProjectionHelper.TryProjectHostOntoParent(ctx.Parent,
+                        persistedInstance ?? ctx.CurrentInstance);
                     if (!projected)
                         throw new WwpTabException("WwpProjectionFailed",
                             "The PatternInstance persisted, but the WorkWithPlus SDK did not project the parent WebForm.");
-                    string projectedWebForm = ReadPart(parent, "WebForm");
+                    string projectedWebForm = ReadPart(ctx.Parent, "WebForm");
                     if (string.IsNullOrWhiteSpace(projectedWebForm))
                         throw new WwpTabException("WwpProjectionNotConfirmed",
                             "The projected parent WebForm could not be re-read.");
@@ -204,8 +193,8 @@ namespace GxMcp.Worker.Services
                     XElement persistedTable = FindXmlTableOrNull(persistedDocument, tablePath);
                     return McpResponse.Ok(target: target, code: "WwpTableTypeUpdated", result: new JObject
                     {
-                        ["instance"] = persistedInstance?.Name ?? currentInstance.Name,
-                        ["parent"] = parent.Name,
+                        ["instance"] = persistedInstance?.Name ?? ctx.CurrentInstance.Name,
+                        ["parent"] = ctx.Parent.Name,
                         ["operation"] = "set_table_type",
                         ["tablePath"] = tablePath,
                         ["tableType"] = tableType,
@@ -218,13 +207,13 @@ namespace GxMcp.Worker.Services
                         ["childrenOrderedListPreserved"] = string.Equals(Attr(lockedBeforeTable, "childrenOrderedList"), Attr(persistedTable, "childrenOrderedList"), StringComparison.Ordinal),
                         ["patternReReadConfirmed"] = true,
                         ["webFormProjectionConfirmed"] = true,
-                        ["versionToken"] = WriteService.ComputeContentVersionToken(persistedInstance ?? currentInstance, persistedXml),
+                        ["versionToken"] = WriteService.ComputeContentVersionToken(persistedInstance ?? ctx.CurrentInstance, persistedXml),
                         ["persisted"] = true,
                         ["saved"] = true,
-                        ["applyOnSaveBefore"] = applyOnSaveBefore,
+                        ["applyOnSaveBefore"] = ctx.ApplyOnSaveBefore,
                         ["applyOnSaveAfter"] = applyOnSaveAfter,
                         ["applyOnSaveReenabled"] = applyOnSaveReenabled,
-                        ["snapshot"] = snapshots.ToJson(),
+                        ["snapshot"] = ctx.Snapshots.ToJson(),
                         ["rollbackPerformed"] = false,
                         ["lifecycleExecuted"] = false,
                         ["specified"] = false,
@@ -232,26 +221,7 @@ namespace GxMcp.Worker.Services
                         ["built"] = false
                     });
                 }
-                catch (Exception ex)
-                {
-                    WwpTabException typed = ex as WwpTabException;
-                    JObject rollback = RestoreSnapshots(currentInstance, currentPart, nativeBytes,
-                        currentXml, parent, parentWebFormBefore, applyOnSaveBefore);
-                    ExceptionRoot.Log("[WWP-TABLE] failed", ex);
-                    return McpResponse.Err(code: typed?.Code ?? "WwpTableTypeFailed", message: ExceptionRoot.Message(ex),
-                        target: target, extra: new JObject
-                        {
-                            ["exceptionType"] = ExceptionRoot.Unwrap(ex)?.GetType().Name,
-                            ["failureTrace"] = ExceptionRoot.FailureTrace(ex),
-                            ["persisted"] = false,
-                            ["patternReReadConfirmed"] = false,
-                            ["webFormProjectionConfirmed"] = false,
-                            ["snapshot"] = snapshots.ToJson(),
-                            ["rollback"] = rollback,
-                            ["lifecycleExecuted"] = false
-                        });
-                }
-            }
+            });
         }
 
         internal static JObject ApplyTableTypeXml(XDocument document, string tablePath, string tableType)

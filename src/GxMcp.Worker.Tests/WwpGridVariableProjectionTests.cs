@@ -195,24 +195,31 @@ namespace GxMcp.Worker.Tests
         {
             string writer = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(
                 RepoSource.Read("src", "GxMcp.Worker", "Services", "WwpActionService.GridVariable.cs")));
+            string envelope = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(
+                RepoSource.Read("src", "GxMcp.Worker", "Services", "WwpActionService.MutationEnvelope.cs")));
             int validation = writer.IndexOf("JObject previewMutation = ApplyAddGridVariableXml", StringComparison.Ordinal);
             int stale = writer.IndexOf("if (!IsExpectedVersion(expectedVersion, versionToken))", StringComparison.Ordinal);
             int preview = writer.IndexOf("if (dryRun)", StringComparison.Ordinal);
-            int locked = writer.IndexOf("lock (WriteService.AcquirePerTargetLock(target))", StringComparison.Ordinal);
-            int snapshots = writer.IndexOf("CaptureSnapshots(", StringComparison.Ordinal);
-            int native = writer.IndexOf("ApplyNativeAddGridVariable(currentPart", StringComparison.Ordinal);
+            int locked = writer.IndexOf("ExecuteLockedMutation(", StringComparison.Ordinal);
+            int snapshots = writer.IndexOf("BuildSnapshotRequired =", StringComparison.Ordinal);
+            int native = writer.IndexOf("ApplyNativeAddGridVariable(ctx.CurrentPart", StringComparison.Ordinal);
             int reread = writer.IndexOf("VerifyAddGridVariable(lockedBefore", StringComparison.Ordinal);
             int project = writer.IndexOf("WwpProjectionHelper.TryProjectHostOntoParent(", StringComparison.Ordinal);
-            int column = writer.IndexOf("VerifyProjectedGridVariable(parentWebFormBefore, projectedWebForm", StringComparison.Ordinal);
+            int column = writer.IndexOf("VerifyProjectedGridVariable(ctx.ParentWebFormBefore, projectedWebForm", StringComparison.Ordinal);
             int notConfirmed = writer.IndexOf("\"WwpProjectionNotConfirmed\"", StringComparison.Ordinal);
             int added = writer.IndexOf("code: \"WwpGridVariableAdded\"", StringComparison.Ordinal);
-            int rollback = writer.IndexOf("RestoreSnapshots(currentInstance, currentPart", StringComparison.Ordinal);
+
+            int envLock = envelope.IndexOf("lock (WriteService.AcquirePerTargetLock(target))", StringComparison.Ordinal);
+            int envCapture = envelope.IndexOf("ctx.CaptureBeforeMutationState();", envLock, StringComparison.Ordinal);
+            int envExecute = envelope.IndexOf("options.Execute(ctx)", envCapture, StringComparison.Ordinal);
+            int envRollback = envelope.IndexOf("RestoreSnapshots(ctx.CurrentInstance, ctx.CurrentPart", envExecute, StringComparison.Ordinal);
 
             // Refusals (invalid request, stale version) come before the preview, and the preview before any lock or snapshot.
             Assert.True(validation >= 0 && stale > validation && preview > stale && locked > preview && snapshots > locked, "refusal order changed");
             Assert.True(native > snapshots && reread > native && project > reread && column > project && notConfirmed > column && added > notConfirmed,
                 "the write must be confirmed by the requested column in the projected grid before it is reported");
-            Assert.True(rollback > added, "a failed confirmation must restore the snapshots");
+            Assert.True(envLock >= 0 && envCapture > envLock && envExecute > envCapture && envRollback > envExecute,
+                "a failed confirmation must capture snapshots under the lock and restore them on failure");
             Assert.DoesNotContain("WwpProjectionVerificationUnavailable", writer);
             Assert.DoesNotContain("did not change after projection", writer);
         }

@@ -24,9 +24,7 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Err(code: "MissingAttribute", message: "attribute is required.", target: target);
             if (string.IsNullOrWhiteSpace(caption))
                 return McpResponse.Err(code: "MissingCaption", message: "caption is required.", target: target);
-            string expectedVersion = args?["baseVersion"]?.ToString()
-                ?? args?["expectedVersion"]?.ToString()
-                ?? args?["versionToken"]?.ToString();
+            string expectedVersion = ReadExpectedVersion(args);
             if (string.IsNullOrWhiteSpace(expectedVersion))
                 return McpResponse.Err(code: "ExpectedVersionRequired",
                     message: "baseVersion is required for add_grid_attribute, including dryRun previews.",
@@ -75,83 +73,57 @@ namespace GxMcp.Worker.Services
                     message: "The requested grid-attribute change was not isolated; no mutation was applied.",
                     target: target, extra: new JObject { ["unrelatedChanges"] = unrelatedChanges });
 
-            // NOTE: the read-resolve-version-check prologue below is repeated in
-            // WwpActionService.Grid/Tables/Tabs/WebComponentReplacement/FormActions.
-            // It is deliberately NOT single-sourced. All six locals it declares
-            // (lockedTarget, currentXml, currentInstance, currentPart,
-            // currentVersion, expectedVersion) are read further down every one of
-            // those bodies, so the shared part is a declaration block rather than a
-            // computation: extracting it would mean either six out-parameters at
-            // each call site or a result object renamed across ~40 mutation lines
-            // in five rollback-sensitive files. Both trade inline clarity for a
-            // wider signature without removing any real duplication.
-            //
-            // The per-target lock must wrap the whole sequence - read, resolve,
-            // compare version, mutate - and must stay in the caller so that stays
-            // visible at a glance.
-            lock (WriteService.AcquirePerTargetLock(target))
+            XDocument lockedBefore = null;
+            bool lockedExistedBefore = false;
+            return ExecuteLockedMutation(new WwpMutationOptions
             {
-                KBObject lockedTarget = _objects.FindObject(target) ?? requestedObject;
-                string currentXml = _patterns.ReadPatternPartXml(lockedTarget, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
-                    out KBObject currentInstance, out _);
-                if (currentInstance == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-                // The part is resolved from the instance that was read (issue #638): resolving it from
-                // the requested host yields another copy of the WorkWithPlus object, and saving one copy
-                // with the other's part persists nothing.
-                _patterns.BuildPatternPartEnvelope(currentInstance, "PatternInstance", currentXml, PatternRegistry.WorkWithPlusPatternId,
-                    out currentInstance, out KBObjectPart currentPart);
-                if (currentInstance == null || currentPart == null || string.IsNullOrWhiteSpace(currentXml))
-                    return BuildWwpInstanceNotResolvable(target);
-
-                string currentVersion = WriteService.ComputeContentVersionToken(currentInstance, currentXml);
-                if (!string.Equals(expectedVersion, currentVersion, StringComparison.Ordinal))
-                    return BuildWwpStaleObject(target, expectedVersion, currentVersion,
-                        "The PatternInstance changed after the caller's read/dry-run; no grid attribute was changed.");
-
-                XDocument lockedBefore = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                XDocument lockedAfter = XDocument.Parse(currentXml, LoadOptions.PreserveWhitespace);
-                JObject lockedMutation = ApplyGridAttributeXml(
-                    lockedAfter, attributeReference, attribute.Name, caption);
-                if (lockedMutation["error"] != null)
-                    return McpResponse.Err(code: lockedMutation["code"]?.ToString() ?? "WwpGridAttributeInvalid",
-                        message: lockedMutation["error"].ToString(), target: target, extra: lockedMutation);
-                bool lockedExistedBefore = GridAttributeState(lockedBefore, attribute.Name)["present"]?.ToObject<bool>() == true;
-                JArray lockedUnrelated = FindGridAttributeUnrelatedChanges(
-                    lockedBefore, lockedAfter, attribute.Name, lockedExistedBefore);
-                if (lockedUnrelated.Count != 0)
-                    return McpResponse.Err(code: "WwpGridAttributeDryRunNotIsolated",
-                        message: "The recomputed grid-attribute change was not isolated; no mutation was applied.",
-                        target: target, extra: new JObject { ["unrelatedChanges"] = lockedUnrelated });
-
-                KBObject parent = WwpProjectionHelper.ResolveHostParent(currentInstance, _objects, currentXml);
-                string parentWebFormBefore = ReadPart(parent, "WebForm");
-                byte[] nativeBytes = ReadPartBytes(currentPart);
-                SnapshotBundle snapshots = CaptureSnapshots(currentInstance, currentXml, parent, parentWebFormBefore);
-                string applyOnSaveBefore = ReadObjectProperty(currentInstance, "SDPlus_Editor_Apply_On_Save");
-
-                if (WwpSnapshotsIncomplete(nativeBytes, parent, parentWebFormBefore, snapshots))
-                    return McpResponse.Err(code: "WwpSnapshotRequired",
-                        message: "Complete PatternInstance and WebForm snapshots are required; no mutation was applied.",
-                        target: target, extra: new JObject { ["snapshot"] = snapshots.ToJson(), ["persisted"] = false });
-
-                bool persistenceStarted = false;
-                try
+                Target = target,
+                RequestedObject = requestedObject,
+                ExpectedVersion = expectedVersion,
+                RequireExpectedVersion = true,
+                StaleMessage = "The PatternInstance changed after the caller's read/dry-run; no grid attribute was changed.",
+                RollbackOnFailure = true,
+                LogPrefix = "[WWP-GRID] failed",
+                DefaultErrorCode = "WwpGridAttributeFailed",
+                PlanLocked = ctx =>
+                {
+                    lockedBefore = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    XDocument lockedAfter = XDocument.Parse(ctx.CurrentXml, LoadOptions.PreserveWhitespace);
+                    JObject lockedMutation = ApplyGridAttributeXml(
+                        lockedAfter, attributeReference, attribute.Name, caption);
+                    if (lockedMutation["error"] != null)
+                        return McpResponse.Err(code: lockedMutation["code"]?.ToString() ?? "WwpGridAttributeInvalid",
+                            message: lockedMutation["error"].ToString(), target: target, extra: lockedMutation);
+                    lockedExistedBefore = GridAttributeState(lockedBefore, attribute.Name)["present"]?.ToObject<bool>() == true;
+                    JArray lockedUnrelated = FindGridAttributeUnrelatedChanges(
+                        lockedBefore, lockedAfter, attribute.Name, lockedExistedBefore);
+                    if (lockedUnrelated.Count != 0)
+                        return McpResponse.Err(code: "WwpGridAttributeDryRunNotIsolated",
+                            message: "The recomputed grid-attribute change was not isolated; no mutation was applied.",
+                            target: target, extra: new JObject { ["unrelatedChanges"] = lockedUnrelated });
+                    return null;
+                },
+                BuildSnapshotRequired = ctx => McpResponse.Err(
+                    code: "WwpSnapshotRequired",
+                    message: "Complete PatternInstance and WebForm snapshots are required; no mutation was applied.",
+                    target: target,
+                    extra: new JObject { ["snapshot"] = ctx.Snapshots.ToJson(), ["persisted"] = false }),
+                Execute = ctx =>
                 {
                     JObject nativeMutation = ApplyNativeGridAttributeMutation(
-                        currentPart, attributeReference, attribute.Name, caption);
+                        ctx.CurrentPart, attributeReference, attribute.Name, caption);
                     if (nativeMutation["error"] != null)
                         throw new WwpTabException(nativeMutation["code"]?.ToString() ?? "WwpNativeMutationRejected",
                             nativeMutation["error"].ToString());
 
-                    persistenceStarted = true;
-                    SaveNativePattern(currentInstance, currentPart);
-                    string applyOnSaveAfterSave = ReadObjectProperty(currentInstance, "SDPlus_Editor_Apply_On_Save");
+                    ctx.MarkPersistenceStarted();
+                    SaveNativePattern(ctx.CurrentInstance, ctx.CurrentPart);
+                    string applyOnSaveAfterSave = ReadObjectProperty(ctx.CurrentInstance, "SDPlus_Editor_Apply_On_Save");
                     bool applyOnSaveReenabled = false;
-                    if (!IsFalse(applyOnSaveBefore) && IsFalse(applyOnSaveAfterSave))
-                        applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(currentInstance);
+                    if (!IsFalse(ctx.ApplyOnSaveBefore) && IsFalse(applyOnSaveAfterSave))
+                        applyOnSaveReenabled = WwpApplyOnSaveHelper.TryEnable(ctx.CurrentInstance);
 
-                    string persistedXml = _patterns.ReadPatternPartXml(currentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
+                    string persistedXml = _patterns.ReadPatternPartXml(ctx.CurrentInstance, "PatternInstance", PatternRegistry.WorkWithPlusPatternId,
                         out KBObject persistedInstance, out _);
                     XDocument persistedDocument = string.IsNullOrWhiteSpace(persistedXml)
                         ? null : XDocument.Parse(persistedXml, LoadOptions.PreserveWhitespace);
@@ -168,19 +140,19 @@ namespace GxMcp.Worker.Services
                         throw new WwpTabException("WwpGridAttributeNotPersisted",
                             "The PatternInstance re-read did not contain only the requested grid attribute and caption.");
 
-                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? currentInstance,
+                    string applyOnSaveAfter = ReadObjectProperty(persistedInstance ?? ctx.CurrentInstance,
                         "SDPlus_Editor_Apply_On_Save");
-                    if (!string.Equals(applyOnSaveAfter, applyOnSaveBefore, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(applyOnSaveAfter, ctx.ApplyOnSaveBefore, StringComparison.OrdinalIgnoreCase))
                         throw new WwpTabException("WwpApplyOnSaveChanged",
                             "SDPlus_Editor_Apply_On_Save changed during the grid-attribute save.");
 
                     bool projected = WwpProjectionHelper.TryProjectHostOntoParent(
-                        parent, persistedInstance ?? currentInstance);
+                        ctx.Parent, persistedInstance ?? ctx.CurrentInstance);
                     if (!projected)
                         throw new WwpTabException("WwpProjectionFailed",
                             "The PatternInstance persisted, but the WorkWithPlus SDK did not project the parent WebForm.");
 
-                    string projectedWebForm = ReadPart(parent, "WebForm");
+                    string projectedWebForm = ReadPart(ctx.Parent, "WebForm");
                     bool projectionConfirmed = !string.IsNullOrWhiteSpace(projectedWebForm)
                         && projectedWebForm.IndexOf(attribute.Name, StringComparison.OrdinalIgnoreCase) >= 0;
                     if (!projectionConfirmed)
@@ -190,8 +162,8 @@ namespace GxMcp.Worker.Services
                     WriteService.NotePerTargetWrite(target);
                     return McpResponse.Ok(target: target, code: "WwpGridAttributeUpdated", result: new JObject
                     {
-                        ["instance"] = persistedInstance?.Name ?? currentInstance.Name,
-                        ["parent"] = parent.Name,
+                        ["instance"] = persistedInstance?.Name ?? ctx.CurrentInstance.Name,
+                        ["parent"] = ctx.Parent.Name,
                         ["operation"] = "add_grid_attribute",
                         ["attribute"] = attribute.Name,
                         ["caption"] = caption,
@@ -199,14 +171,14 @@ namespace GxMcp.Worker.Services
                             lockedBefore, persistedDocument, attribute.Name),
                         ["unrelatedChanges"] = persistedUnrelated,
                         ["versionToken"] = WriteService.ComputeContentVersionToken(
-                            persistedInstance ?? currentInstance, persistedXml),
+                            persistedInstance ?? ctx.CurrentInstance, persistedXml),
                         ["persisted"] = true,
                         ["patternReReadConfirmed"] = true,
                         ["webFormProjectionConfirmed"] = true,
-                        ["applyOnSaveBefore"] = applyOnSaveBefore,
+                        ["applyOnSaveBefore"] = ctx.ApplyOnSaveBefore,
                         ["applyOnSaveAfter"] = applyOnSaveAfter,
                         ["applyOnSaveReenabled"] = applyOnSaveReenabled,
-                        ["snapshot"] = snapshots.ToJson(),
+                        ["snapshot"] = ctx.Snapshots.ToJson(),
                         ["rollbackPerformed"] = false,
                         ["partialPersistenceDetected"] = false,
                         ["lifecycleExecuted"] = false,
@@ -214,23 +186,23 @@ namespace GxMcp.Worker.Services
                         ["generated"] = false,
                         ["built"] = false
                     });
-                }
-                catch (Exception ex)
+                },
+                BuildError = (ctx, ex, rollback) =>
                 {
                     WwpTabException typed = ex as WwpTabException;
-                    JObject rollback = RestoreSnapshots(currentInstance, currentPart, nativeBytes,
-                        currentXml, parent, parentWebFormBefore, applyOnSaveBefore);
-                    ExceptionRoot.Log("[WWP-GRID] failed", ex);
-                    return McpResponse.Err(code: typed?.Code ?? "WwpGridAttributeFailed", message: ExceptionRoot.Message(ex),
-                        target: target, extra: new JObject
+                    return McpResponse.Err(
+                        code: typed?.Code ?? "WwpGridAttributeFailed",
+                        message: ExceptionRoot.Message(ex),
+                        target: target,
+                        extra: new JObject
                         {
                             ["exceptionType"] = ExceptionRoot.Unwrap(ex)?.GetType().Name,
                             ["failureTrace"] = ExceptionRoot.FailureTrace(ex),
                             ["persisted"] = false,
-                            ["partialPersistenceDetected"] = PartialPersistenceAfterRollback(persistenceStarted, rollback),
+                            ["partialPersistenceDetected"] = PartialPersistenceAfterRollback(ctx.PersistenceStarted, rollback),
                             ["patternReReadConfirmed"] = false,
                             ["webFormProjectionConfirmed"] = false,
-                            ["snapshot"] = snapshots.ToJson(),
+                            ["snapshot"] = ctx.Snapshots.ToJson(),
                             ["rollback"] = rollback,
                             ["rollbackPerformed"] = true,
                             ["stateRestoredExactly"] = rollback["exact"]?.DeepClone() ?? false,
@@ -240,7 +212,7 @@ namespace GxMcp.Worker.Services
                             ["built"] = false
                         });
                 }
-            }
+            });
         }
 
         internal static JObject ApplyGridAttributeXml(XDocument document, string attributeReference,
