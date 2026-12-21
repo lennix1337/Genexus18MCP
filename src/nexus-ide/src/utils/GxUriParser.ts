@@ -128,6 +128,102 @@ export class GxUriParser {
     return path.join(this._shadowRoot, relativePath);
   }
 
+  static findMirrorEntryByName(
+    name: string,
+    type?: string,
+    part?: string,
+  ): GxUriInfo | null {
+    const trimmedName = name.trim();
+    if (!trimmedName || !this._shadowRoot) {
+      return null;
+    }
+
+    const desiredPart = (part || "Source").toLowerCase();
+    if (type) {
+      const exactRel =
+        this._mirrorIndexByObject.get(this.getObjectKey(type, trimmedName, part || "Source")) ??
+        (part && desiredPart !== "source"
+          ? this._mirrorIndexByObject.get(this.getObjectKey(type, trimmedName, "Source"))
+          : undefined);
+      if (exactRel) {
+        return this._mirrorIndexByPath.get(exactRel.toLowerCase()) ?? null;
+      }
+    }
+
+    const targetLower = trimmedName.toLowerCase();
+    let fallbackMatch: MirrorIndexEntry | null = null;
+    for (const entry of this._mirrorIndexByPath.values()) {
+      if (entry.name.toLowerCase() !== targetLower) {
+        continue;
+      }
+      if (type && entry.type.toLowerCase() !== type.toLowerCase()) {
+        continue;
+      }
+      if (entry.part.toLowerCase() === desiredPart) {
+        return entry;
+      }
+      if (!fallbackMatch || entry.part.toLowerCase() === "source") {
+        fallbackMatch = entry;
+      }
+    }
+
+    return fallbackMatch;
+  }
+
+  static resolveDiagnosticUri(options: {
+    objectName?: string;
+    objectType?: string;
+    part?: string;
+    fallbackUri?: vscode.Uri;
+  }): vscode.Uri | null {
+    const rawName = options.objectName?.trim();
+    const rawType = options.objectType?.trim();
+    const requestedPart = options.part?.trim() || "Source";
+
+    if (
+      rawName &&
+      !this.hasUnsafeSegment(rawName) &&
+      (!rawType || !this.hasUnsafeSegment(rawType))
+    ) {
+      const mirrorEntry = this.findMirrorEntryByName(rawName, rawType, requestedPart);
+      if (mirrorEntry && this._shadowRoot) {
+        const mirrorPath = path.join(this._shadowRoot, mirrorEntry.path);
+        if (fs.existsSync(mirrorPath)) {
+          return vscode.Uri.file(mirrorPath);
+        }
+      }
+
+      if (rawType) {
+        const directMirrorPath = this.findMirrorPath(rawType, rawName, requestedPart);
+        if (directMirrorPath && fs.existsSync(directMirrorPath)) {
+          return vscode.Uri.file(directMirrorPath);
+        }
+      }
+
+      if (options.fallbackUri) {
+        const fallbackInfo = this.parse(options.fallbackUri);
+        if (
+          fallbackInfo &&
+          fallbackInfo.name.toLowerCase() === rawName.toLowerCase()
+        ) {
+          if (
+            fallbackInfo.part.toLowerCase() === requestedPart.toLowerCase() ||
+            !options.part
+          ) {
+            return options.fallbackUri;
+          }
+          const resolvedType = rawType || fallbackInfo.type || "Object";
+          return this.toEditorUri(resolvedType, fallbackInfo.name, requestedPart);
+        }
+      }
+
+      const resolvedType = rawType || mirrorEntry?.type || "Object";
+      return this.toEditorUri(resolvedType, rawName, requestedPart);
+    }
+
+    return options.fallbackUri ?? null;
+  }
+
   static isGeneXusUri(uri: vscode.Uri | undefined): boolean {
     if (!uri) return false;
     if (uri.scheme === GX_SCHEME) return true;

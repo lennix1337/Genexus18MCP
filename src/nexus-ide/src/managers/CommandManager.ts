@@ -19,6 +19,13 @@ import {
 
 import { resolveGatewayHttpPort } from "../utils/GatewayConfig";
 import { GxUriParser } from "../utils/GxUriParser";
+import {
+  BuildOutcomeEvaluation,
+  evaluateBuildOutcome,
+  groupDiagnosticsByUri,
+  parseBuildDiagnostics,
+  ParsedBuildResult,
+} from "../utils/BuildDiagnosticParser";
 import { Logger } from "../utils/Logger";
 import {
   AiAutoFixPreviewProvider,
@@ -57,6 +64,7 @@ type DiscoveryResourceItem = vscode.QuickPickItem & {
 export class CommandManager {
   private readonly autoFixService: AiAutoFixService;
   private readonly autoFixPreviewProvider: AiAutoFixPreviewProvider;
+  private buildOutputChannel?: vscode.OutputChannel;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -202,6 +210,283 @@ export class CommandManager {
     );
   }
 
+  private getBuildOutputChannel(): vscode.OutputChannel {
+    if (!this.buildOutputChannel) {
+      this.buildOutputChannel =
+        vscode.window.createOutputChannel("GeneXus Build");
+      this.context.subscriptions.push(this.buildOutputChannel);
+    }
+    return this.buildOutputChannel;
+  }
+
+  private notifyWithOpenProblems(
+    severity: "error" | "warning",
+    message: string,
+  ): void {
+    const show =
+      severity === "error"
+        ? vscode.window.showErrorMessage(message, "Open Problems")
+        : vscode.window.showWarningMessage(message, "Open Problems");
+    void Promise.resolve(show).then((selection) => {
+      if (selection === "Open Problems") {
+        void vscode.commands.executeCommand("workbench.actions.view.problems");
+      }
+    });
+  }
+
+  private async fetchFullBuildResult(initialResult: any): Promise<any> {
+    const initialParsed = parseBuildDiagnostics(initialResult);
+    if (!initialParsed.truncated || !initialParsed.followUpJobId) {
+      return initialResult;
+    }
+
+    try {
+      const fullResult = await this.provider.callMcpTool(
+        "genexus_lifecycle",
+        {
+          action: "result",
+          job_id: initialParsed.followUpJobId,
+          taskId: initialParsed.followUpJobId,
+          compact: false,
+        },
+        120000,
+      );
+      if (fullResult) {
+        const fullParsed = parseBuildDiagnostics(fullResult);
+        if (
+          !fullParsed.truncated ||
+          fullParsed.diagnostics.length >= initialParsed.diagnostics.length
+        ) {
+          return fullResult;
+        }
+      }
+    } catch (e) {
+      Logger.warn(
+        `[Nexus IDE] Failed to fetch untruncated build result for job ${initialParsed.followUpJobId}: ${e}`,
+      );
+    }
+
+    return initialResult;
+  }
+
+  private appendBuildSummaryToOutput(
+    outputChannel: vscode.OutputChannel,
+    label: string,
+    result: any,
+    parsed: ParsedBuildResult,
+    evaluation: BuildOutcomeEvaluation,
+  ): void {
+    outputChannel.appendLine(
+      `[Build] ${label}: ${evaluation.outcome} (${evaluation.errorCount} error(s), ${evaluation.warningCount} warning(s))`,
+    );
+
+    if (parsed.diagnostics.length > 0) {
+      for (const diag of parsed.diagnostics) {
+        const level =
+          diag.severity === vscode.DiagnosticSeverity.Warning
+            ? "WARN"
+            : "ERROR";
+        const loc = diag.objectName
+          ? ` [${diag.objectName}:${diag.line}]`
+          : diag.line > 1
+            ? ` [line ${diag.line}]`
+            : "";
+        outputChannel.appendLine(`  [${level}]${loc} ${diag.message}`);
+      }
+      return;
+    }
+
+    const fallbackText =
+      this.stringifyGatewayResult(
+        result?.output || result?.message || result?.error || result?.summary,
+      ) || "";
+    if (fallbackText) {
+      outputChannel.appendLine(fallbackText);
+    }
+  }
+
+  private resolveBuildTarget(item?: GxTreeItem | vscode.Uri): {
+    objName?: string;
+    targetUri?: vscode.Uri;
+  } {
+    if (item instanceof vscode.Uri) {
+      const objName = GxUriParser.getObjectName(item) || undefined;
+      return { objName, targetUri: item };
+    }
+
+    if (item) {
+      const objName = item.gxName || undefined;
+      const targetUri = item.resourceUri;
+      return { objName, targetUri };
+    }
+
+    const activeUri = GxUriParser.getActiveGxUri() ?? undefined;
+    const objName = activeUri ? GxUriParser.getObjectName(activeUri) || undefined : undefined;
+    return { objName, targetUri: activeUri };
+  }
+
+  public async runBuildObject(item?: GxTreeItem | vscode.Uri): Promise<void> {
+    const resolved = this.resolveBuildTarget(item);
+    const objName = resolved.objName;
+
+    if (!objName) {
+      vscode.window.showErrorMessage("Selecione um objeto para Build.");
+      return;
+    }
+
+    const targetUri =
+      resolved.targetUri ??
+      GxUriParser.resolveDiagnosticUri({ objectName: objName }) ??
+      undefined;
+
+    const outputChannel = this.getBuildOutputChannel();
+    outputChannel.show(true);
+    outputChannel.appendLine(
+      `[Build] Iniciando 'Build with this only' para: ${objName}...`,
+    );
+
+    this.diagnosticProvider.clearBuildDiagnostics(targetUri, objName);
+
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: `GeneXus: Building ${objName}...`,
+        cancellable: false,
+      },
+      async (_progress) => {
+        try {
+          const initialResult = await this.provider.callMcpTool(
+            "genexus_lifecycle",
+            {
+              action: "build",
+              target: objName,
+              compact: false,
+            },
+            600000,
+          );
+
+          const result = await this.fetchFullBuildResult(initialResult);
+          const parsed = parseBuildDiagnostics(result);
+          const evaluation = evaluateBuildOutcome(result, parsed);
+          const groups = groupDiagnosticsByUri(parsed, targetUri);
+
+          if (groups.size > 0) {
+            this.diagnosticProvider.publishBuildDiagnostics(groups);
+          } else {
+            this.diagnosticProvider.clearBuildDiagnostics(targetUri, objName);
+          }
+
+          this.appendBuildSummaryToOutput(
+            outputChannel,
+            objName,
+            result,
+            parsed,
+            evaluation,
+          );
+
+          if (evaluation.outcome === "Succeeded") {
+            const warnSuffix =
+              evaluation.warningCount > 0
+                ? ` (${evaluation.warningCount} warning(s))`
+                : "";
+            vscode.window.showInformationMessage(
+              `Build de ${objName} concluído${warnSuffix}!`,
+            );
+          } else if (evaluation.outcome === "PartialSuccess") {
+            this.notifyWithOpenProblems(
+              "warning",
+              `Build de ${objName} concluído parcialmente (${evaluation.errorCount} erro(s), ${evaluation.warningCount} aviso(s)).`,
+            );
+          } else {
+            const countSummary = `${evaluation.errorCount} erro(s), ${evaluation.warningCount} aviso(s)`;
+            this.notifyWithOpenProblems(
+              "error",
+              `Falha no Build de ${objName} (${countSummary}). Verifique o painel Problems.`,
+            );
+          }
+        } catch (e) {
+          outputChannel.appendLine(`ERRO CRÍTICO: ${e}`);
+          vscode.window.showErrorMessage(
+            `Erro ao chamar o Gateway para Build: ${e}`,
+          );
+        }
+      },
+    );
+  }
+
+  public async runRebuildAll(): Promise<void> {
+    const outputChannel = this.getBuildOutputChannel();
+    outputChannel.show(true);
+    outputChannel.appendLine("[Build] Iniciando Rebuild All...");
+
+    this.diagnosticProvider.clearBuildDiagnostics();
+
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: "Rebuilding All objects...",
+        cancellable: false,
+      },
+      async () => {
+        try {
+          const initialResult = await this.provider.callMcpTool(
+            "genexus_lifecycle",
+            { action: "rebuild", compact: false },
+            600000,
+          );
+
+          const result = await this.fetchFullBuildResult(initialResult);
+          const parsed = parseBuildDiagnostics(result);
+          const evaluation = evaluateBuildOutcome(result, parsed);
+          const fallbackUri =
+            GxUriParser.getActiveGxUri() ??
+            vscode.Uri.parse(`${GX_SCHEME}:/Build/KnowledgeBase.gx`);
+          const groups = groupDiagnosticsByUri(parsed, fallbackUri);
+
+          if (evaluation.errorCount === 0 && groups.size === 0) {
+            this.diagnosticProvider.clearBuildDiagnostics();
+          } else if (groups.size > 0) {
+            this.diagnosticProvider.publishBuildDiagnostics(groups);
+          } else {
+            this.diagnosticProvider.clearBuildDiagnostics();
+          }
+
+          this.appendBuildSummaryToOutput(
+            outputChannel,
+            "Rebuild All",
+            result,
+            parsed,
+            evaluation,
+          );
+
+          if (evaluation.outcome === "Succeeded") {
+            const warnSuffix =
+              evaluation.warningCount > 0
+                ? ` (${evaluation.warningCount} warning(s))`
+                : "";
+            vscode.window.showInformationMessage(
+              `Rebuild All completed${warnSuffix}!`,
+            );
+          } else if (evaluation.outcome === "PartialSuccess") {
+            this.notifyWithOpenProblems(
+              "warning",
+              `Rebuild All completed partially (${evaluation.errorCount} error(s), ${evaluation.warningCount} warning(s)).`,
+            );
+          } else {
+            const countSummary = `${evaluation.errorCount} error(s), ${evaluation.warningCount} warning(s)`;
+            this.notifyWithOpenProblems(
+              "error",
+              `Rebuild All failed (${countSummary}). Open Problems to inspect build errors.`,
+            );
+          }
+        } catch (e) {
+          outputChannel.appendLine(`ERRO CRÍTICO: ${e}`);
+          vscode.window.showErrorMessage(`Rebuild All failed: ${e}`);
+        }
+      },
+    );
+  }
+
   private registerBuildCommands() {
     this.context.subscriptions.push(
       vscode.commands.registerCommand("nexus-ide.runReorg", async () => {
@@ -233,95 +518,13 @@ export class CommandManager {
 
       vscode.commands.registerCommand(
         "nexus-ide.buildObject",
-        async (item?: GxTreeItem) => {
-          let objName = item?.gxName;
-
-          if (!objName) {
-            const targetUri = GxUriParser.getActiveGxUri();
-            if (targetUri) {
-              objName = GxUriParser.getObjectName(targetUri);
-            }
-          }
-
-          if (!objName) {
-            vscode.window.showErrorMessage("Selecione um objeto para Build.");
-            return;
-          }
-
-          const outputChannel =
-            vscode.window.createOutputChannel("GeneXus Build");
-          outputChannel.show();
-          outputChannel.appendLine(
-            `[Build] Iniciando 'Build with this only' para: ${objName}...`,
-          );
-
-          await vscode.window.withProgress(
-            {
-              location: vscode.ProgressLocation.Notification,
-              title: `GeneXus: Building ${objName}...`,
-              cancellable: false,
-            },
-            async (_progress) => {
-              try {
-                const result = await this.provider.callMcpTool(
-                  "genexus_lifecycle",
-                  {
-                    action: "build",
-                    target: objName,
-                  },
-                  600000,
-                );
-
-                if (result && result.status === "Success") {
-                  outputChannel.appendLine(
-                    this.stringifyGatewayResult(result.output || result.message) ||
-                      "Build finalizado com sucesso.",
-                  );
-                  vscode.window.showInformationMessage(
-                    `Build de ${objName} concluído!`,
-                  );
-                } else {
-                  const errorMsg = result
-                    ? this.stringifyGatewayResult(
-                        result.error || result.output || result,
-                      )
-                    : "Resposta vazia do Gateway";
-                  outputChannel.appendLine(`ERRO NO BUILD:\n${errorMsg}`);
-                  vscode.window.showErrorMessage(
-                    `Falha no Build de ${objName}. Verifique o log de saída.`,
-                  );
-                }
-              } catch (e) {
-                outputChannel.appendLine(`ERRO CRÍTICO: ${e}`);
-                vscode.window.showErrorMessage(
-                  `Erro ao chamar o Gateway para Build: ${e}`,
-                );
-              }
-            },
-          );
+        async (item?: GxTreeItem | vscode.Uri) => {
+          await this.runBuildObject(item);
         },
       ),
 
       vscode.commands.registerCommand("nexus-ide.rebuildAll", async () => {
-        await vscode.window.withProgress(
-          {
-            location: vscode.ProgressLocation.Notification,
-            title: "Rebuilding All objects...",
-            cancellable: false,
-          },
-          async () => {
-            try {
-              await this.provider.callMcpTool(
-                "genexus_lifecycle",
-                { action: "rebuild" },
-                600000,
-              );
-              vscode.window.showInformationMessage("Rebuild All completed!");
-            } catch (e) {
-              vscode.window.showErrorMessage(`Rebuild All failed: ${e}`);
-            }
-          },
-        );
+        await this.runRebuildAll();
       }),
 
       vscode.commands.registerCommand(

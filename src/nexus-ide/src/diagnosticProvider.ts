@@ -1,16 +1,19 @@
 import * as vscode from 'vscode';
 import { GxFileSystemProvider } from './gxFileSystem';
+import { DiagnosticUriGroup } from './utils/BuildDiagnosticParser';
 import { GxUriParser } from './utils/GxUriParser';
 import { Logger } from './utils/Logger';
 
 export class GxDiagnosticProvider {
     private diagnosticCollection: vscode.DiagnosticCollection;
+    private buildDiagnosticCollection: vscode.DiagnosticCollection;
     private readonly pendingRefreshes = new Map<string, Promise<void>>();
 
     constructor(
         private readonly fsProvider: GxFileSystemProvider
     ) {
         this.diagnosticCollection = vscode.languages.createDiagnosticCollection('genexus');
+        this.buildDiagnosticCollection = vscode.languages.createDiagnosticCollection('genexus-build');
     }
 
     public async refreshDiagnostics(document: vscode.TextDocument): Promise<void> {
@@ -123,6 +126,50 @@ export class GxDiagnosticProvider {
         this.diagnosticCollection.delete(document.uri);
     }
 
+    public publishBuildDiagnostics(
+        groups: Map<string, DiagnosticUriGroup> | Iterable<DiagnosticUriGroup>,
+    ): void {
+        const iterable = groups instanceof Map ? groups.values() : groups;
+        for (const group of iterable) {
+            this.buildDiagnosticCollection.set(group.uri, group.diagnostics);
+        }
+    }
+
+    public clearBuildDiagnostics(uri?: vscode.Uri, objectName?: string): void {
+        if (!uri && !objectName) {
+            this.buildDiagnosticCollection.clear();
+            return;
+        }
+
+        if (uri) {
+            this.buildDiagnosticCollection.delete(uri);
+        }
+
+        if (objectName) {
+            const targetLower = objectName.trim().toLowerCase();
+            if (targetLower) {
+                const matchingUris: vscode.Uri[] = [];
+                this.buildDiagnosticCollection.forEach((existingUri) => {
+                    if (GxUriParser.getObjectName(existingUri).toLowerCase() === targetLower) {
+                        matchingUris.push(existingUri);
+                    }
+                });
+                for (const match of matchingUris) {
+                    this.buildDiagnosticCollection.delete(match);
+                }
+            }
+        }
+    }
+
+    public getBuildDiagnostics(uri: vscode.Uri): readonly vscode.Diagnostic[] {
+        return this.buildDiagnosticCollection.get(uri) ?? [];
+    }
+
+    public dispose(): void {
+        this.diagnosticCollection.dispose();
+        this.buildDiagnosticCollection.dispose();
+    }
+
     private getObjName(document: vscode.TextDocument): string {
         return GxUriParser.getObjectName(document.uri);
     }
@@ -132,6 +179,8 @@ export class GxDiagnosticProvider {
     }
 
     public subscribeToEvents(context: vscode.ExtensionContext): void {
+        context.subscriptions.push(this.diagnosticCollection);
+        context.subscriptions.push(this.buildDiagnosticCollection);
         context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(doc => this.refreshDiagnostics(doc)));
         context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(doc => this.refreshDiagnostics(doc)));
         
