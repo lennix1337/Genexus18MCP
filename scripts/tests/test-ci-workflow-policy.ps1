@@ -531,21 +531,138 @@ $guardedCargo = $mergedCargo -replace '(?m)^(          cargo clippy [^\r\n]+)\r?
 Assert-Policy ($guardedCargo -ne $mergedCargo) 'mutation setup: the exit-code check was not added.'
 Assert-Policy (@(Test-NativeCommandExitCodes $guardedCargo).Count -eq 0) 'an explicit $LASTEXITCODE check after the first cargo command must satisfy the rule.'
 
-# Publication workflow: gate precedes every trust decision, and nothing can bypass it.
-$gateIndex = $release.IndexOf('name: Verify release commit identity and required checks')
-Assert-Policy ($gateIndex -ge 0) 'release.yml must verify the release commit identity and required checks.'
-foreach ($later in @('name: Upgrade npm for Trusted Publishing', 'name: Download release artifacts', 'name: Publish to npm with provenance')) {
-    Assert-Policy ($release.IndexOf($later) -gt $gateIndex) "the gate must precede '$later'."
+# Publication workflow: gate precedes every trust decision, nothing can bypass it,
+# no `${{ ... }}` expression is interpolated inside any `run:` block, and only the
+# downstream `publish` job holds `id-token: write` after `needs: [verify]`.
+function Get-StepRawRunLines([string]$Step) {
+    $lines = @($Step -split '\r?\n')
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -notmatch '^        run:\s*(?<inline>.*)$') { continue }
+        $inline = $Matches['inline'].Trim()
+        $body = @()
+        if ($inline -and $inline -notmatch '^[|>][-+]?$') { $body += $inline }
+        for ($j = $i + 1; $j -lt $lines.Count; $j++) {
+            if ($lines[$j].Trim() -and $lines[$j] -notmatch '^          ') { break }
+            $body += $lines[$j]
+        }
+        return @($body)
+    }
+    return @()
 }
-Assert-Policy ($release.IndexOf('name: Resolve release commit') -lt $gateIndex) 'the gate must run on the resolved release commit.'
-Assert-Policy ($release -match 'verify-release-commit\.ps1') 'release.yml must call verify-release-commit.ps1.'
-Assert-Policy ($release -match '(?m)^  checks: read\s*$') 'release.yml needs checks: read to read the commit check runs.'
-Assert-Policy ($release -match '(?ms)fetch-depth:\s*0') 'the release checkout needs full history for the main-ancestry proof.'
+
+function Test-ReleaseWorkflowExpressions([string]$Workflow) {
+    $errors = @()
+    foreach ($step in (Get-WorkflowSteps $Workflow)) {
+        $name = [regex]::Match($step, '(?m)^name:\s*(?<n>.+?)\s*$').Groups['n'].Value
+        foreach ($line in (Get-StepRawRunLines $step)) {
+            if ($line -match '\$\{\{') {
+                $errors += "step '$name' interpolates a GitHub expression inside run: $($line.Trim())"
+            }
+        }
+    }
+    return $errors
+}
+
+function Test-ReleaseWorkflowPermissions([string]$Workflow) {
+    $errors = @()
+    $jobsIndex = $Workflow.IndexOf("`njobs:")
+    if ($jobsIndex -lt 0) { return @('release.yml has no jobs section') }
+    $header = $Workflow.Substring(0, $jobsIndex)
+    $rootPerms = [regex]::Match($header, '(?ms)^permissions:\s*\r?\n(?<body>(?:  [^\r\n]+\r?\n?)*)')
+    if (-not $rootPerms.Success) {
+        $errors += 'release.yml must declare top-level permissions'
+    } else {
+        $rootBody = $rootPerms.Groups['body'].Value
+        if ($rootBody -match '(?m)^  id-token\s*:') { $errors += 'top-level permissions must not grant id-token' }
+        if ($rootBody -match '(?m)^  [A-Za-z0-9_-]+:\s*write\s*$') { $errors += 'top-level permissions must be read-only' }
+        if ($rootBody -notmatch '(?m)^  contents:\s*read\s*$') { $errors += 'top-level permissions must grant contents: read' }
+    }
+
+    $jobs = Get-JobNames $Workflow
+    foreach ($job in $jobs) {
+        $block = Get-JobBlock $Workflow $job
+        if ($job -ne 'publish' -and $block -match '(?m)^\s*id-token:\s*write\s*$') {
+            $errors += "job $job must not grant id-token: write"
+        }
+    }
+
+    $verifyJob = Get-JobBlock $Workflow 'verify'
+    if ($null -eq $verifyJob) {
+        $errors += 'job verify is missing'
+    } else {
+        $verifyPerms = [regex]::Match($verifyJob, '(?ms)^    permissions:\s*\r?\n(?<body>(?:      [^\r\n]+\r?\n?)*)')
+        if (-not $verifyPerms.Success) {
+            $errors += 'verify job must declare permissions'
+        } else {
+            $vp = $verifyPerms.Groups['body'].Value
+            if ($vp -notmatch '(?m)^      contents:\s*read\s*$') { $errors += 'verify job needs contents: read' }
+            if ($vp -notmatch '(?m)^      checks:\s*read\s*$') { $errors += 'verify job needs checks: read' }
+            if ($vp -match '(?m)^      [A-Za-z0-9_-]+:\s*write\s*$') { $errors += 'verify job permissions must be read-only' }
+        }
+    }
+
+    $publishJob = Get-JobBlock $Workflow 'publish'
+    if ($null -eq $publishJob) {
+        $errors += 'job publish is missing'
+    } else {
+        if ((Get-JobNeeds $Workflow 'publish') -notcontains 'verify') {
+            $errors += 'publish job must declare needs: [verify]'
+        }
+        if ($publishJob -notmatch "(?m)^    if:\s*(?:\$\{\{\s*)?needs\.verify\.outputs\.already_published == 'false'(?:\s*\}\})?\s*$") {
+            $errors += "publish job must run only when needs.verify.outputs.already_published == 'false'"
+        }
+        $publishPerms = [regex]::Match($publishJob, '(?ms)^    permissions:\s*\r?\n(?<body>(?:      [^\r\n]+\r?\n?)*)')
+        if (-not $publishPerms.Success) {
+            $errors += 'publish job must declare permissions'
+        } else {
+            $pp = $publishPerms.Groups['body'].Value
+            if ($pp -notmatch '(?m)^      contents:\s*read\s*$') { $errors += 'publish job needs contents: read' }
+            if ($pp -notmatch '(?m)^      id-token:\s*write\s*$') { $errors += 'publish job needs id-token: write' }
+        }
+    }
+    return $errors
+}
+
+Assert-Policy (@(Test-ReleaseWorkflowExpressions $release).Count -eq 0) ('release.yml expressions: ' + (@(Test-ReleaseWorkflowExpressions $release) -join '; '))
+Assert-Policy (@(Test-ReleaseWorkflowPermissions $release).Count -eq 0) ('release.yml permissions: ' + (@(Test-ReleaseWorkflowPermissions $release) -join '; '))
+
+# Mutations: expression-binding and OIDC isolation checks must be able to fail.
+$exprInRun = $release -replace 'TAG="\$RAW_TAG"', 'TAG="${{ github.event.release.tag_name || inputs.tag }}"'
+Assert-Policy ($exprInRun -ne $release) 'mutation setup: expression was not reintroduced into run:.'
+Assert-Policy (@(Test-ReleaseWorkflowExpressions $exprInRun).Count -gt 0) 'direct ${{ ... }} interpolation inside a release.yml run: block was not detected.'
+
+$rootIdToken = $release -replace '(?m)^(permissions:\r?\n  contents: read\r?\n)', "`$1  id-token: write`n"
+Assert-Policy ($rootIdToken -ne $release) 'mutation setup: root id-token: write was not added.'
+Assert-Policy (@(Test-ReleaseWorkflowPermissions $rootIdToken) -contains 'top-level permissions must not grant id-token') 'top-level id-token: write was not detected.'
+
+$verifyIdToken = $release -replace '(?m)^(      checks: read\r?\n)', "`$1      id-token: write`n"
+Assert-Policy ($verifyIdToken -ne $release) 'mutation setup: verify id-token: write was not added.'
+Assert-Policy (@(Test-ReleaseWorkflowPermissions $verifyIdToken) -contains 'job verify must not grant id-token: write') 'id-token: write on verify job was not detected.'
+
+$publishNoNeeds = $release -replace '(?m)^    needs: \[verify\]\r?\n', ''
+Assert-Policy ($publishNoNeeds -ne $release) 'mutation setup: publish needs: [verify] was not removed.'
+Assert-Policy (@(Test-ReleaseWorkflowPermissions $publishNoNeeds) -contains 'publish job must declare needs: [verify]') 'publish job without needs: [verify] was not detected.'
+
+$publishUnconditional = $release -replace "(?m)^    if: \$\{\{ needs\.verify\.outputs\.already_published == 'false' \}\}\r?\n", ''
+Assert-Policy ($publishUnconditional -ne $release) 'mutation setup: publish already_published guard was not removed.'
+Assert-Policy (@(Test-ReleaseWorkflowPermissions $publishUnconditional) -contains "publish job must run only when needs.verify.outputs.already_published == 'false'") 'publish job without already_published guard was not detected.'
+
+$verifyJobBlock = Get-JobBlock $release 'verify'
+$publishJobBlock = Get-JobBlock $release 'publish'
+$gateIndex = $verifyJobBlock.IndexOf('name: Verify release commit identity and required checks')
+Assert-Policy ($gateIndex -ge 0) 'release.yml verify job must verify the release commit identity and required checks.'
+Assert-Policy ($verifyJobBlock.IndexOf('name: Resolve release commit') -lt $gateIndex) 'the gate must run on the resolved release commit.'
+Assert-Policy ($verifyJobBlock.IndexOf('name: Download release artifacts') -gt $gateIndex) "the gate must precede 'name: Download release artifacts'."
+Assert-Policy ($verifyJobBlock -match 'verify-release-commit\.ps1') 'release.yml verify job must call verify-release-commit.ps1.'
+Assert-Policy ($verifyJobBlock -match '(?ms)fetch-depth:\s*0') 'the release verify checkout needs full history for the main-ancestry proof.'
+Assert-Policy ($publishJobBlock.IndexOf('name: Upgrade npm for Trusted Publishing') -ge 0) 'release.yml publish job must upgrade npm for Trusted Publishing.'
+Assert-Policy ($publishJobBlock.IndexOf('name: Publish to npm with provenance') -gt $publishJobBlock.IndexOf('name: Upgrade npm for Trusted Publishing')) 'publish job must upgrade npm before publishing with provenance.'
 $dispatchInputs = [regex]::Match($release, '(?ms)workflow_dispatch:\s*\n\s*inputs:\s*\n(?<body>.*?)(?=^permissions:)').Groups['body'].Value
 $inputNames = @([regex]::Matches($dispatchInputs, '(?m)^      ([A-Za-z0-9_-]+):\s*$') | ForEach-Object { $_.Groups[1].Value })
 Assert-Policy ($inputNames.Count -gt 0 -and (@($inputNames | Where-Object { $_ -ne 'tag' }).Count -eq 0)) "workflow_dispatch may only accept the tag (found: $($inputNames -join ', ')); no skip/force/bypass input."
-$gateBlock = $release.Substring($gateIndex, $release.IndexOf('name: Upgrade npm for Trusted Publishing') - $gateIndex)
-Assert-Policy ($gateBlock -notmatch '(?m)^\s*if:') 'the release gate step must be unconditional.'
+$gateStep = @(Get-WorkflowSteps $verifyJobBlock | Where-Object { $_ -match '(?m)^name:\s*Verify release commit identity and required checks\s*$' })
+Assert-Policy ($gateStep.Count -eq 1) 'release.yml verify job must define exactly one commit gate step.'
+Assert-Policy ($gateStep[0] -notmatch '(?m)^\s*if:') 'the release gate step must be unconditional.'
 $verifier = Get-Content -LiteralPath (Join-Path $ciScripts 'verify-release-commit.ps1') -Raw
 Assert-Policy ($verifier -notmatch '(?i)\b(skip|bypass|force|override)\b\s*[\]=)]') 'the release verifier must not expose a bypass switch.'
 
