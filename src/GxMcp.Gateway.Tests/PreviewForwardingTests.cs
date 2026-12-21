@@ -21,6 +21,9 @@ namespace GxMcp.Gateway.Tests
         private static readonly HashSet<string> GatewayOwnedPreviews = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "genexus_connection_recover:journal_repair",
+            // KbCreateHelper builds the preview (plan only, no files) inside the gateway; the
+            // Worker is never involved in creating a KB.
+            "genexus_kb:create",
             // The gateway handles dryRun itself (the Worker is only asked to certify a read,
             // never to preview or apply anything).
             "genexus_connection_recover:recovery_read_complete"
