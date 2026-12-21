@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Replaced unfiltered `Objects.GetAll()` full-Knowledge-Base scans on the `SdkWorker` STA thread in `StructureService` (`CaptureSubtypeGroups`, `CaptureGlobalAttributeIds`, `RemoveOrphanedGlobalAttributes`), `ModuleService` (`CountModules`, `ListModules`), and `DesignSystemService` (`Run`) with type-filtered `Objects.GetAll(typeGuid)` / `Objects.Get(typeGuid, name)` SDK queries (preserving `GXMCP_SDK_EV3` compatibility when `DesignSystem` resolves to `Guid.Empty`), and deferred `CaptureTransactionSnapshot` in `UpdateVisualStructure` until after `expectedVersion` and `dryRun` checks.
 - **Nexus IDE bulk full-KB catalog materialization and bounded fallback.** `GxShadowService.materializeWorkspaceWithProgress` now paginates unfiltered `genexus_list_objects` sweeps sequentially (adapting page size downward on `ResponseSizeGuard` cap responses and falling back to `browseObjects` when unavailable, partial, `IndexNotReady`, empty, or failing) and reconstructs the local mirror in topological parent-before-child order, reducing startup and recovery round-trips from `O(C)` containers to `O(N / pageSize)` pages. `GxFileSystemProvider.browseObjects` now guards `loadRootFallback` to run at most once per invocation, runs typed fallback queries through a bounded-concurrency worker pool (cap 4), and propagates optional `AbortSignal` / `vscode.CancellationToken` cancellation across `materializeWorkspaceWithProgress`, `listObjects`, and `browseObjects`.
 
 ### Fixed
@@ -16,6 +17,8 @@
 - **Nexus IDE `StructureView` sticky header no longer obscures focused table controls.** Added a `scroll-padding-top: var(--nexus-scroll-padding-top, 0px)` hook to `.webview-main` in `webviewHtml.ts`, set a `40px` fallback on `.table-container` in `StructureView.ts`, and dynamically sync `--nexus-scroll-padding-top` to the rendered `thead` height (+4px buffer) via `ResizeObserver` and `window` `resize` updates so keyboard reverse tabbing and programmatic focus restoration keep controls visible below the sticky header (WCAG 2.2 SC 2.4.11).
 
 ### Internal
+
+- Removed 17 unreferenced `GxMcp.Worker` source files (2,377 LOC), 9 dead-only worker test files, and dead test cases/references in 5 mixed test files and `scripts/coverage/worker.runsettings`, preserving all active worker services and their unit tests.
 
 ## v4.10.0 - 2026-12-19
 
