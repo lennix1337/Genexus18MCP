@@ -11,6 +11,7 @@ namespace GxMcp.Worker.Services
     {
         void ValidateDestination();
         ModuleInstallSnapshot Read(ModuleInstallPackage package);
+        IReadOnlyList<ModuleInstallSnapshot> ReadAll(IReadOnlyList<ModuleInstallPackage> packages);
         bool Install(ModuleInstallPackage package);
     }
 
@@ -38,7 +39,8 @@ namespace GxMcp.Worker.Services
             {
                 backend.ValidateDestination();
                 stage = "readBefore";
-                for (int i = 0; i < packages.Count; i++) baseline[i] = current[i] = Read(backend, packages[i]);
+                var initial = ReadBatch(backend, packages);
+                for (int i = 0; i < packages.Count; i++) baseline[i] = current[i] = initial[i];
                 for (int i = 0; i < packages.Count; i++)
                 {
                     if (!string.IsNullOrEmpty(current[i].Conflict))
@@ -53,17 +55,15 @@ namespace GxMcp.Worker.Services
                     // Validate even a no-op: a stale destination must never be reported as verified.
                     stage = "recheck";
                     backend.ValidateDestination();
+                    var rechecked = ReadBatch(backend, packages);
+                    bool concurrentChange = false;
                     for (int j = 0; j < packages.Count; j++)
                     {
-                        ModuleInstallSnapshot fresh = Read(backend, packages[j]);
-                        if (!Equivalent(current[j], fresh))
-                        {
-                            current[j] = fresh;
-                            ReadAll(backend, packages, current);
-                            return Receipt("ModuleInstallConcurrentChange", false, false, packages, baseline, current, attempted, stage);
-                        }
-                        current[j] = fresh;
+                        if (!Equivalent(current[j], rechecked[j])) concurrentChange = true;
+                        current[j] = rechecked[j];
                     }
+                    if (concurrentChange)
+                        return Receipt("ModuleInstallConcurrentChange", false, false, packages, baseline, current, attempted, stage);
                     if (current[i].MatchesPackage) continue;
                     stage = "install";
                     writeAttempted = true;
@@ -97,25 +97,42 @@ namespace GxMcp.Worker.Services
             }
         }
 
-        private static ModuleInstallSnapshot Read(IModuleInstallBackend backend, ModuleInstallPackage package)
+        private static ModuleInstallSnapshot[] ReadBatch(IModuleInstallBackend backend, IReadOnlyList<ModuleInstallPackage> packages)
         {
-            ModuleInstallSnapshot result = backend.Read(package);
-            if (result?.Inventory == null) throw new InvalidOperationException("An independent inventory is required.");
-            // Freeze SDK-backed/dynamic data before the next operation.
-            return new ModuleInstallSnapshot { ModuleExists = result.ModuleExists, Version = result.Version,
-                MatchesPackage = result.ModuleExists && result.Version == package.Metadata.Version && result.MatchesPackage && string.IsNullOrEmpty(result.Conflict),
-                Conflict = result.Conflict, Inventory = (JObject)result.Inventory.DeepClone() };
+            IReadOnlyList<ModuleInstallSnapshot> results = backend.ReadAll(packages);
+            if (results == null || results.Count != packages.Count)
+                throw new InvalidOperationException("An independent inventory is required.");
+            var frozen = new ModuleInstallSnapshot[packages.Count];
+            for (int i = 0; i < packages.Count; i++)
+            {
+                ModuleInstallSnapshot result = results[i];
+                if (result?.Inventory == null) throw new InvalidOperationException("An independent inventory is required.");
+                // Freeze SDK-backed/dynamic data before the next operation.
+                frozen[i] = new ModuleInstallSnapshot
+                {
+                    ModuleExists = result.ModuleExists,
+                    Version = result.Version,
+                    MatchesPackage = result.ModuleExists && result.Version == packages[i].Metadata.Version && result.MatchesPackage && string.IsNullOrEmpty(result.Conflict),
+                    Conflict = result.Conflict,
+                    Inventory = (JObject)result.Inventory.DeepClone()
+                };
+            }
+            return frozen;
         }
 
         private static bool ReadAll(IModuleInstallBackend backend, IReadOnlyList<ModuleInstallPackage> packages, ModuleInstallSnapshot[] destination)
         {
-            bool known = true;
-            for (int i = 0; i < packages.Count; i++)
+            try
             {
-                try { destination[i] = Read(backend, packages[i]); }
-                catch { destination[i] = null; known = false; }
+                var snapshots = ReadBatch(backend, packages);
+                for (int i = 0; i < packages.Count; i++) destination[i] = snapshots[i];
+                return true;
             }
-            return known;
+            catch
+            {
+                for (int i = 0; i < packages.Count; i++) destination[i] = null;
+                return false;
+            }
         }
 
         private static bool Equivalent(ModuleInstallSnapshot left, ModuleInstallSnapshot right) =>

@@ -52,78 +52,281 @@ namespace GxMcp.Worker.Services
 
         public ModuleInstallSnapshot Read(ModuleInstallPackage package)
         {
-            ValidateDestination();
-            // Query the SDK again, not the search index or the install boolean.
-            var all = model.Objects.GetAll().OfType<KBObject>().ToList();
-            var id = Guid.Parse(package.Metadata.ID);
-            var plannedIds = new HashSet<Guid>(package.Objects.Select(o => o.Guid));
-            for (int i = 0; i < all.Count; i++)
-                if (plannedIds.Contains(all[i].Guid) || BelongsTo(all[i], id))
-                    all[i] = Helpers.EventsSaveIsolation.Fresh(kb, all[i].Guid);
-            var module = all.FirstOrDefault(o => o.Guid == id) as Module;
-            var inventory = new JArray();
-            var missing = new JArray();
-            bool matches = module != null && module.IsInterface;
-            string conflict = null;
-            foreach (var expected in package.Objects)
-            {
-                var obj = all.FirstOrDefault(o => o.Guid == expected.Guid);
-                if (obj == null)
-                {
-                    missing.Add(new JObject { ["guid"] = expected.Guid.ToString(), ["name"] = expected.Name });
-                    matches = false;
-                    if (all.Any(o => o.Name == expected.SimpleName && o.Key.Type == expected.TypeGuid
-                        && (o.Parent?.Guid == id || expected.Guid == id))) conflict = "ModuleObjectNameConflict";
-                    continue;
-                }
-                if (obj.Name != expected.SimpleName || obj.Key.Type != expected.TypeGuid
-                    || (expected.Name.Contains(".") && obj.QualifiedName?.ToString() != expected.Name)
-                    || (expected.Guid != id && !BelongsTo(obj, id)))
-                { matches = false; conflict = "ModuleObjectIdentityConflict"; }
-                if (module == null) conflict = "ModulePartialInventoryConflict";
-                inventory.Add(Describe(obj));
-            }
-            // Include unexpected descendants so concurrent additions and partial imports
-            // cannot disappear from the receipt.
-            foreach (var extra in all.Where(o => !plannedIds.Contains(o.Guid) && BelongsTo(o, id)).OrderBy(o => o.Guid))
-            {
-                inventory.Add(Describe(extra));
-                matches = false;
-                conflict = "ModuleUnexpectedObjects";
-            }
-            var dependencies = new JArray();
-            if (module != null)
-            {
-                var content = module.Parts.Get<ModuleContentPart>();
-                var observed = (content?.ExportDependencies ?? Enumerable.Empty<PackagedModuleDependency>()).ToList();
-                foreach (var dep in observed.OrderBy(d => d.Guid))
-                    dependencies.Add(new JObject { ["guid"] = dep.Guid.ToString(), ["name"] = dep.Name,
-                        ["version"] = dep.Version, ["minimumVersion"] = dep.MinimumVersion, ["maximumVersion"] = dep.MaximumVersion });
-                matches &= observed.Count == package.Metadata.Dependencies.Count()
-                    && package.Metadata.Dependencies.All(d => observed.Any(o => o.Guid == d.Guid && o.Name == d.Name
-                        && o.Version == d.Version && (o.MinimumVersion ?? "") == (d.MinimumVersion ?? "")
-                        && (o.MaximumVersion ?? "") == (d.MaximumVersion ?? "")));
-            }
-            string installedVersion = module?.GetPropertyValue<string>("ModuleVersion");
-            var outsidePlan = all.Where(o => !plannedObjects.Contains(o.Guid)).ToList();
-            matches &= string.Equals(installedVersion, package.Metadata.Version, StringComparison.Ordinal);
-            return new ModuleInstallSnapshot
-            {
-                ModuleExists = module != null, Version = installedVersion,
-                MatchesPackage = matches, Conflict = conflict,
-                Inventory = new JObject { ["scope"] = "planned objects and module descendants", ["version"] = installedVersion,
-                    ["objects"] = inventory, ["missingObjects"] = missing, ["dependencies"] = dependencies,
-                    ["outsidePlanObjectCount"] = outsidePlan.Count,
-                    ["outsidePlanLatestUpdate"] = outsidePlan.Count == 0 ? null : outsidePlan.Max(o => o.LastUpdate).ToUniversalTime().ToString("O") }
-            };
+            if (package == null) throw new ArgumentNullException(nameof(package));
+            return ReadAll(new[] { package })[0];
         }
 
-        private static bool BelongsTo(KBObject obj, Guid module)
+        public IReadOnlyList<ModuleInstallSnapshot> ReadAll(IReadOnlyList<ModuleInstallPackage> packages)
         {
-            var seen = new HashSet<Guid>();
-            for (var parent = obj.Parent; parent != null && seen.Add(parent.Guid); parent = parent.Parent)
-                if (parent.Guid == module) return true;
+            if (packages == null) throw new ArgumentNullException(nameof(packages));
+            ValidateDestination();
+            if (packages.Count == 0) return Array.Empty<ModuleInstallSnapshot>();
+            // Query the SDK again, not the search index or the install boolean.
+            var all = model.Objects.GetAll().OfType<KBObject>().ToList();
+            var targetModuleIds = new HashSet<Guid>();
+            var batchPlannedIds = new HashSet<Guid>();
+            for (int i = 0; i < packages.Count; i++)
+            {
+                targetModuleIds.Add(Guid.Parse(packages[i].Metadata.ID));
+                foreach (var expected in packages[i].Objects)
+                    batchPlannedIds.Add(expected.Guid);
+            }
+            var preFreshAncestry = new Dictionary<Guid, Guid[]>();
+            var chain = new List<KBObject>(8);
+            var visiting = new HashSet<Guid>();
+            for (int i = 0; i < all.Count; i++)
+            {
+                KBObject obj = all[i];
+                if (batchPlannedIds.Contains(obj.Guid)
+                    || ResolveAncestorModules(obj, o => o.Guid, o => o.Parent, targetModuleIds, preFreshAncestry, chain, visiting).Length > 0)
+                {
+                    all[i] = Helpers.EventsSaveIsolation.Fresh(kb, obj.Guid);
+                }
+            }
+            return BuildSnapshots(
+                all,
+                packages,
+                plannedObjects,
+                o => o.Guid,
+                o => o.Parent,
+                o => o.Name,
+                o => o.Key.Type,
+                o => o.LastUpdate,
+                Describe,
+                o => o.QualifiedName?.ToString(),
+                o => o is Module,
+                o => o is Module m && m.IsInterface,
+                o => (o as Module)?.GetPropertyValue<string>("ModuleVersion"),
+                o => (o as Module)?.Parts.Get<ModuleContentPart>()?.ExportDependencies);
+        }
+
+        internal static ModuleInstallSnapshot[] BuildSnapshots<T>(
+            IReadOnlyList<T> all,
+            IReadOnlyList<ModuleInstallPackage> packages,
+            HashSet<Guid> plannedObjects,
+            Func<T, Guid> getGuid,
+            Func<T, T> getParent,
+            Func<T, string> getName,
+            Func<T, Guid> getTypeGuid,
+            Func<T, DateTime> getLastUpdate,
+            Func<T, JObject> describe,
+            Func<T, string> getQualifiedName,
+            Func<T, bool> isModule,
+            Func<T, bool> isInterface,
+            Func<T, string> getInstalledVersion,
+            Func<T, IEnumerable<PackagedModuleDependency>> getExportDependencies) where T : class
+        {
+            int packageCount = packages.Count;
+            var packageIds = new Guid[packageCount];
+            var targetModuleIds = new HashSet<Guid>();
+            var targetRootTypeGuids = new HashSet<Guid>();
+            var descendantsByModule = new Dictionary<Guid, List<T>>(packageCount);
+            for (int p = 0; p < packageCount; p++)
+            {
+                Guid id = Guid.Parse(packages[p].Metadata.ID);
+                packageIds[p] = id;
+                targetModuleIds.Add(id);
+                if (!descendantsByModule.ContainsKey(id))
+                    descendantsByModule[id] = new List<T>();
+                foreach (var expected in packages[p].Objects)
+                {
+                    if (expected.Guid == id)
+                        targetRootTypeGuids.Add(expected.TypeGuid);
+                }
+            }
+
+            var byGuid = new Dictionary<Guid, T>(all.Count);
+            var byNameType = new HashSet<NameTypeKey>();
+            var byParentNameType = new HashSet<ParentNameTypeKey>();
+            var ancestryCache = new Dictionary<Guid, Guid[]>();
+            var chain = new List<T>(8);
+            var visiting = new HashSet<Guid>();
+            int outsidePlanCount = 0;
+            DateTime outsidePlanLatestUpdate = DateTime.MinValue;
+
+            for (int i = 0; i < all.Count; i++)
+            {
+                T obj = all[i];
+                Guid guid = getGuid(obj);
+                if (!byGuid.ContainsKey(guid))
+                    byGuid[guid] = obj;
+
+                string name = getName(obj);
+                Guid typeGuid = getTypeGuid(obj);
+                if (targetRootTypeGuids.Contains(typeGuid))
+                    byNameType.Add(new NameTypeKey(name, typeGuid));
+
+                T parent = getParent(obj);
+                if (parent != null)
+                {
+                    Guid parentGuid = getGuid(parent);
+                    if (targetModuleIds.Contains(parentGuid))
+                        byParentNameType.Add(new ParentNameTypeKey(parentGuid, name, typeGuid));
+                }
+
+                Guid[] ancestors = ResolveAncestorModules(obj, getGuid, getParent, targetModuleIds, ancestryCache, chain, visiting);
+                for (int a = 0; a < ancestors.Length; a++)
+                    descendantsByModule[ancestors[a]].Add(obj);
+
+                if (!plannedObjects.Contains(guid))
+                {
+                    outsidePlanCount++;
+                    DateTime lastUpdate = getLastUpdate(obj);
+                    if (outsidePlanCount == 1 || lastUpdate > outsidePlanLatestUpdate)
+                        outsidePlanLatestUpdate = lastUpdate;
+                }
+            }
+
+            string outsidePlanLatestUpdateText = outsidePlanCount == 0
+                ? null
+                : outsidePlanLatestUpdate.ToUniversalTime().ToString("O");
+
+            var snapshots = new ModuleInstallSnapshot[packageCount];
+            for (int p = 0; p < packageCount; p++)
+            {
+                ModuleInstallPackage package = packages[p];
+                Guid id = packageIds[p];
+                var plannedIds = new HashSet<Guid>(package.Objects.Select(o => o.Guid));
+                byGuid.TryGetValue(id, out T moduleObj);
+                bool moduleExists = moduleObj != null && isModule(moduleObj);
+                var inventory = new JArray();
+                var missing = new JArray();
+                bool matches = moduleExists && isInterface(moduleObj);
+                string conflict = null;
+
+                foreach (var expected in package.Objects)
+                {
+                    if (!byGuid.TryGetValue(expected.Guid, out T obj))
+                    {
+                        missing.Add(new JObject { ["guid"] = expected.Guid.ToString(), ["name"] = expected.Name });
+                        matches = false;
+                        bool nameConflict = expected.Guid == id
+                            ? byNameType.Contains(new NameTypeKey(expected.SimpleName, expected.TypeGuid))
+                            : byParentNameType.Contains(new ParentNameTypeKey(id, expected.SimpleName, expected.TypeGuid));
+                        if (nameConflict) conflict = "ModuleObjectNameConflict";
+                        continue;
+                    }
+                    if (getName(obj) != expected.SimpleName || getTypeGuid(obj) != expected.TypeGuid
+                        || (expected.Name != null && expected.Name.Contains(".") && getQualifiedName(obj) != expected.Name)
+                        || (expected.Guid != id && !ContainsGuid(ResolveAncestorModules(obj, getGuid, getParent, targetModuleIds, ancestryCache, chain, visiting), id)))
+                    { matches = false; conflict = "ModuleObjectIdentityConflict"; }
+                    if (!moduleExists) conflict = "ModulePartialInventoryConflict";
+                    inventory.Add(describe(obj));
+                }
+
+                // Include unexpected descendants so concurrent additions and partial imports
+                // cannot disappear from the receipt.
+                List<T> moduleDescendants = descendantsByModule[id];
+                foreach (var extra in moduleDescendants.Where(o => !plannedIds.Contains(getGuid(o))).OrderBy(getGuid))
+                {
+                    inventory.Add(describe(extra));
+                    matches = false;
+                    conflict = "ModuleUnexpectedObjects";
+                }
+
+                var dependencies = new JArray();
+                if (moduleExists)
+                {
+                    var observed = (getExportDependencies(moduleObj) ?? Enumerable.Empty<PackagedModuleDependency>()).ToList();
+                    foreach (var dep in observed.OrderBy(d => d.Guid))
+                        dependencies.Add(new JObject { ["guid"] = dep.Guid.ToString(), ["name"] = dep.Name,
+                            ["version"] = dep.Version, ["minimumVersion"] = dep.MinimumVersion, ["maximumVersion"] = dep.MaximumVersion });
+                    matches &= observed.Count == package.Metadata.Dependencies.Count()
+                        && package.Metadata.Dependencies.All(d => observed.Any(o => o.Guid == d.Guid && o.Name == d.Name
+                            && o.Version == d.Version && (o.MinimumVersion ?? "") == (d.MinimumVersion ?? "")
+                            && (o.MaximumVersion ?? "") == (d.MaximumVersion ?? "")));
+                }
+
+                string installedVersion = moduleExists ? getInstalledVersion(moduleObj) : null;
+                matches &= string.Equals(installedVersion, package.Metadata.Version, StringComparison.Ordinal);
+                snapshots[p] = new ModuleInstallSnapshot
+                {
+                    ModuleExists = moduleExists, Version = installedVersion,
+                    MatchesPackage = matches, Conflict = conflict,
+                    Inventory = new JObject { ["scope"] = "planned objects and module descendants", ["version"] = installedVersion,
+                        ["objects"] = inventory, ["missingObjects"] = missing, ["dependencies"] = dependencies,
+                        ["outsidePlanObjectCount"] = outsidePlanCount,
+                        ["outsidePlanLatestUpdate"] = outsidePlanLatestUpdateText }
+                };
+            }
+
+            return snapshots;
+        }
+
+        private static Guid[] ResolveAncestorModules<T>(
+            T obj,
+            Func<T, Guid> getGuid,
+            Func<T, T> getParent,
+            HashSet<Guid> targetModuleIds,
+            Dictionary<Guid, Guid[]> cache,
+            List<T> chain,
+            HashSet<Guid> visiting) where T : class
+        {
+            T parent = getParent(obj);
+            if (parent == null) return Array.Empty<Guid>();
+            Guid parentGuid = getGuid(parent);
+            if (cache.TryGetValue(parentGuid, out Guid[] cached))
+                return cached;
+
+            chain.Clear();
+            visiting.Clear();
+            Guid[] tail = Array.Empty<Guid>();
+            for (T cursor = parent; cursor != null; cursor = getParent(cursor))
+            {
+                Guid cursorGuid = getGuid(cursor);
+                if (cache.TryGetValue(cursorGuid, out Guid[] existing))
+                {
+                    tail = existing;
+                    break;
+                }
+                if (!visiting.Add(cursorGuid))
+                    break;
+                chain.Add(cursor);
+            }
+
+            Guid[] current = tail;
+            for (int k = chain.Count - 1; k >= 0; k--)
+            {
+                Guid stepGuid = getGuid(chain[k]);
+                if (targetModuleIds.Contains(stepGuid) && !ContainsGuid(current, stepGuid))
+                {
+                    var expanded = new Guid[current.Length + 1];
+                    Array.Copy(current, expanded, current.Length);
+                    expanded[current.Length] = stepGuid;
+                    current = expanded;
+                }
+                cache[stepGuid] = current;
+            }
+
+            return current;
+        }
+
+        private static bool ContainsGuid(Guid[] values, Guid target)
+        {
+            for (int i = 0; i < values.Length; i++)
+                if (values[i] == target) return true;
             return false;
+        }
+
+        private readonly struct NameTypeKey : IEquatable<NameTypeKey>
+        {
+            private readonly string name;
+            private readonly Guid typeGuid;
+            internal NameTypeKey(string name, Guid typeGuid) { this.name = name; this.typeGuid = typeGuid; }
+            public bool Equals(NameTypeKey other) => string.Equals(name, other.name, StringComparison.Ordinal) && typeGuid == other.typeGuid;
+            public override bool Equals(object obj) => obj is NameTypeKey other && Equals(other);
+            public override int GetHashCode() => unchecked(((name != null ? StringComparer.Ordinal.GetHashCode(name) : 0) * 397) ^ typeGuid.GetHashCode());
+        }
+
+        private readonly struct ParentNameTypeKey : IEquatable<ParentNameTypeKey>
+        {
+            private readonly Guid parentGuid;
+            private readonly string name;
+            private readonly Guid typeGuid;
+            internal ParentNameTypeKey(Guid parentGuid, string name, Guid typeGuid) { this.parentGuid = parentGuid; this.name = name; this.typeGuid = typeGuid; }
+            public bool Equals(ParentNameTypeKey other) => parentGuid == other.parentGuid && string.Equals(name, other.name, StringComparison.Ordinal) && typeGuid == other.typeGuid;
+            public override bool Equals(object obj) => obj is ParentNameTypeKey other && Equals(other);
+            public override int GetHashCode() => unchecked((((parentGuid.GetHashCode() * 397) ^ (name != null ? StringComparer.Ordinal.GetHashCode(name) : 0)) * 397) ^ typeGuid.GetHashCode());
         }
 
         private static JObject Describe(KBObject obj) => new JObject
@@ -155,15 +358,20 @@ namespace GxMcp.Worker.Services
                     finally
                     {
                         // Refresh objects that exist even if the SDK threw after a partial import.
-                        try
+                        if (index != null)
                         {
-                            var expected = new HashSet<Guid>(package.Objects.Select(o => o.Guid));
-                            foreach (KBObject obj in model.Objects.GetAll())
-                                if (expected.Contains(obj.Guid)) index?.UpdateEntry(obj);
-                        }
-                        catch (Exception ex)
-                        {
-                            Helpers.Logger.Warn("Module inventory index refresh failed (" + ex.GetType().Name + "); SDK readback remains authoritative.");
+                            try
+                            {
+                                foreach (var expected in package.Objects)
+                                {
+                                    KBObject obj = model.Objects.Get(expected.Guid);
+                                    if (obj != null) index.UpdateEntry(obj);
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                Helpers.Logger.Warn("Module inventory index refresh failed (" + ex.GetType().Name + "); SDK readback remains authoritative.");
+                            }
                         }
                     }
                 }
