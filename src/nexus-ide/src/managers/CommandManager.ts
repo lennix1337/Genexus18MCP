@@ -1,3 +1,4 @@
+import * as path from "path";
 import * as vscode from "vscode";
 import { GxFileSystemProvider, TYPE_SUFFIX } from "../gxFileSystem";
 import { GxTreeProvider, GxTreeItem } from "../gxTreeProvider";
