@@ -692,6 +692,17 @@ namespace GxMcp.Gateway
                         }
                         case "create":
                         {
+                            if (ReadOnlyMode.FromEnvironment().Refuses("genexus_kb", args))
+                            {
+                                return BuildToolTextResponse(
+                                    idToken,
+                                    ReadOnlyMode.BuildRefusal("genexus_kb"),
+                                    isError: true,
+                                    "genexus_kb",
+                                    args,
+                                    payloadOwned: true);
+                            }
+
                             var options = new KbCreateHelper.CreateOptions
                             {
                                 Path = args?["path"]?.ToString() ?? string.Empty,
@@ -708,6 +719,48 @@ namespace GxMcp.Gateway
                                 Persist = args?["persist"]?.Value<bool?>() ?? false,
                                 DryRun = args?["dryRun"]?.Value<bool?>() ?? false
                             };
+
+                            if (_activeConfig?.Server?.OpenOnlyConfiguredKbs == true)
+                            {
+                                return BuildToolTextResponse(
+                                    idToken,
+                                    KbAccessPolicy.BuildOpenOnlyConfiguredKbsError(
+                                        _activeConfig,
+                                        requestedPath: string.IsNullOrWhiteSpace(options.Path) ? null : options.Path,
+                                        requestedAlias: options.Alias),
+                                    isError: true,
+                                    "genexus_kb",
+                                    args,
+                                    payloadOwned: true);
+                            }
+
+                            if (!options.DryRun)
+                            {
+                                var writeAllowlist = WriteKbAllowlist.FromEnvironment();
+                                if (writeAllowlist.IsConfigured)
+                                {
+                                    string targetPathForPolicy = options.Path?.Trim() ?? string.Empty;
+                                    if (!string.IsNullOrWhiteSpace(targetPathForPolicy) && Path.IsPathFullyQualified(targetPathForPolicy))
+                                    {
+                                        try { targetPathForPolicy = Path.GetFullPath(targetPathForPolicy); }
+                                        catch { }
+                                    }
+
+                                    if (!writeAllowlist.Allows(targetPathForPolicy))
+                                    {
+                                        return BuildToolTextResponse(
+                                            idToken,
+                                            WriteKbAllowlist.BuildRefusal(
+                                                "genexus_kb",
+                                                string.IsNullOrWhiteSpace(targetPathForPolicy) ? "(no path specified)" : targetPathForPolicy,
+                                                writeAllowlist.Raw),
+                                            isError: true,
+                                            "genexus_kb",
+                                            args,
+                                            payloadOwned: true);
+                                    }
+                                }
+                            }
 
                             payload = await KbCreateHelper.CreateKbAsync(
                                 options,
