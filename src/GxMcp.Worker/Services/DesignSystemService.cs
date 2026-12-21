@@ -1,5 +1,7 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 using Artech.Architecture.Common.Objects;
 using GxMcp.Worker.Compatibility;
@@ -76,19 +78,15 @@ namespace GxMcp.Worker.Services
                 try { dso = _objects?.FindObject(name, "DesignSystem"); } catch { }
                 if (dso == null)
                 {
-                    try
-                    {
-                        foreach (KBObject o in model.Objects.GetAll())
-                        {
-                            if (string.Equals(o?.TypeDescriptor?.Name, "DesignSystem", StringComparison.OrdinalIgnoreCase)
-                                && string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase))
-                            {
-                                dso = o;
-                                if (dso != null) break;
-                            }
-                        }
-                    }
-                    catch { }
+                    Guid typeGuid = ObjectService.ResolveObjectTypeGuid("DesignSystem");
+                    dso = LookupDesignSystem<KBObject>(
+                        name,
+                        typeGuid,
+                        (t, n) => model.Objects.Get(t, n),
+                        t => ((IEnumerable)model.Objects.GetAll(t)).Cast<KBObject>(),
+                        o => o?.TypeDescriptor?.Name,
+                        o => o?.Name,
+                        out _);
                 }
                 if (dso == null)
                     return McpResponse.Err("ObjectNotFound", "Design System Object '" + name + "' not found.", "Check the name (genexus_query type:DesignSystem), or omit name to use the first DSO.", target: name);
@@ -116,15 +114,16 @@ namespace GxMcp.Worker.Services
 
                 if (dso == null)
                 {
-                    try
-                    {
-                        foreach (KBObject o in model.Objects.GetAll())
-                        {
-                            if (string.Equals(o?.TypeDescriptor?.Name, "DesignSystem", StringComparison.OrdinalIgnoreCase))
-                            { dso = o; if (dso != null) { name = o.Name; break; } }
-                        }
-                    }
-                    catch { }
+                    Guid typeGuid = ObjectService.ResolveObjectTypeGuid("DesignSystem");
+                    dso = LookupDesignSystem<KBObject>(
+                        null,
+                        typeGuid,
+                        null,
+                        t => ((IEnumerable)model.Objects.GetAll(t)).Cast<KBObject>(),
+                        o => o?.TypeDescriptor?.Name,
+                        o => o?.Name,
+                        out string resolvedName);
+                    if (dso != null) name = resolvedName;
                 }
 
                 if (dso == null)
@@ -153,6 +152,78 @@ namespace GxMcp.Worker.Services
             {
                 return McpResponse.Err("DesignSystemReadFailed", ex.Message, "Check the worker log for the full stack trace.");
             }
+        }
+
+        internal static T LookupDesignSystem<T>(
+            string name,
+            Guid typeGuid,
+            Func<Guid, string, T> getByName,
+            Func<Guid, IEnumerable<T>> getAllByType,
+            Func<T, string> getTypeName,
+            Func<T, string> getName,
+            out string resolvedName) where T : class
+        {
+            resolvedName = name;
+            if (typeGuid == Guid.Empty) return null;
+
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                if (getByName != null)
+                {
+                    try
+                    {
+                        T direct = getByName(typeGuid, name);
+                        if (direct != null) return direct;
+                    }
+                    catch { }
+                }
+
+                if (getAllByType != null)
+                {
+                    try
+                    {
+                        var candidates = getAllByType(typeGuid);
+                        if (candidates != null)
+                        {
+                            foreach (T candidate in candidates)
+                            {
+                                if (candidate != null
+                                    && string.Equals(getTypeName?.Invoke(candidate), "DesignSystem", StringComparison.OrdinalIgnoreCase)
+                                    && string.Equals(getName?.Invoke(candidate), name, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    return candidate;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                return null;
+            }
+
+            if (getAllByType != null)
+            {
+                try
+                {
+                    var candidates = getAllByType(typeGuid);
+                    if (candidates != null)
+                    {
+                        foreach (T candidate in candidates)
+                        {
+                            if (candidate != null
+                                && string.Equals(getTypeName?.Invoke(candidate), "DesignSystem", StringComparison.OrdinalIgnoreCase))
+                            {
+                                resolvedName = getName?.Invoke(candidate);
+                                return candidate;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return null;
         }
 
         public static Dictionary<string, JObject> ParseDsoTokens(string dsoTokens)

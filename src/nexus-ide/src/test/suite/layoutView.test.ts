@@ -1,9 +1,10 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
+import { messagePage } from "../../utils/webviewHtml";
 import { LayoutView } from "../../webviews/LayoutView";
 
 suite("LayoutView - CSP + sandboxed iframe containment", () => {
-  test("generated OUTER HTML has a CSP meta and wraps the SDK HTML in a sandboxed iframe", () => {
+  test("generated OUTER HTML has a CSP meta, shell landmarks, and wraps the SDK HTML in a sandboxed iframe", () => {
     const panel = vscode.window.createWebviewPanel(
       "gxLayoutTest",
       "Layout Test",
@@ -13,11 +14,32 @@ suite("LayoutView - CSP + sandboxed iframe containment", () => {
 
     try {
       const sdkHtml = "<html><body><h1>Layout &amp; \"quoted\" content</h1></body></html>";
-      const html = LayoutView.buildHtml(panel.webview, sdkHtml);
+      const html = LayoutView.buildHtml(panel.webview, sdkHtml, "Customer");
 
       assert.ok(
         /Content-Security-Policy/.test(html),
         "expected a Content-Security-Policy meta tag in the generated OUTER HTML",
+      );
+      assert.ok(
+        html.includes('<html lang="en">'),
+        "expected <html lang=\"en\"> on LayoutView outer shell",
+      );
+      assert.ok(
+        html.includes("<title>Customer layout preview (read-only)</title>"),
+        "expected descriptive escaped <title> on LayoutView outer shell",
+      );
+      assert.strictEqual(
+        (html.match(/<main\b/g) ?? []).length,
+        1,
+        "expected exactly one <main> landmark in LayoutView outer shell",
+      );
+      assert.ok(
+        /<h1\b[^>]*>Customer layout preview \(read-only\)<\/h1>/.test(html),
+        "expected top-level <h1> in LayoutView outer shell",
+      );
+      assert.ok(
+        /<style\s+nonce="[^"]+">/.test(html),
+        "expected nonce attribute on LayoutView <style> block",
       );
       assert.ok(
         /<iframe[^>]*\bsandbox="[^"]*"/.test(html),
@@ -32,5 +54,15 @@ suite("LayoutView - CSP + sandboxed iframe containment", () => {
     } finally {
       panel.dispose();
     }
+  });
+
+  test("pt-BR loading and error pages emitted via messagePage include full shell metadata", () => {
+    const loading = messagePage("Carregando Layout...", {
+      lang: "pt-BR",
+      title: "Customer - Carregando Layout",
+    });
+    assert.ok(loading.includes('<html lang="pt-BR">'), "expected lang=\"pt-BR\"");
+    assert.ok(loading.includes("<title>Customer - Carregando Layout</title>"), "expected descriptive title");
+    assert.ok(/<main\b[^>]*>[\s\S]*<h1>Carregando Layout\.\.\.<\/h1>[\s\S]*<\/main>/.test(loading), "expected <h1> inside <main>");
   });
 });
