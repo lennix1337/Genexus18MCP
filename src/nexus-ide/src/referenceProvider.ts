@@ -10,7 +10,7 @@ import { isVariableToken, stripVariablePrefix } from "./utils/GxVariableToken";
 const MAX_DEEP_SCAN = 50;
 
 // Keep each batched `genexus_read` at or below the Gateway's `results.Count > 10`
-// array-trimming threshold (`Program.ToolPayload.cs`, `ResultsTrimBudget = 78000`).
+// array-trimming threshold (the Gateway tool payload `ResultsTrimBudget = 78000`).
 const BATCH_READ_CHUNK_SIZE = 10;
 
 // Timeout aligned with fetching up to 10 object sources in one batched MCP call.
