@@ -1,8 +1,10 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -224,7 +226,11 @@ namespace GxMcp.Gateway
         // version so no GitHub API call is needed on the happy path.
         private const string NpmPackage = "genexus-mcp";
 
-        private static string ReleaseUrlFor(string version) => $"https://github.com/{Repo}/releases/tag/v{StripV(version)}";
+        internal static string? ReleaseUrlFor(string? version)
+        {
+            if (!IsValidSemver(version)) return null;
+            return $"https://github.com/{Repo}/releases/tag/v{StripV(version)}";
+        }
 
         private static async Task<(string? version, string? url)> FetchLatestReleaseAsync()
         {
@@ -239,8 +245,8 @@ namespace GxMcp.Gateway
                 if (npmResp.IsSuccessStatusCode)
                 {
                     var tags = JObject.Parse(await npmResp.Content.ReadAsStringAsync());
-                    string npmTag = StripV(tags["latest"]?.ToString() ?? string.Empty);
-                    if (!string.IsNullOrEmpty(npmTag)) return (npmTag, ReleaseUrlFor(npmTag));
+                    string npmTag = StripV((tags["latest"]?.ToString() ?? string.Empty).Trim());
+                    if (IsValidSemver(npmTag)) return (npmTag, ReleaseUrlFor(npmTag));
                 }
             }
             catch (Exception ex)
@@ -257,9 +263,10 @@ namespace GxMcp.Gateway
                 var resp = await gh.GetAsync($"https://api.github.com/repos/{Repo}/releases/latest");
                 if (!resp.IsSuccessStatusCode) return (null, null);
                 var json = JObject.Parse(await resp.Content.ReadAsStringAsync());
-                string tag = StripV(json["tag_name"]?.ToString() ?? string.Empty);
-                string? url = json["html_url"]?.ToString() ?? (string.IsNullOrEmpty(tag) ? null : ReleaseUrlFor(tag));
-                return (string.IsNullOrEmpty(tag) ? null : tag, url);
+                string tag = StripV((json["tag_name"]?.ToString() ?? string.Empty).Trim());
+                if (!IsValidSemver(tag)) return (null, null);
+                string? url = json["html_url"]?.ToString() ?? ReleaseUrlFor(tag);
+                return (tag, url);
             }
             catch (Exception ex)
             {
@@ -301,13 +308,16 @@ namespace GxMcp.Gateway
             return Path.Combine(baseDir, "GenexusMCP", "update-check.json");
         }
 
-        private static CacheEntry? ReadCache()
+        private static CacheEntry? ReadCache() => ReadCacheFromFile(GetCacheFile());
+
+        internal static CacheEntry? ReadCacheFromFile(string file)
         {
             try
             {
-                string file = GetCacheFile();
                 if (!File.Exists(file)) return null;
-                return JsonConvert.DeserializeObject<CacheEntry>(File.ReadAllText(file));
+                var entry = JsonConvert.DeserializeObject<CacheEntry>(File.ReadAllText(file));
+                if (entry == null || !IsValidSemver(entry.LatestVersion)) return null;
+                return entry;
             }
             catch { return null; }
         }
@@ -341,37 +351,103 @@ namespace GxMcp.Gateway
             catch { }
         }
 
-        private static string StripV(string v) => v.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? v.Substring(1) : v;
+        // Strict SemVer 2.0 regex matching cli/lib/update-check.js:L70-L76.
+        // Uses \A...\z and [0-9] to reject trailing newlines and non-ASCII digits.
+        private static readonly Regex StrictSemverRegex = new Regex(
+            @"\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?\z",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        internal static string StripV(string? v)
+        {
+            if (string.IsNullOrEmpty(v)) return string.Empty;
+            return v.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? v.Substring(1) : v;
+        }
+
+        internal static bool IsValidSemver(string? v) => ParseSemver(v) != null;
 
         // Returns >0 if a > b, <0 if a < b, 0 if equal or unparseable.
-        internal static int CompareSemver(string a, string b)
+        internal static int CompareSemver(string? a, string? b)
         {
-            int[]? pa = ParseSemver(a);
-            int[]? pb = ParseSemver(b);
+            ParsedSemver? pa = ParseSemver(a);
+            ParsedSemver? pb = ParseSemver(b);
             if (pa == null || pb == null) return 0;
-            for (int i = 0; i < 3; i++)
+            if (pa.Major != pb.Major) return pa.Major > pb.Major ? 1 : -1;
+            if (pa.Minor != pb.Minor) return pa.Minor > pb.Minor ? 1 : -1;
+            if (pa.Patch != pb.Patch) return pa.Patch > pb.Patch ? 1 : -1;
+
+            if (pa.Prerelease.Length == 0 && pb.Prerelease.Length > 0) return 1;
+            if (pa.Prerelease.Length > 0 && pb.Prerelease.Length == 0) return -1;
+
+            int len = Math.Max(pa.Prerelease.Length, pb.Prerelease.Length);
+            for (int i = 0; i < len; i++)
             {
-                if (pa[i] != pb[i]) return pa[i] > pb[i] ? 1 : -1;
+                if (i >= pa.Prerelease.Length) return -1;
+                if (i >= pb.Prerelease.Length) return 1;
+                string left = pa.Prerelease[i];
+                string right = pb.Prerelease[i];
+                if (string.Equals(left, right, StringComparison.Ordinal)) continue;
+                bool leftNum = IsAsciiDigits(left);
+                bool rightNum = IsAsciiDigits(right);
+                if (leftNum && rightNum)
+                {
+                    if (left.Length != right.Length) return left.Length > right.Length ? 1 : -1;
+                    return string.CompareOrdinal(left, right) > 0 ? 1 : -1;
+                }
+                if (leftNum != rightNum) return leftNum ? -1 : 1;
+                return string.CompareOrdinal(left, right) > 0 ? 1 : -1;
             }
             return 0;
         }
 
-        private static int[]? ParseSemver(string v)
+        private static bool IsAsciiDigits(string s)
         {
-            string s = StripV(v).Trim();
-            int dash = s.IndexOf('-');
-            if (dash > 0) s = s.Substring(0, dash);
-            var parts = s.Split('.');
-            if (parts.Length < 3) return null;
-            var result = new int[3];
-            for (int i = 0; i < 3; i++)
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
             {
-                if (!int.TryParse(parts[i], out result[i])) return null;
+                char c = s[i];
+                if (c < '0' || c > '9') return false;
             }
-            return result;
+            return true;
         }
 
-        private class CacheEntry
+        private static ParsedSemver? ParseSemver(string? v)
+        {
+            if (string.IsNullOrEmpty(v)) return null;
+            string s = StripV(v);
+            Match m = StrictSemverRegex.Match(s);
+            if (!m.Success) return null;
+
+            if (!int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int major)
+                || !int.TryParse(m.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int minor)
+                || !int.TryParse(m.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int patch))
+            {
+                return null;
+            }
+
+            string[] prerelease = m.Groups[4].Success
+                ? m.Groups[4].Value.Split('.')
+                : Array.Empty<string>();
+
+            return new ParsedSemver(major, minor, patch, prerelease);
+        }
+
+        private sealed class ParsedSemver
+        {
+            public int Major { get; }
+            public int Minor { get; }
+            public int Patch { get; }
+            public string[] Prerelease { get; }
+
+            public ParsedSemver(int major, int minor, int patch, string[] prerelease)
+            {
+                Major = major;
+                Minor = minor;
+                Patch = patch;
+                Prerelease = prerelease;
+            }
+        }
+
+        internal class CacheEntry
         {
             [JsonProperty("checkedAt")] public DateTime CheckedAt { get; set; }
             [JsonProperty("latestVersion")] public string? LatestVersion { get; set; }

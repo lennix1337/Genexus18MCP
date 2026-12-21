@@ -6,6 +6,7 @@ import * as vscode from "vscode";
 import { GxReferenceProvider } from "../../referenceProvider";
 import { GxFileSystemProvider } from "../../gxFileSystem";
 import { GxUriParser } from "../../utils/GxUriParser";
+import { Logger } from "../../utils/Logger";
 
 const NO_TOKEN = {} as vscode.CancellationToken;
 const NO_CONTEXT = {} as vscode.ReferenceContext;
@@ -42,7 +43,10 @@ suite("GxReferenceProvider - real reference locations", () => {
       "WebPanel:CustomerList": ["// no reference here", "&y = 2"].join("\n"),
     };
     (fsProvider as any).callMcpTool = async (_name: string, args: any) => ({
-      source: sources[args.name] ?? "",
+      results: (args.targets as string[]).map((target) => ({
+        object: target,
+        source: sources[target] ?? "",
+      })),
     });
 
     const provider = new GxReferenceProvider(fsProvider);
@@ -104,9 +108,15 @@ suite("GxReferenceProvider - real reference locations", () => {
     (fsProvider as any).queryObjects = async () => ({ results });
 
     let scannedCount = 0;
-    (fsProvider as any).callMcpTool = async () => {
-      scannedCount++;
-      return { source: "AttributeBlue" };
+    (fsProvider as any).callMcpTool = async (_name: string, args: any) => {
+      const targets: string[] = args.targets;
+      scannedCount += targets.length;
+      return {
+        results: targets.map((target) => ({
+          object: target,
+          source: "AttributeBlue",
+        })),
+      };
     };
 
     const provider = new GxReferenceProvider(fsProvider);
@@ -190,5 +200,299 @@ suite("GxReferenceProvider - real reference locations", () => {
 
     assert.strictEqual(locationsInclude.length, 1);
     assert.strictEqual(locationsExclude.length, 0);
+  });
+
+  test("batches 50 referencing objects into 5 genexus_read calls (<= 10 targets each) instead of 50 serial calls", async () => {
+    const doc = await openDoc("&x = AttributeBlue");
+    const fsProvider = new GxFileSystemProvider();
+
+    const totalObjects = 50;
+    const objects = Array.from({ length: totalObjects }, (_, i) => ({
+      type: "Procedure",
+      name: `Proc${String(i).padStart(2, "0")}`,
+    }));
+
+    let queryCalls = 0;
+    (fsProvider as any).queryObjects = async () => {
+      queryCalls++;
+      return { results: objects };
+    };
+
+    const readCalls: { tool: string; args: any; timeout?: number; signal?: AbortSignal }[] = [];
+    (fsProvider as any).callMcpTool = async (
+      tool: string,
+      args: any,
+      timeout?: number,
+      signal?: AbortSignal,
+    ) => {
+      readCalls.push({ tool, args, timeout, signal });
+      assert.strictEqual(tool, "genexus_read");
+      assert.strictEqual(args.part, "Source");
+      assert.strictEqual(
+        args.name,
+        undefined,
+        "serial single-object genexus_read calls (args.name) must not be used",
+      );
+      assert.ok(Array.isArray(args.targets), "expected batched targets[] array");
+      assert.ok(
+        args.targets.length > 0 && args.targets.length <= 10,
+        `expected chunk size between 1 and 10, got ${args.targets.length}`,
+      );
+      assert.ok(signal instanceof AbortSignal, "expected an AbortSignal to be passed to callMcpTool");
+
+      return {
+        results: (args.targets as string[]).map((target) => ({
+          object: target,
+          source: `// header\n&v = AttributeBlue // in ${target}`,
+        })),
+      };
+    };
+
+    const provider = new GxReferenceProvider(fsProvider);
+    const wordStart = doc.getText().indexOf("AttributeBlue");
+    const position = new vscode.Position(0, wordStart + 1);
+
+    const locations = await provider.provideReferences(doc, position, NO_CONTEXT, NO_TOKEN);
+
+    const serialBaselineReads = totalObjects;
+    const batchedReads = readCalls.length;
+    assert.strictEqual(queryCalls, 1, "expected exactly 1 queryObjects call");
+    assert.strictEqual(
+      batchedReads,
+      5,
+      `expected 5 batched genexus_read calls (down from ${serialBaselineReads} serial reads), got ${batchedReads}`,
+    );
+    assert.ok(batchedReads < serialBaselineReads, "batched reads must strictly beat serial baseline");
+    assert.strictEqual(locations.length, totalObjects);
+
+    // Verify deterministic toScan order and exact line/column range on every object.
+    locations.forEach((loc, i) => {
+      const expectedName = `Proc${String(i).padStart(2, "0")}`;
+      assert.ok(
+        loc.uri.toString().includes(expectedName),
+        `expected location ${i} to belong to ${expectedName}, got ${loc.uri.toString()}`,
+      );
+      assert.strictEqual(loc.range.start.line, 1);
+      assert.strictEqual(loc.range.start.character, 5);
+      assert.strictEqual(loc.range.end.character, 5 + "AttributeBlue".length);
+    });
+  });
+
+  test("handles base64 payloads, per-item errors, non-string source, truncated results, and zero matches in deterministic order", async () => {
+    const doc = await openDoc("&x = AttributeBlue");
+    const fsProvider = new GxFileSystemProvider();
+
+    (fsProvider as any).queryObjects = async () => ({
+      results: [
+        { type: "Procedure", name: "PlainHit" },
+        { type: "Procedure", name: "Base64Hit" },
+        { type: "Procedure", name: "ItemError" },
+        { type: "Procedure", name: "MissingSource" },
+        { type: "Procedure", name: "TruncatedOut" },
+        { type: "Procedure", name: "NoMatch" },
+      ],
+    });
+
+    (fsProvider as any).callMcpTool = async (_tool: string, args: any) => {
+      assert.deepStrictEqual(args.targets, [
+        "Procedure:PlainHit",
+        "Procedure:Base64Hit",
+        "Procedure:ItemError",
+        "Procedure:MissingSource",
+        "Procedure:TruncatedOut",
+        "Procedure:NoMatch",
+      ]);
+
+      // Deliberately return results out of order and omit Procedure:TruncatedOut.
+      return {
+        results: [
+          { object: "Procedure:NoMatch", source: "// nothing here" },
+          { object: "Procedure:ItemError", error: "Object locked", source: "AttributeBlue" },
+          {
+            object: "Procedure:Base64Hit",
+            isBase64: true,
+            source: Buffer.from("line0\nline1\n&b = AttributeBlue", "utf8").toString("base64"),
+          },
+          { object: "Procedure:MissingSource", source: null },
+          { object: "Procedure:PlainHit", source: "&a = AttributeBlue" },
+        ],
+      };
+    };
+
+    const provider = new GxReferenceProvider(fsProvider);
+    const wordStart = doc.getText().indexOf("AttributeBlue");
+    const position = new vscode.Position(0, wordStart + 1);
+
+    const locations = await provider.provideReferences(doc, position, NO_CONTEXT, NO_TOKEN);
+
+    assert.strictEqual(locations.length, 6, "all 6 referencing objects must be preserved");
+    assert.ok(locations[0].uri.toString().includes("PlainHit"));
+    assert.strictEqual(locations[0].range.start.line, 0);
+    assert.strictEqual(locations[0].range.start.character, 5);
+
+    assert.ok(locations[1].uri.toString().includes("Base64Hit"));
+    assert.strictEqual(locations[1].range.start.line, 2);
+    assert.strictEqual(locations[1].range.start.character, 5);
+
+    for (const [idx, name] of [
+      [2, "ItemError"],
+      [3, "MissingSource"],
+      [4, "TruncatedOut"],
+      [5, "NoMatch"],
+    ] as const) {
+      assert.ok(
+        locations[idx].uri.toString().includes(name),
+        `expected fallback location at index ${idx} for ${name}`,
+      );
+      assert.strictEqual(locations[idx].range.start.line, 0);
+      assert.strictEqual(locations[idx].range.start.character, 0);
+      assert.strictEqual(locations[idx].range.end.line, 0);
+      assert.strictEqual(locations[idx].range.end.character, 0);
+    }
+  });
+
+  test("returns [] immediately when token is already cancelled before queryObjects", async () => {
+    const doc = await openDoc("&x = AttributeBlue");
+    const fsProvider = new GxFileSystemProvider();
+
+    let queryCalled = false;
+    let readCalled = false;
+    (fsProvider as any).queryObjects = async () => {
+      queryCalled = true;
+      return { results: [{ type: "Procedure", name: "ProcA" }] };
+    };
+    (fsProvider as any).callMcpTool = async () => {
+      readCalled = true;
+      return { results: [] };
+    };
+
+    const tokenSource = new vscode.CancellationTokenSource();
+    tokenSource.cancel();
+    try {
+      const provider = new GxReferenceProvider(fsProvider);
+      const wordStart = doc.getText().indexOf("AttributeBlue");
+      const position = new vscode.Position(0, wordStart + 1);
+
+      const locations = await provider.provideReferences(
+        doc,
+        position,
+        NO_CONTEXT,
+        tokenSource.token,
+      );
+
+      assert.deepStrictEqual(locations, []);
+      assert.strictEqual(queryCalled, false, "must not call queryObjects when already cancelled");
+      assert.strictEqual(readCalled, false, "must not call genexus_read when already cancelled");
+    } finally {
+      tokenSource.dispose();
+    }
+  });
+
+  test("skips all genexus_read calls when cancelled during queryObjects", async () => {
+    const doc = await openDoc("&x = AttributeBlue");
+    const fsProvider = new GxFileSystemProvider();
+    const tokenSource = new vscode.CancellationTokenSource();
+
+    let readCalled = false;
+    (fsProvider as any).queryObjects = async () => {
+      tokenSource.cancel();
+      return { results: [{ type: "Procedure", name: "ProcA" }] };
+    };
+    (fsProvider as any).callMcpTool = async () => {
+      readCalled = true;
+      return { results: [] };
+    };
+
+    try {
+      const provider = new GxReferenceProvider(fsProvider);
+      const wordStart = doc.getText().indexOf("AttributeBlue");
+      const position = new vscode.Position(0, wordStart + 1);
+
+      const locations = await provider.provideReferences(
+        doc,
+        position,
+        NO_CONTEXT,
+        tokenSource.token,
+      );
+
+      assert.deepStrictEqual(locations, []);
+      assert.strictEqual(readCalled, false, "must not start batch reads after cancellation during queryObjects");
+    } finally {
+      tokenSource.dispose();
+    }
+  });
+
+  test("aborts the active genexus_read AbortSignal and skips remaining chunks on mid-scan cancellation without error logs", async () => {
+    const doc = await openDoc("&x = AttributeBlue");
+    const fsProvider = new GxFileSystemProvider();
+
+    const objects = Array.from({ length: 30 }, (_, i) => ({
+      type: "Procedure",
+      name: `Proc${i}`,
+    }));
+    (fsProvider as any).queryObjects = async () => ({ results: objects });
+
+    const tokenSource = new vscode.CancellationTokenSource();
+    let readCallCount = 0;
+    let observedSignalAborted = false;
+
+    const origWarn = Logger.warn;
+    const origError = Logger.error;
+    const loggedWarnings: string[] = [];
+    const loggedErrors: string[] = [];
+    (Logger as any).warn = (msg: string) => loggedWarnings.push(msg);
+    (Logger as any).error = (msg: string) => loggedErrors.push(msg);
+
+    (fsProvider as any).callMcpTool = async (
+      _tool: string,
+      _args: any,
+      _timeout?: number,
+      signal?: AbortSignal,
+    ) => {
+      readCallCount++;
+      assert.ok(signal, "expected AbortSignal on genexus_read call");
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            observedSignalAborted = true;
+            const err = new Error("MCP request aborted.");
+            err.name = "AbortError";
+            (err as { code?: string }).code = "ABORT_ERR";
+            reject(err);
+          },
+          { once: true },
+        );
+        // Simulate user cancelling Find All References while chunk 1 is in flight.
+        tokenSource.cancel();
+      });
+    };
+
+    try {
+      const provider = new GxReferenceProvider(fsProvider);
+      const wordStart = doc.getText().indexOf("AttributeBlue");
+      const position = new vscode.Position(0, wordStart + 1);
+
+      const locations = await provider.provideReferences(
+        doc,
+        position,
+        NO_CONTEXT,
+        tokenSource.token,
+      );
+
+      assert.deepStrictEqual(locations, [], "cancelled lookup must resolve to []");
+      assert.strictEqual(observedSignalAborted, true, "active request AbortSignal must be aborted");
+      assert.strictEqual(
+        readCallCount,
+        1,
+        "must issue zero additional genexus_read chunks after cancellation",
+      );
+      assert.deepStrictEqual(loggedWarnings, [], "cancellation must not log warnings");
+      assert.deepStrictEqual(loggedErrors, [], "cancellation must not log errors");
+    } finally {
+      (Logger as any).warn = origWarn;
+      (Logger as any).error = origError;
+      tokenSource.dispose();
+    }
   });
 });

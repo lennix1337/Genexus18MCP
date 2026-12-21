@@ -163,7 +163,7 @@ namespace GxMcp.Gateway
             if (!File.Exists(marker)) return false;
 
             string? staged = ReadMarkerVersion(marker);
-            if (string.IsNullOrEmpty(staged)) { TryDeleteDir(stagedRoot); return false; }
+            if (!UpdateNotifier.IsValidSemver(staged)) { TryDeleteDir(stagedRoot); return false; }
 
             string? current = ReadVersionFile(versionFile);
             if (current != null && UpdateNotifier.CompareSemver(staged!, current) <= 0)
@@ -295,7 +295,7 @@ namespace GxMcp.Gateway
 
         public static async Task MaybeStageAsync(string latestVersion)
         {
-            if (Disabled || string.IsNullOrEmpty(latestVersion)) return;
+            if (Disabled || !UpdateNotifier.IsValidSemver(latestVersion)) return;
             try
             {
                 if (!IsManagedInstall()) return;
@@ -305,18 +305,23 @@ namespace GxMcp.Gateway
                 string? alreadyStaged = StagedVersion();
                 if (alreadyStaged != null && UpdateNotifier.CompareSemver(alreadyStaged, latestVersion) >= 0) return; // already staged this (or newer)
 
-                string v = latestVersion.TrimStart('v', 'V');
-                string zipUrl = $"https://github.com/{Repo}/releases/download/v{v}/publish.zip";
-                string shaUrl = zipUrl + ".sha256";
+                if (!TryBuildDownloadUris(latestVersion, out Uri? zipUri, out Uri? shaUri)
+                    || zipUri == null || shaUri == null)
+                {
+                    Program.Log($"[SelfUpdate] rejected unpinned download URI for version '{latestVersion}'.");
+                    return;
+                }
+
+                string v = UpdateNotifier.StripV(latestVersion);
 
                 using var http = new HttpClient { Timeout = DownloadTimeout };
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("genexus-mcp-gateway");
 
                 byte[] zipBytes;
-                try { zipBytes = await http.GetByteArrayAsync(zipUrl); }
+                try { zipBytes = await http.GetByteArrayAsync(zipUri); }
                 catch (Exception ex) { Program.Log($"[SelfUpdate] download failed: {ex.Message}"); return; }
 
-                if (!ChecksumAllowsStaging(expected: await TryGetChecksumAsync(http, shaUrl), zipBytes, v)) return;
+                if (!ChecksumAllowsStaging(expected: await TryGetChecksumAsync(http, shaUri), zipBytes, v)) return;
 
                 // Extract to .staged.tmp, validate, then atomically swap to .staged.
                 TryDeleteDir(StagedTmpDir);
@@ -364,11 +369,50 @@ namespace GxMcp.Gateway
             return true;
         }
 
-        private static async Task<string?> TryGetChecksumAsync(HttpClient http, string shaUrl)
+        internal static bool TryBuildDownloadUris(string? latestVersion, out Uri? zipUri, out Uri? shaUri)
+        {
+            zipUri = null;
+            shaUri = null;
+            if (!UpdateNotifier.IsValidSemver(latestVersion)) return false;
+
+            string v = UpdateNotifier.StripV(latestVersion);
+            string expectedZipPath = $"/{Repo}/releases/download/v{v}/publish.zip";
+            string expectedShaPath = expectedZipPath + ".sha256";
+
+            if (!Uri.TryCreate($"https://github.com{expectedZipPath}", UriKind.Absolute, out Uri? candidateZip)
+                || !Uri.TryCreate($"https://github.com{expectedShaPath}", UriKind.Absolute, out Uri? candidateSha))
+            {
+                return false;
+            }
+
+            if (!IsPinnedDownloadUri(candidateZip, expectedZipPath)
+                || !IsPinnedDownloadUri(candidateSha, expectedShaPath))
+            {
+                return false;
+            }
+
+            zipUri = candidateZip;
+            shaUri = candidateSha;
+            return true;
+        }
+
+        internal static bool IsPinnedDownloadUri(Uri? uri, string expectedPath)
+        {
+            if (uri == null || !uri.IsAbsoluteUri) return false;
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!uri.IsDefaultPort) return false;
+            if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
+            if (!string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment)) return false;
+            if (!string.Equals(uri.AbsolutePath, expectedPath, StringComparison.Ordinal)) return false;
+            return uri.AbsolutePath.StartsWith($"/{Repo}/releases/download/", StringComparison.Ordinal);
+        }
+
+        private static async Task<string?> TryGetChecksumAsync(HttpClient http, Uri shaUri)
         {
             try
             {
-                var resp = await http.GetAsync(shaUrl);
+                var resp = await http.GetAsync(shaUri);
                 if (!resp.IsSuccessStatusCode) return null;
                 string body = (await resp.Content.ReadAsStringAsync()).Trim();
                 // Accept either "<hex>" or "<hex>  filename" (sha256sum format).
