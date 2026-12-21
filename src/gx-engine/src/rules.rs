@@ -73,116 +73,27 @@ pub enum Rule {
 /// stripping single-line (`//`) and multi-line (`/* */`) comments while preserving
 /// string literal contents and escaping.
 pub fn tokenize_statements(source: &str) -> Result<Vec<String>, String> {
-    if source.len() > 1024 * 1024 {
-        return Err("Rules source exceeds 1 MiB".into());
-    }
-    let mut statements = Vec::new();
-    let mut current = String::new();
-    let chars: Vec<char> = source.chars().collect();
-    let len = chars.len();
-    let mut i = 0;
-
-    while i < len {
-        let ch = chars[i];
-        if ch == '/' && i + 1 < len && chars[i + 1] == '/' {
-            i += 2;
-            while i < len && chars[i] != '\n' && chars[i] != '\r' {
-                i += 1;
-            }
-            current.push(' ');
-            continue;
-        }
-        if ch == '/' && i + 1 < len && chars[i + 1] == '*' {
-            i += 2;
-            let mut closed = false;
-            while i + 1 < len {
-                if chars[i] == '*' && chars[i + 1] == '/' {
-                    closed = true;
-                    i += 2;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err("unclosed block comment in Rules".into());
-            }
-            current.push(' ');
-            continue;
-        }
-        if ch == '\'' {
-            current.push('\'');
-            i += 1;
-            let mut closed = false;
-            while i < len {
-                let c = chars[i];
-                if c == '\'' {
-                    if i + 1 < len && chars[i + 1] == '\'' {
-                        current.push('\'');
-                        current.push('\'');
-                        i += 2;
-                        continue;
-                    }
-                    current.push('\'');
-                    closed = true;
-                    i += 1;
-                    break;
-                }
-                current.push(c);
-                i += 1;
-            }
-            if !closed {
-                return Err("unclosed string literal in Rules".into());
-            }
-            continue;
-        }
-        if ch == '"' {
-            current.push('"');
-            i += 1;
-            let mut closed = false;
-            while i < len {
-                let c = chars[i];
-                if c == '\\' && i + 1 < len {
-                    current.push('\\');
-                    current.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                if c == '"' {
-                    current.push('"');
-                    closed = true;
-                    i += 1;
-                    break;
-                }
-                current.push(c);
-                i += 1;
-            }
-            if !closed {
-                return Err("unclosed string literal in Rules".into());
-            }
-            continue;
-        }
-        if ch == ';' {
-            let trimmed = current.trim();
-            if trimmed.is_empty() {
-                return Err("empty rule statement".into());
-            }
-            statements.push(trimmed.to_string());
-            current.clear();
-            i += 1;
-            continue;
-        }
-        current.push(ch);
-        i += 1;
-    }
-
-    let remaining = current.trim();
-    if !remaining.is_empty() {
-        return Err(format!(
-            "Rule statement must terminate with a semicolon ';': {remaining}"
-        ));
-    }
-
-    Ok(statements)
+    crate::source_scan::split_statements_strict(
+        source,
+        &crate::source_scan::StrictSplitOptions {
+            scan: crate::source_scan::StrictScanOptions {
+                max_bytes: Some(crate::source_scan::MAX_SOURCE_BYTES),
+                line_comment: crate::source_scan::LineCommentReplacement::Space,
+                errors: crate::source_scan::StrictScanErrorLabels {
+                    size_limit: Some("Rules source exceeds 1 MiB"),
+                    unclosed_block_comment: "unclosed block comment in Rules",
+                    unclosed_single_quote: "unclosed string literal in Rules",
+                    unclosed_double_quote: "unclosed string literal in Rules",
+                },
+            },
+            empty_statement: crate::source_scan::EmptyStatementPolicy::Error(
+                "empty rule statement",
+            ),
+            trailing_text: crate::source_scan::TrailingTextPolicy::ErrorPrefix(
+                "Rule statement must terminate with a semicolon ';'",
+            ),
+        },
+    )
 }
 
 /// Splits comma-separated arguments at top level (outside quotes and parentheses).

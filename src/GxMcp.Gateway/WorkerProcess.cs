@@ -80,7 +80,7 @@ namespace GxMcp.Gateway
                 SingleWriter = false,
             });
 
-        private sealed record QueuedCommand(string? Json, JObject? Rpc, string? Id, string? Method);
+        private sealed record QueuedCommand(JObject Rpc, string? Id, string? Method);
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private readonly object _processLock = new object();
         private readonly TimeSpan _workerIdleTimeout;
@@ -683,7 +683,7 @@ namespace GxMcp.Gateway
                         while (_commandChannel.Reader.TryRead(out var cmd))
                         {
                             Interlocked.Decrement(ref _queuedCommands);
-                            if (cmd.Rpc == null && string.IsNullOrEmpty(cmd.Json))
+                            if (cmd.Rpc == null)
                             {
                                 continue;
                             }
@@ -695,7 +695,7 @@ namespace GxMcp.Gateway
                             // If the process is not running, fail this command with a typed error
                             // so the gateway returns a clean JSON-RPC error instead of silently dropping it.
                             var fakeWorker = FakeWorkerForTest;
-                            if (fakeWorker != null && cmd.Rpc != null)
+                            if (fakeWorker != null)
                             {
                                 MarkDeliveryStarted(cmd.Id ?? string.Empty);
                                 JObject? fakeResponse = fakeWorker(cmd.Rpc);
@@ -706,18 +706,7 @@ namespace GxMcp.Gateway
 
                             if (!IsTransportRunning())
                             {
-                                string failId = cmd.Id ?? (cmd.Rpc?["id"]?.ToString()) ?? "unknown";
-                                // PERF: id rides on the queue item (JObject overload); fall
-                                // back to parsing only for the legacy string shim.
-                                if (failId == "unknown" && !string.IsNullOrEmpty(cmd.Json))
-                                {
-                                    try
-                                    {
-                                        var failJson = JObject.Parse(cmd.Json);
-                                        failId = failJson["id"]?.ToString() ?? "unknown";
-                                    }
-                                    catch { }
-                                }
+                                string failId = cmd.Id ?? cmd.Rpc["id"]?.ToString() ?? "unknown";
                                 Program.Log($"[Gateway] Worker not running; failing command {failId} with WorkerCrashed error.");
                                 var failError = new JObject { ["code"] = -32000, ["message"] = $"Worker for KB '{Kb.Alias}' crashed/exited. Reconnect or try again." };
                                 AnnotateUndeliveredFailure(failId, failError);
@@ -731,21 +720,10 @@ namespace GxMcp.Gateway
                                 continue;
                             }
 
-                            // PERFORMANCE: id/method ride on the queue item (JObject
-                            // overload) — no re-parse of the serialized command. The
-                            // legacy string shim (Id/Method null) lazily parses once.
-                            string id = cmd.Id ?? (cmd.Rpc?["id"]?.ToString()) ?? "unknown";
-                            string method = cmd.Method ?? (cmd.Rpc?["method"]?.ToString()) ?? "unknown";
-                            if ((id == "unknown" || method == "unknown") && !string.IsNullOrEmpty(cmd.Json))
-                            {
-                                try
-                                {
-                                    var json = JObject.Parse(cmd.Json);
-                                    if (id == "unknown" && json["id"] != null) id = json["id"]?.ToString() ?? "unknown";
-                                    if (method == "unknown") method = json["method"]?.ToString() ?? "unknown";
-                                }
-                                catch { }
-                            }
+                            // PERFORMANCE: id/method ride on the queue item — no re-parse
+                            // of the serialized command.
+                            string id = cmd.Id ?? cmd.Rpc["id"]?.ToString() ?? "unknown";
+                            string method = cmd.Method ?? cmd.Rpc["method"]?.ToString() ?? "unknown";
                             _lastOperationInfo = $"{method} (ID: {id})";
                             var countsAsActivity = !string.Equals(id, "heartbeat", StringComparison.OrdinalIgnoreCase) &&
                                                   !string.Equals(method, "ping", StringComparison.OrdinalIgnoreCase);
@@ -777,26 +755,18 @@ namespace GxMcp.Gateway
 
                                 if (_sharedConnection != null)
                                 {
-                                    JObject sharedRpc = cmd.Rpc ?? JObject.Parse(cmd.Json ?? string.Empty);
                                     MarkDeliveryStarted(id);
-                                    await _sharedConnection.SendAsync(sharedRpc, _cts.Token).ConfigureAwait(false);
+                                    await _sharedConnection.SendAsync(cmd.Rpc, _cts.Token).ConfigureAwait(false);
                                     Program.Log($"[Gateway] Shared Worker command written to attachment: {id}");
                                 }
                                 else if (writer != null)
                                 {
                                     MarkDeliveryStarted(id);
-                                    if (cmd.Rpc != null)
+                                    using (var jsonWriter = new JsonTextWriter(writer) { CloseOutput = false })
                                     {
-                                        using (var jsonWriter = new JsonTextWriter(writer) { CloseOutput = false })
-                                        {
-                                            cmd.Rpc.WriteTo(jsonWriter);
-                                        }
-                                        await writer.WriteLineAsync().ConfigureAwait(false);
+                                        cmd.Rpc.WriteTo(jsonWriter);
                                     }
-                                    else if (!string.IsNullOrEmpty(cmd.Json))
-                                    {
-                                        await writer.WriteLineAsync(cmd.Json).ConfigureAwait(false);
-                                    }
+                                    await writer.WriteLineAsync().ConfigureAwait(false);
                                     await writer.FlushAsync().ConfigureAwait(false);
                                     Program.Log($"[Gateway] Command written to pipe: {id}");
                                 }
@@ -1534,6 +1504,7 @@ namespace GxMcp.Gateway
         // paid that second full-tree parse on every call.
         public async Task SendCommandAsync(JObject rpc)
         {
+            ArgumentNullException.ThrowIfNull(rpc);
             string? id = rpc["id"]?.ToString();
             string? method = rpc["method"]?.ToString();
             // Track before the stopping check: either this call observes the stop and
@@ -1548,7 +1519,7 @@ namespace GxMcp.Gateway
             }
             try
             {
-                await EnqueueCommandAsync(new QueuedCommand(null, rpc, id, method), id, method);
+                await EnqueueCommandAsync(new QueuedCommand(rpc, id, method), id, method);
             }
             catch (WorkerCommandQueueFullException)
             {
@@ -1629,14 +1600,6 @@ namespace GxMcp.Gateway
         {
             if (!_undeliveredCommandIds.TryRemove(id, out _)) return;
             error["data"] = new JObject { ["dispatchState"] = WorkerDispatchState.NotDelivered };
-        }
-
-        // Compatibility shim (no production caller after the JObject overload was
-        // introduced). The consumer lazily parses only when Id/Method are null.
-        public async Task SendCommandAsync(string jsonRpc)
-        {
-            Interlocked.Increment(ref _queuedCommands);
-            await EnqueueCommandAsync(new QueuedCommand(jsonRpc, null, null, null), null, null);
         }
 
         /// <summary>

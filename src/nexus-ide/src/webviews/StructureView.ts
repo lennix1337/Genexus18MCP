@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
+import { escapeHtml } from "../utils/htmlEscape";
 import {
   accessibleControlsCss,
   createNonce,
@@ -8,6 +9,7 @@ import {
   liveRegionMarkup,
   liveRegionScript,
   messagePage,
+  renderWebviewShell,
   scriptNonceCsp,
   webviewBaseStyles,
   visuallyHiddenLabel,
@@ -175,7 +177,10 @@ export class StructureView {
       if (result && !result.error) {
         panel.webview.postMessage({ type: "update", structure: result });
       } else {
-        panel.webview.html = messagePage(`Error: ${result?.error || "Unknown error"}`);
+        panel.webview.html = messagePage(`Error: ${result?.error || "Unknown error"}`, {
+          lang: "en",
+          title: `${objName} - Structure Error`,
+        });
       }
 
       panel.webview.onDidReceiveMessage(async (message) => {
@@ -219,18 +224,20 @@ export class StructureView {
         }
       });
     } catch (e) {
-      panel.webview.html = messagePage(`Critical Error: ${String(e)}`);
+      panel.webview.html = messagePage(`Critical Error: ${String(e)}`, {
+        lang: "en",
+        title: `${objName} - Structure Error`,
+      });
     }
   }
 
   /** Exported for testing. */
   static getHtml(objName: string, isReadOnly: boolean, cspSource: string, nonce = createNonce()): string {
-    return `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(cspSource, nonce)}">
-        <style>
+    return renderWebviewShell({
+      lang: "en",
+      title: `${objName} - Structure`,
+      csp: scriptNonceCsp(cspSource, nonce),
+      styles: `
           ${flexShellCss()}
           ${webviewBaseStyles()}
           ${accessibleControlsCss()}
@@ -354,22 +361,24 @@ export class StructureView {
           .readonly-badge {
             margin-left: 10px;
           }
-        </style>
-      </head>
-      <body>
-        <div class="toolbar webview-header">
+      `,
+      headerHtml: `
+        <header class="toolbar webview-header">
+          <h1 class="sr-only">${escapeHtml(objName)} Structure</h1>
           ${
             !isReadOnly
-              ? '<button type="button" id="btn-add-attr"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M14 7v1H8v6H7V8H1V7h6V1h1v6h6z"/></svg> Attr</button><button type="button" id="btn-add-level"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M14.5 3H7.71l-2-2H1.5l-.5.5v11l.5.5h13l.5-.5v-9l-.5-.5zM14 12H2V2h3.29l2 2H14v8z"/></svg> Level</button>'
+              ? '<button type="button" id="btn-add-attr"><svg aria-hidden="true" focusable="false" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M14 7v1H8v6H7V8H1V7h6V1h1v6h6z"/></svg> Attr</button><button type="button" id="btn-add-level"><svg aria-hidden="true" focusable="false" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M14.5 3H7.71l-2-2H1.5l-.5.5v11l.5.5h13l.5-.5v-9l-.5-.5zM14 12H2V2h3.29l2 2H14v8z"/></svg> Level</button>'
               : '<span class="nexus-badge readonly-badge">READ-ONLY (Edit in Transaction)</span>'
           }
           <div class="search-container">
             ${visuallyHiddenLabel("filter-input", "Filter structure items")}
             <input type="text" class="search-input" placeholder="Filter..." id="filter-input">
           </div>
-          ${!isReadOnly ? '<button type="button" class="primary" id="btn-save"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M13.35 1H2.5l-.5.5v13l.5.5h11l.5-.5V2.65L13.35 1zM13 14H3V2h2v4h6V2h1.79L13 2.71V14zM6 5V2h4v3H6zm5 4H5v5h6V9zm-1 4H6v-3h4v3z"/></svg> Save</button>' : ""}
+          ${!isReadOnly ? '<button type="button" class="primary" id="btn-save"><svg aria-hidden="true" focusable="false" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M13.35 1H2.5l-.5.5v13l.5.5h11l.5-.5V2.65L13.35 1zM13 14H3V2h2v4h6V2h1.79L13 2.71V14zM6 5V2h4v3H6zm5 4H5v5h6V9zm-1 4H6v-3h4v3z"/></svg> Save</button>' : ""}
           <div id="status">Loading...</div>
-        </div>
+        </header>
+      `,
+      bodyPrefix: `
         <div class="banner-region">
           <div id="delete-confirm-banner" class="inline-banner confirm-banner" role="alertdialog" aria-labelledby="delete-confirm-message" hidden>
             <span id="delete-confirm-message" class="banner-message"></span>
@@ -387,7 +396,9 @@ export class StructureView {
           </div>
         </div>
         ${liveRegionMarkup()}
-
+      `,
+      mainClass: "table-container webview-main",
+      bodyHtml: `
         <datalist id="gx-types">
           <option value="NUMERIC"></option><option value="CHARACTER"></option><option value="VARCHAR"></option>
           <option value="LONGVARCHAR"></option><option value="DATE"></option><option value="DATETIME"></option>
@@ -395,13 +406,12 @@ export class StructureView {
           <option value="BLOB"></option><option value="VIDEO"></option><option value="AUDIO"></option>
         </datalist>
 
-        <div class="table-container webview-main">
           <div id="content">Loading Structure...</div>
-        </div>
-
-        <script nonce="${nonce}">
+      `,
+      scripts: `<script nonce="${nonce}">
           const vscode = acquireVsCodeApi();
           const isReadOnly = ${isReadOnly};
+        const objName = ${JSON.stringify(objName).replace(/</g, "\\u003c")};
           let currentData = null;
           let filterText = "";
           let rawFilterText = "";
@@ -640,9 +650,9 @@ export class StructureView {
           }
 
           const icons = {
-            key: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M11.5 1a3.49 3.49 0 0 0-3.3 2.33l-.1.3L1 11.06V15h3.94l1.37-1.37.13-.53-.53-.13L5 13.06V12h1v-1H5v-1h1V9h1v1h1.06l3.11-3.11.3-.1A3.5 3.5 0 1 0 11.5 1zm0 5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>',
-            attr: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 2v12h14V2H1zm13 11H2V3h12v10zM4 5h8v1H4V5zm0 3h8v1H4V8zm0 3h5v1H4v-1z"/></svg>',
-            level: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M14.5 3H7.71l-2-2H1.5l-.5.5v11l.5.5h13l.5-.5v-9l-.5-.5zM14 12H2V2h3.29l2 2H14v8z"/></svg>'
+          key: '<svg aria-hidden="true" focusable="false" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M11.5 1a3.49 3.49 0 0 0-3.3 2.33l-.1.3L1 11.06V15h3.94l1.37-1.37.13-.53-.53-.13L5 13.06V12h1v-1H5v-1h1V9h1v1h1.06l3.11-3.11.3-.1A3.5 3.5 0 1 0 11.5 1zm0 5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>',
+          attr: '<svg aria-hidden="true" focusable="false" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M1 2v12h14V2H1zm13 11H2V3h12v10zM4 5h8v1H4V5zm0 3h8v1H4V8zm0 3h5v1H4v-1z"/></svg>',
+          level: '<svg aria-hidden="true" focusable="false" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M14.5 3H7.71l-2-2H1.5l-.5.5v11l.5.5h13l.5-.5v-9l-.5-.5zM14 12H2V2h3.29l2 2H14v8z"/></svg>'
           };
 
           function getActiveFocusTarget() {
@@ -705,7 +715,7 @@ export class StructureView {
             if (!currentData.children) {
               disconnectStickyHeaderObserver();
               if (tableContainerEl) tableContainerEl.style.removeProperty('--nexus-scroll-padding-top');
-              contentEl.innerHTML = "<h1>No structure data available.</h1>";
+            contentEl.innerHTML = "<p>No structure data available.</p>";
               return;
             }
             const target = focusTarget !== undefined ? focusTarget : getActiveFocusTarget();
@@ -781,8 +791,8 @@ export class StructureView {
               return;
             }
 
-            let html = '<table class="tree-table"><thead><tr>';
-            html += '<th style="width: 40%">Name</th><th style="width: 20%">Type</th><th style="width: 20%">Description</th><th style="width: 15%">Formula</th><th style="width: 80px">Null</th><th class="actions-cell"></th>';
+            let html = '<table class="tree-table"><caption class="sr-only">' + esc(objName) + ' structure</caption><thead><tr>';
+            html += '<th scope="col" style="width: 40%">Name</th><th scope="col" style="width: 20%">Type</th><th scope="col" style="width: 20%">Description</th><th scope="col" style="width: 15%">Formula</th><th scope="col" style="width: 80px">Null</th><th class="actions-cell" scope="col"><span class="sr-only">Actions</span></th>';
             html += '</tr></thead><tbody>' + rowsHtml + '</tbody></table>';
             contentEl.innerHTML = html;
             syncStickyHeaderOffset();
@@ -968,9 +978,7 @@ export class StructureView {
             setStatus('Saving...', '', 'Saving structure...');
             vscode.postMessage({ command: 'save', structure: currentData });
           }
-        </script>
-      </body>
-      </html>
-    `;
+      </script>`,
+    });
   }
 }
