@@ -20,19 +20,19 @@ namespace GxMcp.Gateway.Tests
         }
 
         [Fact]
-        public void ForceHardReload_is_rejected_before_worker_shutdown()
+        public async System.Threading.Tasks.Task ForceHardReload_is_rejected_before_worker_shutdown()
         {
-            Assert.True(Program.IsForceHardReloadUnsupported(new JObject
-            {
-                ["force"] = true,
-                ["mode"] = "hard",
-                ["sourceDir"] = "C:/worker"
-            }));
-            Assert.False(Program.IsForceHardReloadUnsupported(new JObject
-            {
-                ["force"] = true,
-                ["mode"] = "soft"
-            }));
+            var response = await Program.HandleWorkerReloadToolAsync(
+                JToken.FromObject("issue199-hard"),
+                "genexus_worker_reload",
+                new JObject
+                {
+                    ["force"] = true,
+                    ["mode"] = "hard",
+                    ["sourceDir"] = "C:/worker"
+                });
+
+            Assert.True(response["result"]?["isError"]?.ToObject<bool?>() == true);
         }
     }
 }

@@ -666,6 +666,16 @@ namespace GxMcp.Gateway
 
                 if (string.Equals(toolName, "genexus_worker_reload", StringComparison.OrdinalIgnoreCase))
                 {
+                    JObject? policyRefusal = TryRefuseByPolicy(toolName, args, IsMutatingTool(toolName, args));
+                    if (policyRefusal != null)
+                    {
+                        return new JObject
+                        {
+                            ["jsonrpc"] = "2.0",
+                            ["id"] = idToken?.DeepClone(),
+                            ["result"] = policyRefusal
+                        };
+                    }
                     return await HandleWorkerReloadToolAsync(idToken, toolName, args).ConfigureAwait(false);
                 }
 
