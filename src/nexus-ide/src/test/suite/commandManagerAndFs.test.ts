@@ -45,7 +45,11 @@ interface CommandHarness {
   commands: Map<string, (...args: any[]) => any>;
   subscriptions: vscode.Disposable[];
   fsProvider: GxFileSystemProvider;
-  diagnosticProvider: { refreshAll: () => Promise<void> };
+  diagnosticProvider: {
+    refreshAll: () => Promise<void>;
+    clearBuildDiagnostics: (...args: any[]) => void;
+    publishBuildDiagnostics: (...args: any[]) => void;
+  };
   referenceProvider: GxReferenceProvider;
   infoMessages: string[];
   warnMessages: string[];
@@ -148,6 +152,8 @@ function createCommandHarness(options?: {
   const referenceProvider = new GxReferenceProvider(fsProvider);
   const diagnosticProvider = {
     refreshAll: async () => {},
+    clearBuildDiagnostics: (..._args: any[]) => {},
+    publishBuildDiagnostics: (..._args: any[]) => {},
   };
   const fakeContext = {
     subscriptions,
