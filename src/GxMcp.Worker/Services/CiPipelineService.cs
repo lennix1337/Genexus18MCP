@@ -72,7 +72,7 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Err(
                     code: "ContinuousIntegrationServiceUnavailable",
                     message: "The GeneXus SDK's IContinuousIntegrationService is not registered in this worker session.",
-                    hint: "The Team Development client package may not be loaded. Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                    hint: "The Team Development client package may not be loaded. Restart the worker (genexus_worker_reload mode=soft) and retry.");
 
             TeamDevelopmentData data;
             try { data = new TeamDevelopmentData(model); }

@@ -42,7 +42,7 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Err(
                     code: "ModelInformationServiceUnavailable",
                     message: "The GeneXus SDK's IModelInformationService is not registered in this worker session.",
-                    hint: "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                    hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.");
 
             var result = new JObject();
             DateTime lastObj = SafeDate(() => info.GetLastModifiedObjectTimestamp(model));

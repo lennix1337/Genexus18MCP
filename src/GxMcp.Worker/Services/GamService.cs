@@ -82,7 +82,7 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Err(
                     code: "IntegratedSecurityServiceUnavailable",
                     message: "The GeneXus SDK's IIntegratedSecurityService is not registered in this worker session (self-heal retries were exhausted).",
-                    hint: "The GAM package may not be loaded in this worker. Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                    hint: "The GAM package may not be loaded in this worker. Restart the worker (genexus_worker_reload mode=soft) and retry.");
             }
 
             KnowledgeBase kb;

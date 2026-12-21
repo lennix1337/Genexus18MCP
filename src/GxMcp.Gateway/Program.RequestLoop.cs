@@ -665,8 +665,29 @@ namespace GxMcp.Gateway
                     if (paramsObj != null && inlineUpload.File == null) paramsObj["arguments"] = args;
                 }
 
+                if (ReadOnlyMode.FromEnvironment().Refuses(toolName, args))
+                {
+                    return BuildToolTextResponse(
+                        idToken,
+                        ReadOnlyMode.BuildRefusal(toolName),
+                        isError: true,
+                        toolName: toolName,
+                        toolArgs: args,
+                        payloadOwned: true);
+                }
+
                 if (string.Equals(toolName, "genexus_worker_reload", StringComparison.OrdinalIgnoreCase))
                 {
+                    JObject? policyRefusal = TryRefuseByPolicy(toolName, args, IsMutatingTool(toolName, args));
+                    if (policyRefusal != null)
+                    {
+                        return new JObject
+                        {
+                            ["jsonrpc"] = "2.0",
+                            ["id"] = idToken?.DeepClone(),
+                            ["result"] = policyRefusal
+                        };
+                    }
                     return await HandleWorkerReloadToolAsync(idToken, toolName, args).ConfigureAwait(false);
                 }
 

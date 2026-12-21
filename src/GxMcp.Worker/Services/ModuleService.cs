@@ -73,7 +73,7 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Err(
                     code: "ModuleManagerServiceUnavailable",
                     message: "The GeneXus SDK's IModuleManagerService is not registered in this worker session.",
-                    hint: "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                    hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.");
             }
 
             try

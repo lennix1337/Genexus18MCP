@@ -59,7 +59,7 @@ namespace GxMcp.Worker.Services
             }
 
             if (svc == null)
-                return McpResponse.Err("CurlGeneratorServiceUnavailable", "Could not construct the SDK's CurlGeneratorService.", "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                return McpResponse.Err("CurlGeneratorServiceUnavailable", "Could not construct the SDK's CurlGeneratorService.", "Restart the worker (genexus_worker_reload mode=soft) and retry.");
 
             try
             {

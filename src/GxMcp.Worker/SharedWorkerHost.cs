@@ -6,6 +6,8 @@ using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -308,6 +310,7 @@ namespace GxMcp.Worker
         private readonly Queue<long> _respawnHistory = new Queue<long>();
         private readonly int _hostPid;
         private readonly long _hostStartTimeUtcTicks;
+        private readonly string _attachToken;
         private ISharedHostChild _child;
         private Thread _childReader;
         private Thread _childErrorReader;
@@ -579,6 +582,7 @@ namespace GxMcp.Worker
             _supervisorTimer = _clock.CreateTimer(OnSupervisorTick);
             _admissionTimer = _clock.CreateTimer(OnAdmissionTimer);
             _lastDetachMs = _clock.NowMs;
+            _attachToken = SharedWorkerHostProtocol.GenerateAttachToken();
             using (var self = Process.GetCurrentProcess())
             {
                 _hostPid = self.Id;
@@ -604,6 +608,9 @@ namespace GxMcp.Worker
 
         /// <summary>True once Dispose ran, the host stopped fail-closed, or the supervisor tick reaped an idle host.</summary>
         internal bool IsStopRequested => _stop.IsCancellationRequested;
+
+        /// <summary>The per-host 256-bit attach token persisted in the user-private host registry record.</summary>
+        internal string AttachToken => _attachToken;
 
         // ---- Lifecycle ----
 
@@ -684,6 +691,7 @@ namespace GxMcp.Worker
                 WorkerPid = 0,
                 WorkerStartTimeUtcTicks = 0,
                 PipeName = _options.PipeName,
+                AttachToken = _attachToken,
                 Generation = (int)_generation,
                 State = SharedHostRecordState.Admitting
             };
@@ -1368,8 +1376,26 @@ namespace GxMcp.Worker
             _acceptThread.Start();
         }
 
+        internal static PipeSecurity CreateOwnerOnlyPipeSecurity()
+        {
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                SecurityIdentifier owner = identity?.User;
+                if (owner == null)
+                    throw new InvalidOperationException("Could not resolve the current Windows user SID for named pipe ACL.");
+
+                var security = new PipeSecurity();
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                // FullControl includes ReadWrite and CreateNewInstance so AcceptLoop can open
+                // additional concurrent NamedPipeServerStream instances for the same user.
+                security.AddAccessRule(new PipeAccessRule(owner, PipeAccessRights.FullControl, AccessControlType.Allow));
+                return security;
+            }
+        }
+
         private void AcceptLoop()
         {
+            PipeSecurity pipeSecurity = CreateOwnerOnlyPipeSecurity();
             while (!_stop.IsCancellationRequested)
             {
                 NamedPipeServerStream server = null;
@@ -1382,7 +1408,8 @@ namespace GxMcp.Worker
                         PipeTransmissionMode.Byte,
                         PipeOptions.Asynchronous,
                         64 * 1024,
-                        64 * 1024);
+                        64 * 1024,
+                        pipeSecurity);
                     server.WaitForConnection();
                     if (_stop.IsCancellationRequested) { server.Dispose(); break; }
                     var attachment = new SharedWorkerHostAttachment(this, server, _options.AttachTimeoutMs);
@@ -1405,7 +1432,7 @@ namespace GxMcp.Worker
         {
             error = string.Empty;
             if (attachment == null) { error = "attachment is null"; return false; }
-            if (!SharedWorkerHostProtocol.TryValidateAttach(request, _options.IdentityKey, out error))
+            if (!SharedWorkerHostProtocol.TryValidateAttach(request, _options.IdentityKey, _attachToken, out error))
             {
                 // Protocol v2: name each Physical_KB_Identity component of the attach frame that differs.
                 if (request?.Identity != null
@@ -2716,6 +2743,7 @@ namespace GxMcp.Worker
                     WorkerPid = record.WorkerPid,
                     WorkerStartTimeUtcTicks = record.WorkerStartTimeUtcTicks,
                     PipeName = record.PipeName,
+                    AttachToken = record.AttachToken ?? string.Empty,
                     Generation = record.Generation,
                     UpdatedUtc = record.UpdatedUtc,
                     State = record.State
@@ -2930,6 +2958,7 @@ namespace GxMcp.Worker
         public int WorkerPid { get; set; }
         public long WorkerStartTimeUtcTicks { get; set; }
         public string PipeName { get; set; } = string.Empty;
+        public string AttachToken { get; set; } = string.Empty;
         public long Generation { get; set; }
         public DateTime UpdatedUtc { get; set; }
         public string State { get; set; } = string.Empty;

@@ -30,12 +30,6 @@ namespace GxMcp.Gateway
                 || openKbCount == 1;
         }
 
-        internal static bool IsForceHardReloadUnsupported(JObject? args)
-        {
-            return args?["force"]?.ToObject<bool?>() == true
-                && string.Equals(args?["mode"]?.ToString(), "hard", StringComparison.OrdinalIgnoreCase);
-        }
-
         private static bool CanReloadWithoutLease(JObject? args)
         {
             return CanReloadWithoutLeaseForTest(args, _workerPool?.ListOpen().Count ?? 0);
@@ -77,10 +71,26 @@ namespace GxMcp.Gateway
         /// forced kill+respawn (alias or global scope) and the graceful drain+replace
         /// path. Always returns a response for this tool.
         /// </summary>
-        private static async Task<JObject> HandleWorkerReloadToolAsync(JToken? idToken, string toolName, JObject? args)
+        internal static async Task<JObject> HandleWorkerReloadToolAsync(JToken? idToken, string toolName, JObject? args)
         {
+            if (args?["sourceDir"] is JToken sourceDirToken && sourceDirToken.Type != JTokenType.Null)
+            {
+                return BuildToolTextResponse(
+                    idToken,
+                    new JObject
+                    {
+                        ["status"] = "error",
+                        ["error"] = new JObject
+                        {
+                            ["code"] = "ReloadSourceUnsupported",
+                            ["message"] = "genexus_worker_reload does not accept sourceDir; MCP-driven binary replacement is disabled.",
+                            ["hint"] = "Update Worker binaries outside MCP (via SelfUpdater or local build scripts), then call genexus_worker_reload with mode=soft."
+                        }
+                    },
+                    isError: true, toolName: toolName, toolArgs: args, payloadOwned: true);
+            }
             string reloadMode = args?["mode"]?.ToString()?.Trim().ToLowerInvariant() ?? "soft";
-            if (reloadMode != "soft" && reloadMode != "hard")
+            if (reloadMode != "soft")
             {
                 return BuildToolTextResponse(
                     idToken,
@@ -90,40 +100,8 @@ namespace GxMcp.Gateway
                         ["error"] = new JObject
                         {
                             ["code"] = "UnsupportedReloadMode",
-                            ["message"] = "genexus_worker_reload supports mode=soft or mode=hard.",
-                            ["hint"] = "Use mode=soft for a graceful restart, or mode=hard with sourceDir to hot-swap Worker binaries."
-                        }
-                    },
-                    isError: true, toolName: toolName, toolArgs: args, payloadOwned: true);
-            }
-            if (reloadMode == "hard" && string.IsNullOrWhiteSpace(args?["sourceDir"]?.ToString()))
-            {
-                return BuildToolTextResponse(
-                    idToken,
-                    new JObject
-                    {
-                        ["status"] = "error",
-                        ["error"] = new JObject
-                        {
-                            ["code"] = "ReloadSourceRequired",
-                            ["message"] = "mode=hard requires sourceDir.",
-                            ["hint"] = "Pass the Worker build directory in sourceDir, or use mode=soft."
-                        }
-                    },
-                    isError: true, toolName: toolName, toolArgs: args, payloadOwned: true);
-            }
-            if (IsForceHardReloadUnsupported(args))
-            {
-                return BuildToolTextResponse(
-                    idToken,
-                    new JObject
-                    {
-                        ["status"] = "error",
-                        ["error"] = new JObject
-                        {
-                            ["code"] = "ForceHardReloadUnsupported",
-                            ["message"] = "force=true cannot be combined with mode=hard.",
-                            ["hint"] = "Use mode=hard without force to copy sourceDir during a graceful drain, or use force=true with mode=soft when the Worker is wedged. No Worker was stopped."
+                            ["message"] = "genexus_worker_reload supports only mode=soft (binary swap mode=hard has been removed).",
+                            ["hint"] = "Use mode=soft for a graceful restart, or mode=soft with force=true when the Worker is wedged."
                         }
                     },
                     isError: true, toolName: toolName, toolArgs: args, payloadOwned: true);
@@ -304,57 +282,14 @@ namespace GxMcp.Gateway
                     new JObject { ["status"] = "NoWorker", ["detail"] = "No open KB worker found to reload." },
                     isError: false, toolName: toolName, toolArgs: args);
             }
-            string softReloadMode = args?["mode"]?.ToString()?.Trim().ToLowerInvariant() ?? "soft";
-            // mode=hard: sourceDir carries new worker binaries to swap in. The gateway
-            // does the copy in the drain window (old worker exited → exe unlocked → eager
-            // respawn suppressed) so it can't lose the race to a respawn. Previously
-            // sourceDir was ignored here (plain drain+respawn ran the OLD binary).
-            string? reloadSrcDir = softReloadMode == "hard" ? args?["sourceDir"]?.ToString() : null;
-            // Reject an unusable sourceDir BEFORE the drain. The swap itself runs inside the
-            // drain window (see DrainAndReplaceAsync), so a typo'd path used to stop a healthy
-            // worker, clear the pool entry and then fail — leaving the KB with no live worker
-            // and the old binary. Validate first so that failure mode cannot happen.
-            if (!string.IsNullOrWhiteSpace(reloadSrcDir))
-            {
-                try
-                {
-                    ValidateWorkerBinarySwapSource(reloadSrcDir);
-                }
-                catch (Exception ex)
-                {
-                    return BuildToolTextResponse(idToken,
-                        new JObject
-                        {
-                            ["status"] = "Error",
-                            ["code"] = "WorkerSwapSourceInvalid",
-                            ["error"] = new JObject
-                            {
-                                ["code"] = "WorkerSwapSourceInvalid",
-                                ["message"] = ex.Message,
-                                ["hint"] = "Point sourceDir at a built Worker output directory containing GxMcp.Worker.exe and GxMcp.Worker.exe.config (for example src\\GxMcp.Worker\\bin\\Debug). The running worker was left untouched."
-                            },
-                            ["workerRestarted"] = false
-                        },
-                        isError: true, toolName: toolName, toolArgs: args, payloadOwned: true);
-                }
-            }
             try
             {
                 InvalidateIndexStateForKb(reloadKb.NormalizedAlias);
                 ResetIndexBootstrapForAlias(reloadKb.NormalizedAlias);
                 using (SuppressEagerRespawn())
                 {
-                    Func<WorkerProcess?, Task>? swapHook = string.IsNullOrWhiteSpace(reloadSrcDir)
-                        ? (Func<WorkerProcess?, Task>?)null
-                        : (oldW =>
-                        {
-                            string? tgtDir = null;
-                            try { tgtDir = System.IO.Path.GetDirectoryName(oldW?.SpawnedExePath); } catch { }
-                            CopyWorkerBinaries(reloadSrcDir!, tgtDir);
-                            return Task.CompletedTask;
-                        });
                     // Drain timeout: 30s for the old worker process to exit.
-                    var newWorker = await _workerPool.DrainAndReplaceAsync(reloadKb, drainTimeoutMs: 30_000, ct: CancellationToken.None, afterDrainBeforeSpawn: swapHook).ConfigureAwait(false);
+                    var newWorker = await _workerPool.DrainAndReplaceAsync(reloadKb, drainTimeoutMs: 30_000, ct: CancellationToken.None).ConfigureAwait(false);
                     // Wait for the new worker's SDK to be ready (cap at 180s to avoid hanging).
                     bool sdkReady = await McpRouter.AwaitWithHeartbeat(
                         newWorker.SdkReadyTask, timeoutMs: 180_000,

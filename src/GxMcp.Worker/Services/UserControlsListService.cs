@@ -37,7 +37,7 @@ namespace GxMcp.Worker.Services
             var svc = SdkServiceLocator.ConstructOrResolve<GenexusServices.IUserControlsManagerService>(
                 () => new Artech.Packages.Genexus.BL.Services.UserControlsManagerService());
             if (svc == null)
-                return McpResponse.Err("UserControlsManagerServiceUnavailable", "Could not construct the SDK's UserControlsManagerService.", "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                return McpResponse.Err("UserControlsManagerServiceUnavailable", "Could not construct the SDK's UserControlsManagerService.", "Restart the worker (genexus_worker_reload mode=soft) and retry.");
 
             int limit = args?["limit"]?.ToObject<int?>() ?? 200;
             try

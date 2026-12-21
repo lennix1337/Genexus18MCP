@@ -63,7 +63,7 @@ namespace GxMcp.Worker.Services
                     return McpResponse.Err(
                         code: "DeploymentTargetServiceUnavailable",
                         message: "The GeneXus SDK's IDeploymentTargetService is not registered in this worker session.",
-                        hint: "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                        hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.");
                 try
                 {
                     var targets = new JArray();
@@ -103,7 +103,7 @@ namespace GxMcp.Worker.Services
                     return McpResponse.Err(
                         code: "DeploymentServiceUnavailable",
                         message: "The GeneXus SDK's IDeploymentService is not registered in this worker session.",
-                        hint: "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                        hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.");
                 try
                 {
                     bool ok = svc.Deploy(model);

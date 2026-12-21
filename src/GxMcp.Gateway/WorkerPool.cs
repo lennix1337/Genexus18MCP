@@ -784,9 +784,8 @@ namespace GxMcp.Gateway
             // upcoming SpawnWorkerAsync call takes the spawn path instead of returning it.
             entry.Worker = null;
 
-            // mode=hard hook: with the old worker exited (its exe unlocked) and eager respawn
-            // suppressed by the caller, this is the ONLY safe window to swap the worker binary.
-            // The old worker's SpawnedExePath tells the caller where to copy the new bits.
+            // Optional post-drain hook (used by drain-window concurrency tests) executed
+            // after the old worker has exited and before the replacement is spawned.
             if (afterDrainBeforeSpawn != null)
             {
                 await afterDrainBeforeSpawn(oldWorker).ConfigureAwait(false);
