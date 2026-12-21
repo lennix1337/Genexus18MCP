@@ -15,6 +15,8 @@
 
 ### Internal
 
+- Consolidated the five duplicated DSL comment-stripping and statement-splitting scanners in `gx-engine` (`dataview`, `design_system`, `dataprovider`, `dataselector`, and `rules`) into a single crate-private `source_scan` module, preserving all public helper signatures and error messages while aligning `dataview::strip_comments` with `design_system::strip_comments` on unclosed block comments.
+
 ## v4.10.0 - 2026-12-19
 
 

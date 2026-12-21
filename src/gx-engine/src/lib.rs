@@ -55,6 +55,7 @@ pub mod record_runtime;
 pub mod reorg;
 pub mod report;
 pub mod rules;
+mod source_scan;
 pub mod structured;
 pub mod table;
 pub mod text;
