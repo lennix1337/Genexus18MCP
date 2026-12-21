@@ -1,0 +1,433 @@
+import * as assert from "assert";
+import * as vscode from "vscode";
+import { GxFileSystemProvider } from "../../gxFileSystem";
+import { GxTreeItem } from "../../gxTreeProvider";
+import { DiagramView } from "../../webviews/DiagramView";
+import { HistoryView } from "../../webviews/HistoryView";
+import { IndexView } from "../../webviews/IndexView";
+import { LayoutView } from "../../webviews/LayoutView";
+import { PropertiesView } from "../../webviews/PropertiesView";
+import { StructureView } from "../../webviews/StructureView";
+import { isRetryMessage, retryableErrorPage } from "../../utils/webviewHtml";
+
+const CSP_SOURCE = "vscode-webview://test";
+const NONCE = "RETRYTESTNONCE==";
+const XSS_PAYLOAD = `</script><img src=x onerror=alert(1)><b>`;
+
+interface MockPanelHandle {
+  panel: vscode.WebviewPanel;
+  postedMessages: unknown[];
+  htmlHistory: string[];
+  emitMessage: (message: unknown) => Promise<void>;
+  dispose: () => void;
+}
+
+function createMockWebviewPanel(): MockPanelHandle {
+  let html = "";
+  const htmlHistory: string[] = [];
+  const postedMessages: unknown[] = [];
+  const messageListeners = new Set<(message: unknown) => unknown>();
+  const disposeListeners = new Set<() => void>();
+
+  const webview: any = {
+    cspSource: CSP_SOURCE,
+    get html() {
+      return html;
+    },
+    set html(value: string) {
+      html = value;
+      htmlHistory.push(value);
+    },
+    asWebviewUri(uri: vscode.Uri) {
+      return uri;
+    },
+    async postMessage(message: unknown) {
+      postedMessages.push(message);
+      return true;
+    },
+    onDidReceiveMessage(listener: (message: unknown) => unknown) {
+      messageListeners.add(listener);
+      return {
+        dispose() {
+          messageListeners.delete(listener);
+        },
+      };
+    },
+  };
+
+  const panel: any = {
+    webview,
+    reveal() {
+      // no-op
+    },
+    onDidDispose(listener: () => void) {
+      disposeListeners.add(listener);
+      return {
+        dispose() {
+          disposeListeners.delete(listener);
+        },
+      };
+    },
+    dispose() {
+      for (const listener of Array.from(disposeListeners)) {
+        listener();
+      }
+      disposeListeners.clear();
+      messageListeners.clear();
+    },
+  };
+
+  return {
+    panel: panel as vscode.WebviewPanel,
+    postedMessages,
+    htmlHistory,
+    async emitMessage(message: unknown) {
+      const promises: unknown[] = [];
+      for (const listener of Array.from(messageListeners)) {
+        promises.push(listener(message));
+      }
+      await Promise.all(promises);
+    },
+    dispose() {
+      panel.dispose();
+    },
+  };
+}
+
+async function withMockWebviewPanel<T>(fn: (handle: MockPanelHandle) => Promise<T>): Promise<T> {
+  const handle = createMockWebviewPanel();
+  const originalCreate = vscode.window.createWebviewPanel;
+  (vscode.window as any).createWebviewPanel = () => handle.panel;
+  try {
+    return await fn(handle);
+  } finally {
+    handle.dispose();
+    (vscode.window as any).createWebviewPanel = originalCreate;
+  }
+}
+
+function directive(html: string, name: string): string {
+  const csp = /Content-Security-Policy"\s+content="([^"]*)"/.exec(html)?.[1] ?? "";
+  return csp.split(";").map((d) => d.trim()).find((d) => d.startsWith(`${name} `)) ?? "";
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+suite("Webviews - shared retryable error states and MCP formatting", function () {
+  this.timeout(10000);
+
+  test("retryableErrorPage enforces strict nonce CSP, escaping, accessibility, and live regions", () => {
+    const html = retryableErrorPage({
+      title: `Load failed ${XSS_PAYLOAD}`,
+      message: `Gateway error ${XSS_PAYLOAD}`,
+      retryLabel: `Retry ${XSS_PAYLOAD}`,
+      retryAriaLabel: `Retry loading ${XSS_PAYLOAD}`,
+      cspSource: CSP_SOURCE,
+      nonce: NONCE,
+    });
+
+    assert.strictEqual(directive(html, "script-src"), `script-src 'nonce-${NONCE}'`);
+    assert.ok(!/script-src[^;]*unsafe-inline/.test(html), "script-src must not allow unsafe-inline");
+    assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(html), "must not emit inline event handlers");
+    assert.ok(!html.includes("<img src=x"), "XSS markup must be escaped");
+    assert.strictEqual((html.match(/<\/script>/g) ?? []).length, 1, "message must not close script tag");
+
+    assert.ok(html.includes('id="btn-retry"'), "expected accessible retry button with id btn-retry");
+    assert.ok(html.includes('type="button"'), "expected native button type=button");
+    assert.ok(html.includes('role="alert"'), "expected alert role");
+    assert.ok(html.includes('role="status"') && html.includes('aria-live="polite"'), "expected polite live region");
+    assert.ok(html.includes('aria-live="assertive"'), "expected assertive live region");
+    assert.ok(html.includes("announceLive("), "expected live region announcement");
+    assert.ok(/min-height:\s*24px/.test(html), "expected WCAG 24px minimum button target height");
+    assert.ok(html.includes("--vscode-editor-background"), "expected VS Code theme tokens");
+    assert.ok(html.includes("body.vscode-high-contrast"), "expected high-contrast overrides");
+
+    const styleBlocks = html.match(/<style\b[^>]*>[\s\S]*?<\/style>/gi) ?? [];
+    assert.ok(styleBlocks.length > 0, "expected <style> block");
+    for (const block of styleBlocks) {
+      assert.ok(!/#[0-9a-f]{3,8}\b/i.test(block), "retryableErrorPage must not contain hardcoded hex colors");
+      assert.ok(!/opacity\s*:\s*0?\.[0-9]+/i.test(block), "retryableErrorPage must not use low opacity");
+    }
+  });
+
+  test("isRetryMessage accepts only { command: 'retry' }", () => {
+    assert.strictEqual(isRetryMessage({ command: "retry" }), true);
+    assert.strictEqual(isRetryMessage({ command: "save" }), false);
+    assert.strictEqual(isRetryMessage({ command: 123 }), false);
+    assert.strictEqual(isRetryMessage({}), false);
+    assert.strictEqual(isRetryMessage("retry"), false);
+    assert.strictEqual(isRetryMessage(null), false);
+    assert.strictEqual(isRetryMessage(undefined), false);
+  });
+
+  test("StructureView formats load/save MCP errors, retries in place, prevents overlapping retries, and shows inline save banner", async () => {
+    const html = StructureView.getHtml("Customer", false, CSP_SOURCE, NONCE);
+    assert.ok(html.includes('id="save-error-banner"'), "expected inline save error banner");
+    assert.ok(html.includes('id="btn-retry-save"'), "expected Retry Save button");
+    assert.ok(html.includes('id="btn-dismiss-error"'), "expected Dismiss button");
+    assert.ok(html.includes("showSaveError("), "expected client handler to render save error inline");
+    assert.ok(!html.includes("console.error('Error:', data.message)"), "must not hide save error in console.error only");
+
+    await withMockWebviewPanel(async (handle) => {
+      const uri = vscode.Uri.parse("gxkb18:/Transaction/Customer.trn.gx");
+      let getCalls = 0;
+      const retryDeferred = createDeferred<any>();
+      const provider = {
+        callMcpTool: async (_tool: string, args: any) => {
+          if (args.action === "get_visual") {
+            getCalls++;
+            if (getCalls === 1) {
+              throw new Error(JSON.stringify({
+                code: "outcome_unknown",
+                error: "Gateway timed out",
+                target: "Transaction:Customer",
+              }));
+            }
+            return retryDeferred.promise;
+          }
+          if (args.action === "update_visual") {
+            return {
+              code: "outcome_unknown",
+              error: "Save rejected by KB",
+              target: "Transaction:Customer",
+              details: "Attribute length invalid",
+            };
+          }
+          return undefined;
+        },
+      } as unknown as GxFileSystemProvider;
+
+      await StructureView.show(uri, provider);
+      assert.strictEqual(getCalls, 1);
+      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retryable error page on load failure");
+      assert.ok(
+        handle.panel.webview.html.includes("Structure Error: | Gateway timed out | Object: Transaction:Customer | Inspect the operation before retrying"),
+        "expected formatted MCP error message on load failure",
+      );
+
+      // Fire two overlapping retry messages while the second load is in flight.
+      const retry1 = handle.emitMessage({ command: "retry" });
+      const retry2 = handle.emitMessage({ command: "retry" });
+      assert.strictEqual(getCalls, 2, "duplicate retry message during in-flight load must be ignored");
+
+      retryDeferred.resolve({ children: [{ name: "CustomerId", type: "Numeric(4.0)" }] });
+      await Promise.all([retry1, retry2]);
+
+      assert.ok(handle.panel.webview.html.includes('id="save-error-banner"'), "expected structure view after retry");
+      assert.ok(
+        handle.postedMessages.some((m: any) => m.type === "update"),
+        "expected update message after retry succeeds",
+      );
+
+      // Trigger save failure and verify formatted MCP error is posted to the webview.
+      await handle.emitMessage({ command: "save", structure: { children: [{ name: "CustomerId" }] } });
+      const saveErr = handle.postedMessages.find((m: any) => m.type === "error") as any;
+      assert.ok(saveErr, "expected error message posted on save failure");
+      assert.ok(
+        saveErr.message.includes("Save failed: | Save rejected by KB | Object: Transaction:Customer | Attribute length invalid | Inspect the operation before retrying"),
+        `unexpected save error message: ${saveErr.message}`,
+      );
+    });
+  });
+
+  test("IndexView formats MCP errors, retries in place, and ignores overlapping retries", async () => {
+    await withMockWebviewPanel(async (handle) => {
+      const uri = vscode.Uri.parse("gxkb18:/Table/Customer.tab.gx");
+      let calls = 0;
+      const retryDeferred = createDeferred<any>();
+      const provider = {
+        callMcpTool: async () => {
+          calls++;
+          if (calls === 1) {
+            return { error: "Index service unavailable", target: "Table:Customer" };
+          }
+          return retryDeferred.promise;
+        },
+      } as unknown as GxFileSystemProvider;
+
+      await IndexView.show(uri, provider);
+      assert.strictEqual(calls, 1);
+      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retry button on IndexView failure");
+      assert.ok(
+        handle.panel.webview.html.includes("Indexes Error: | Index service unavailable | Object: Table:Customer"),
+        "expected formatted MCP error in IndexView",
+      );
+
+      const retry1 = handle.emitMessage({ command: "retry" });
+      const retry2 = handle.emitMessage({ command: "retry" });
+      assert.strictEqual(calls, 2, "overlapping retry in IndexView must be ignored");
+
+      retryDeferred.resolve({ indexes: [{ name: "ICustomer", isPrimary: true, isUnique: true, attributes: [] }] });
+      await Promise.all([retry1, retry2]);
+
+      assert.ok(
+        handle.postedMessages.some((m: any) => m.type === "update"),
+        "expected update message after IndexView retry",
+      );
+    });
+  });
+
+  test("DiagramView formats MCP load errors, retries in place, and handles mermaid.run() failures with summary fallback", async () => {
+    const extensionUri = vscode.Uri.joinPath(vscode.Uri.file(__dirname), "..", "..", "..");
+
+    await withMockWebviewPanel(async (handle) => {
+      const buildHtml = DiagramView.buildHtml(handle.panel.webview, extensionUri, "graph TD; A-->B;", "Customer");
+      assert.ok(buildHtml.includes('id="diagram-render-error"'), "expected inline render error banner in DiagramView");
+      assert.ok(buildHtml.includes('id="btn-retry-render"'), "expected Retry Render button in DiagramView");
+      assert.ok(/catch\s*\(err\)\s*\{\s*showRenderError\(err\);/.test(buildHtml), "expected catch block around mermaid.run()");
+      assert.ok(buildHtml.includes("summaryEl.open = true"), "expected render error to auto-expand #diagram-text-summary");
+      assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(buildHtml), "DiagramView must not emit inline event handlers");
+
+      let calls = 0;
+      const retryDeferred = createDeferred<any>();
+      const provider = {
+        callMcpTool: async () => {
+          calls++;
+          if (calls === 1) {
+            throw new Error(JSON.stringify({ error: "Diagram timeout", target: "Customer" }));
+          }
+          return retryDeferred.promise;
+        },
+      } as unknown as GxFileSystemProvider;
+
+      const item = { gxName: "Customer" } as GxTreeItem;
+      await DiagramView.show(item, provider, extensionUri);
+      assert.strictEqual(calls, 1);
+      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retry button on DiagramView load failure");
+      assert.ok(
+        handle.panel.webview.html.includes("Diagram Error: | Diagram timeout | Object: Customer"),
+        "expected formatted MCP error on DiagramView load failure",
+      );
+
+      const retry1 = handle.emitMessage({ command: "retry" });
+      const retry2 = handle.emitMessage({ command: "retry" });
+      assert.strictEqual(calls, 2, "overlapping retry in DiagramView must be ignored");
+
+      retryDeferred.resolve({ mermaid: "graph TD; A-->B;" });
+      await Promise.all([retry1, retry2]);
+
+      assert.ok(handle.panel.webview.html.includes('id="diagram-text-summary"'), "expected DiagramView HTML after retry");
+    });
+  });
+
+  test("LayoutView escapes loading/error HTML, formats MCP errors, retries in place, and keeps sandboxed iframe", async () => {
+    await withMockWebviewPanel(async (handle) => {
+      const uri = vscode.Uri.parse("gxkb18:/WebPanel/Home.wp.gx");
+      let calls = 0;
+      const retryDeferred = createDeferred<any>();
+      const provider = {
+        readMcpResource: async () => {
+          calls++;
+          if (calls === 1) {
+            throw new Error(JSON.stringify({ error: `Bad <script> layout`, part: "Layout" }));
+          }
+          return retryDeferred.promise;
+        },
+      } as unknown as GxFileSystemProvider;
+
+      await LayoutView.show(uri, provider);
+      assert.strictEqual(calls, 1);
+      assert.ok(
+        handle.htmlHistory[0].includes("Content-Security-Policy"),
+        "LayoutView loading page must use shared CSP-hardened messagePage",
+      );
+      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retry button on LayoutView failure");
+      assert.ok(
+        handle.panel.webview.html.includes("Layout Error: | Bad &lt;script&gt; layout | Part: Layout"),
+        "expected escaped formatted MCP error in LayoutView",
+      );
+
+      const retry1 = handle.emitMessage({ command: "retry" });
+      const retry2 = handle.emitMessage({ command: "retry" });
+      assert.strictEqual(calls, 2, "overlapping retry in LayoutView must be ignored");
+
+      retryDeferred.resolve({ source: "<html><body><h1>Layout OK</h1></body></html>" });
+      await Promise.all([retry1, retry2]);
+
+      assert.ok(
+        /<iframe[^>]*\bsandbox="allow-scripts"[^>]*srcdoc="/.test(handle.panel.webview.html),
+        "LayoutView must retain sandboxed iframe on successful retry",
+      );
+      assert.ok(!handle.panel.webview.html.includes("allow-same-origin"), "LayoutView must not grant allow-same-origin");
+    });
+  });
+
+  test("PropertiesView renders retryable error page on load failure and reloads in place on retry", async () => {
+    await withMockWebviewPanel(async (handle) => {
+      let calls = 0;
+      const retryDeferred = createDeferred<any>();
+      const provider = {
+        callMcpTool: async () => {
+          calls++;
+          if (calls === 1) {
+            return { error: "Properties backend busy", target: "Transaction:Customer" };
+          }
+          return retryDeferred.promise;
+        },
+      } as unknown as GxFileSystemProvider;
+
+      await PropertiesView.show("Transaction:Customer", null, provider);
+      assert.strictEqual(calls, 1);
+      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retry button on PropertiesView failure");
+      assert.ok(
+        handle.panel.webview.html.includes("Properties Error: | Properties backend busy | Object: Transaction:Customer"),
+        "expected formatted MCP error in PropertiesView",
+      );
+
+      const retry1 = handle.emitMessage({ command: "retry" });
+      const retry2 = handle.emitMessage({ command: "retry" });
+      assert.strictEqual(calls, 2, "overlapping retry in PropertiesView must be ignored");
+
+      retryDeferred.resolve({ properties: [{ name: "Description", value: "Customer" }] });
+      await Promise.all([retry1, retry2]);
+
+      assert.ok(
+        handle.postedMessages.some((m: any) => m.type === "update"),
+        "expected update message after PropertiesView retry",
+      );
+    });
+  });
+
+  test("HistoryView renders retryable error page on load failure and reloads in place on retry", async () => {
+    await withMockWebviewPanel(async (handle) => {
+      const uri = vscode.Uri.parse("gxkb18:/Procedure/MyProc.prc.gx");
+      let calls = 0;
+      const retryDeferred = createDeferred<any>();
+      const provider = {
+        callMcpTool: async () => {
+          calls++;
+          if (calls === 1) {
+            return { error: "History unavailable", target: "MyProc" };
+          }
+          return retryDeferred.promise;
+        },
+      } as unknown as GxFileSystemProvider;
+      const historyProvider = { clear() {}, update() {} };
+
+      await HistoryView.show(uri, provider, historyProvider);
+      assert.strictEqual(calls, 1);
+      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retry button on HistoryView failure");
+      assert.ok(
+        handle.panel.webview.html.includes("Historico: | History unavailable | Object: MyProc"),
+        "expected formatted MCP error in HistoryView",
+      );
+
+      const retry1 = handle.emitMessage({ command: "retry" });
+      const retry2 = handle.emitMessage({ command: "retry" });
+      assert.strictEqual(calls, 2, "overlapping retry in HistoryView must be ignored");
+
+      retryDeferred.resolve({ history: [{ version: 1, date: "2026-12-20", user: "dev", comment: "Init" }] });
+      await Promise.all([retry1, retry2]);
+
+      assert.ok(handle.panel.webview.html.includes("Historico de revisoes: MyProc"), "expected HistoryView table after retry");
+    });
+  });
+});

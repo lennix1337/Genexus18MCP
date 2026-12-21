@@ -11,6 +11,7 @@
 
 ### Fixed
 
+- **Nexus IDE webviews now render shared retryable error states, consistent MCP error formatting, inline save errors, and Mermaid render fallback.** Added `retryableErrorPage` and `isRetryMessage` in `webviewHtml.ts` with strict per-render nonce CSP, WCAG 2.2 accessible controls, and assertive ARIA live announcements; registered persistent message listeners with in-flight deduplication before initial loads across `StructureView`, `IndexView`, `DiagramView`, `LayoutView`, `PropertiesView`, and `HistoryView`; routed all load and save errors through `formatMcpErrorMessage`; added an inline save error banner with Retry Save and Dismiss actions in `StructureView` that preserves unsaved edits; caught `mermaid.run()` failures in `DiagramView` with an inline Retry Render alert and automatic `#diagram-text-summary` expansion; and replaced raw unescaped `<h1>` loading/error HTML in `LayoutView` while preserving sandboxed iframe isolation.
 - **Nexus IDE `StructureView` sticky header no longer obscures focused table controls.** Added a `scroll-padding-top: var(--nexus-scroll-padding-top, 0px)` hook to `.webview-main` in `webviewHtml.ts`, set a `40px` fallback on `.table-container` in `StructureView.ts`, and dynamically sync `--nexus-scroll-padding-top` to the rendered `thead` height (+4px buffer) via `ResizeObserver` and `window` `resize` updates so keyboard reverse tabbing and programmatic focus restoration keep controls visible below the sticky header (WCAG 2.2 SC 2.4.11).
 
 ### Internal

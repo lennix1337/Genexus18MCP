@@ -1,13 +1,16 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
+import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import {
+  accessibleButton,
   accessibleControlsCss,
   createNonce,
   flexShellCss,
+  isRetryMessage,
   liveRegionMarkup,
   liveRegionScript,
-  messagePage,
+  retryableErrorPage,
   scriptNonceCsp,
   webviewBaseStyles,
   visuallyHiddenLabel,
@@ -65,51 +68,87 @@ export class StructureView {
     );
 
     this.panels.set(uriKey, panel);
-    panel.onDidDispose(() => this.panels.delete(uriKey));
+    let disposed = false;
+    let isLoading = false;
 
-    panel.webview.html = this.getHtml(objName, isReadOnly, panel.webview.cspSource);
+    panel.onDidDispose(() => {
+      disposed = true;
+      this.panels.delete(uriKey);
+    });
 
-    try {
-      const result = await provider.callMcpTool("genexus_structure", {
-        action: "get_visual",
-        name: target,
-      });
-      if (result && !result.error) {
-        panel.webview.postMessage({ type: "update", structure: result });
-      } else {
-        panel.webview.html = messagePage(`Error: ${result?.error || "Unknown error"}`);
+    const loadStructure = async () => {
+      if (isLoading || disposed) return;
+      isLoading = true;
+      panel.webview.html = this.getHtml(objName, isReadOnly, panel.webview.cspSource);
+
+      try {
+        const result = await provider.callMcpTool("genexus_structure", {
+          action: "get_visual",
+          name: target,
+        });
+        if (disposed) return;
+        if (result && !result.error) {
+          panel.webview.postMessage({ type: "update", structure: result });
+        } else {
+          panel.webview.html = retryableErrorPage({
+            title: "Structure Load Error",
+            message: formatMcpErrorMessage("Structure Error:", result || "Unknown error"),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } catch (e) {
+        if (!disposed) {
+          panel.webview.html = retryableErrorPage({
+            title: "Structure Load Error",
+            message: formatMcpErrorMessage("Structure Error:", e),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } finally {
+        isLoading = false;
+      }
+    };
+
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (isRetryMessage(message)) {
+        await loadStructure();
+        return;
       }
 
-      panel.webview.onDidReceiveMessage(async (message) => {
-        const structure = isReadOnly ? undefined : parseSaveMessage(message);
-        if (structure) {
-          try {
-            const saveResult = await provider.callMcpTool(
-              "genexus_structure",
-              {
-                action: "update_visual",
-                name: target,
-                payload: structure,
-              },
-              180000
-            );
-            if (saveResult && saveResult.status === "Success") {
-              panel.webview.postMessage({ type: "success" });
-              vscode.window.setStatusBarMessage(`$(check) Structure saved for ${objName}`, 3000);
-            } else {
-              panel.webview.postMessage({
-                type: "error",
-                message: saveResult?.error || "Save failed",
-              });
-            }
-          } catch (e) {
-            panel.webview.postMessage({ type: "error", message: String(e) });
+      const structure = isReadOnly ? undefined : parseSaveMessage(message);
+      if (structure) {
+        try {
+          const saveResult = await provider.callMcpTool(
+            "genexus_structure",
+            {
+              action: "update_visual",
+              name: target,
+              payload: structure,
+            },
+            180000
+          );
+          if (disposed) return;
+          if (saveResult && saveResult.status === "Success") {
+            panel.webview.postMessage({ type: "success" });
+            vscode.window.setStatusBarMessage(`$(check) Structure saved for ${objName}`, 3000);
+          } else {
+            panel.webview.postMessage({
+              type: "error",
+              message: formatMcpErrorMessage("Save failed:", saveResult || "Save failed"),
+            });
+          }
+        } catch (e) {
+          if (!disposed) {
+            panel.webview.postMessage({
+              type: "error",
+              message: formatMcpErrorMessage("Save failed:", e),
+            });
           }
         }
-      });
-    } catch (e) {
-      panel.webview.html = messagePage(`Critical Error: ${String(e)}`);
-    }
+      }
+    });
+
+    await loadStructure();
   }
 
   /** Exported for testing. */
@@ -214,6 +253,35 @@ export class StructureView {
           .readonly-badge {
             margin-left: 10px;
           }
+          .save-error-banner {
+            flex: 0 0 auto;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 8px 12px;
+            background: var(--nexus-surface);
+            border-bottom: 1px solid var(--nexus-border);
+            border-left: 3px solid var(--nexus-status-error);
+            color: var(--nexus-fg);
+          }
+          .save-error-banner[hidden] {
+            display: none;
+          }
+          .save-error-message {
+            flex: 1 1 240px;
+            color: var(--nexus-status-error);
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            font-size: 12px;
+          }
+          .save-error-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            align-items: center;
+          }
         </style>
       </head>
       <body>
@@ -229,6 +297,13 @@ export class StructureView {
           </div>
           ${!isReadOnly ? '<button class="primary" id="btn-save"><span>💾</span> Save</button>' : ""}
           <div id="status">Loading...</div>
+        </div>
+        <div id="save-error-banner" class="save-error-banner" role="alert" hidden>
+          <div id="save-error-message" class="save-error-message"></div>
+          <div class="save-error-actions">
+            ${!isReadOnly ? accessibleButton({ id: "btn-retry-save", label: "Retry Save", ariaLabel: "Retry saving structure", className: "nexus-btn nexus-btn-primary" }) : ""}
+            ${accessibleButton({ id: "btn-dismiss-error", label: "Dismiss", ariaLabel: "Dismiss save error", className: "nexus-btn" })}
+          </div>
         </div>
         ${liveRegionMarkup()}
 
@@ -271,9 +346,25 @@ export class StructureView {
 
           announceLive('Loading structure...', 'polite');
 
+          const saveErrorBannerEl = document.getElementById('save-error-banner');
+          const saveErrorMessageEl = document.getElementById('save-error-message');
+
+          function showSaveError(message) {
+            if (!saveErrorBannerEl || !saveErrorMessageEl) return;
+            saveErrorMessageEl.textContent = message || 'Save failed';
+            saveErrorBannerEl.hidden = false;
+          }
+
+          function hideSaveError() {
+            if (!saveErrorBannerEl || !saveErrorMessageEl) return;
+            saveErrorBannerEl.hidden = true;
+            saveErrorMessageEl.textContent = '';
+          }
+
           window.addEventListener('message', event => {
             const data = event.data;
             if (data.type === 'update') {
+              hideSaveError();
               currentData = data.structure;
               renderStructure();
               if (!currentData || !currentData.children || currentData.children.length === 0) {
@@ -282,9 +373,11 @@ export class StructureView {
                 setStatus('Loaded', 'success', 'Structure loaded');
               }
             } else if (data.type === 'error') {
-              setStatus('Error', 'error', data.message ? 'Error: ' + data.message : 'Error');
-              console.error('Error:', data.message);
+              const errorText = data.message || 'Save failed';
+              setStatus('Error', 'error', 'Error: ' + errorText);
+              showSaveError(errorText);
             } else if (data.type === 'success') {
+              hideSaveError();
               setStatus('Saved', 'success');
             }
           });
@@ -364,6 +457,15 @@ export class StructureView {
           if (addLevelBtn) addLevelBtn.addEventListener('click', () => addRow(true));
           const saveBtn = document.getElementById('btn-save');
           if (saveBtn) saveBtn.addEventListener('click', requestSave);
+          const retrySaveBtn = document.getElementById('btn-retry-save');
+          if (retrySaveBtn) retrySaveBtn.addEventListener('click', requestSave);
+          const dismissErrorBtn = document.getElementById('btn-dismiss-error');
+          if (dismissErrorBtn) {
+            dismissErrorBtn.addEventListener('click', () => {
+              hideSaveError();
+              if (saveBtn) saveBtn.focus();
+            });
+          }
           document.getElementById('filter-input').addEventListener('input', event => filterRows(event.target.value));
 
           function filterRows(text) {
@@ -575,6 +677,7 @@ export class StructureView {
 
           function requestSave() {
             if (isReadOnly) return;
+            hideSaveError();
             setStatus('Saving...', '');
             vscode.postMessage({ command: 'save', structure: currentData });
           }

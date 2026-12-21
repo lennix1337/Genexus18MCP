@@ -165,6 +165,142 @@ body { padding: 16px; }
 }
 
 /**
+ * Validates a retry message posted by a webview error state.
+ * Only accepts an object with `{ command: "retry" }`.
+ */
+export function isRetryMessage(message: unknown): boolean {
+  if (typeof message !== "object" || message === null) return false;
+  return (message as { command?: unknown }).command === "retry";
+}
+
+export interface RetryableErrorPageOptions {
+  /** Heading text (defaults to "Error", HTML-escaped). */
+  title?: unknown;
+  /** Formatted error details shown to the user (HTML-escaped). */
+  message: unknown;
+  /** Visible text for the retry button (defaults to "Retry", HTML-escaped). */
+  retryLabel?: unknown;
+  /** Accessible name for the retry button (defaults to "Retry loading", HTML-escaped). */
+  retryAriaLabel?: unknown;
+  /** Webview CSP source (`panel.webview.cspSource`). */
+  cspSource: string;
+  /** Optional per-render CSP nonce (generated automatically if omitted). */
+  nonce?: string;
+}
+
+/**
+ * Renders a CSP-hardened, WCAG-compliant retryable error page for Nexus IDE
+ * webviews. Announces the error assertively via ARIA live regions, focuses the
+ * Retry button, and posts `{ command: "retry" }` on activation without inline
+ * event-handler attributes.
+ */
+export function retryableErrorPage(options: RetryableErrorPageOptions): string {
+  const nonce = options.nonce ?? createNonce();
+  const title = options.title ?? "Error";
+  const retryLabel = options.retryLabel ?? "Retry";
+  const retryAriaLabel = options.retryAriaLabel ?? "Retry loading";
+  const messageText = String(options.message ?? "Unknown error");
+  const safeAnnounceJson = JSON.stringify(messageText).replace(/</g, "\\u003c");
+  const retryBtn = accessibleButton({
+    id: "btn-retry",
+    label: retryLabel,
+    ariaLabel: retryAriaLabel,
+    className: "nexus-btn nexus-btn-primary retry-btn",
+  });
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="Content-Security-Policy" content="${scriptNonceCsp(options.cspSource, nonce)}">
+<style>
+${flexShellCss()}
+${webviewBaseStyles()}
+${accessibleControlsCss()}
+.error-main {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.error-card {
+  width: 100%;
+  max-width: 640px;
+  background-color: var(--nexus-surface);
+  border: 1px solid var(--nexus-border);
+  border-left: 3px solid var(--nexus-status-error);
+  border-radius: 4px;
+  padding: 16px;
+}
+.error-title {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--nexus-status-error);
+  overflow-wrap: anywhere;
+}
+.error-message {
+  margin: 0 0 16px;
+  color: var(--nexus-fg);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.retry-btn {
+  min-width: 80px;
+  min-height: 28px;
+  padding: 4px 14px;
+}
+.retry-btn:disabled {
+  cursor: wait;
+}
+</style>
+</head>
+<body>
+${liveRegionMarkup()}
+<main class="webview-main error-main">
+  <section class="error-card" role="alert" aria-labelledby="error-title">
+    <h1 id="error-title" class="error-title">${escapeHtml(title)}</h1>
+    <p id="error-message" class="error-message">${escapeHtml(messageText)}</p>
+    <div class="error-actions">
+      ${retryBtn}
+    </div>
+  </section>
+</main>
+<script nonce="${nonce}">
+(function () {
+  const vscode = acquireVsCodeApi();
+  ${liveRegionScript()}
+  const retryBtn = document.getElementById('btn-retry');
+  let retrying = false;
+
+  announceLive(${safeAnnounceJson}, 'assertive');
+
+  if (retryBtn) {
+    retryBtn.focus();
+    retryBtn.addEventListener('click', function () {
+      if (retrying) return;
+      retrying = true;
+      retryBtn.disabled = true;
+      retryBtn.setAttribute('aria-busy', 'true');
+      retryBtn.textContent = 'Retrying...';
+      announceLive('Retrying...', 'polite');
+      vscode.postMessage({ command: 'retry' });
+    });
+  }
+})();
+</script>
+</body>
+</html>`;
+}
+
+/**
  * Shared flex-column shell CSS for Nexus IDE webviews.
  *
  * Satisfies WCAG 2.2 SC 1.4.4 (Resize Text) and SC 1.4.10 (Reflow) by avoiding

@@ -1,12 +1,15 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
+import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { escapeHtml } from "../utils/htmlEscape";
 import {
   createNonce,
   flexShellCss,
+  isRetryMessage,
   liveRegionMarkup,
   liveRegionScript,
+  retryableErrorPage,
   scriptNonceCsp,
   webviewBaseStyles,
 } from "../utils/webviewHtml";
@@ -35,26 +38,54 @@ export class IndexView {
     );
 
     this.panels.set(uriKey, panel);
-    panel.onDidDispose(() => this.panels.delete(uriKey));
+    let disposed = false;
+    let isLoading = false;
 
-    panel.webview.html = this.getHtml(objName, panel.webview.cspSource);
+    panel.onDidDispose(() => {
+      disposed = true;
+      this.panels.delete(uriKey);
+    });
 
-    try {
-      const result = await provider.callMcpTool("genexus_structure", {
-        action: "get_indexes",
-        name: target,
-      });
-      if (result && !result.error) {
-        panel.webview.postMessage({ type: "update", data: result });
-      } else {
-        panel.webview.postMessage({
-          type: "error",
-          message: result?.error || "Unknown error",
+    const loadIndexes = async () => {
+      if (isLoading || disposed) return;
+      isLoading = true;
+      panel.webview.html = this.getHtml(objName, panel.webview.cspSource);
+
+      try {
+        const result = await provider.callMcpTool("genexus_structure", {
+          action: "get_indexes",
+          name: target,
         });
+        if (disposed) return;
+        if (result && !result.error) {
+          panel.webview.postMessage({ type: "update", data: result });
+        } else {
+          panel.webview.html = retryableErrorPage({
+            title: "Indexes Load Error",
+            message: formatMcpErrorMessage("Indexes Error:", result || "Unknown error"),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } catch (e) {
+        if (!disposed) {
+          panel.webview.html = retryableErrorPage({
+            title: "Indexes Load Error",
+            message: formatMcpErrorMessage("Indexes Error:", e),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } finally {
+        isLoading = false;
       }
-    } catch (e) {
-      panel.webview.postMessage({ type: "error", message: String(e) });
-    }
+    };
+
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (isRetryMessage(message)) {
+        await loadIndexes();
+      }
+    });
+
+    await loadIndexes();
   }
 
   /** Exported for testing. */
