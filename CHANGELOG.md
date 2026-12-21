@@ -23,6 +23,7 @@
 
 - Removed the zero-caller `PatternApplyService.TryDirectAttachPatternInstance` shim, its single-caller public `WriteService.ApplyPatternDataFromXml` forwarding wrapper, and the unused `WorkerProcess.SendCommandAsync(string)` compatibility shim along with unreachable `QueuedCommand.Json` fallback branches in `ProcessQueueAsync`.
 - Removed 17 unreferenced `GxMcp.Worker` source files (2,377 LOC), 9 dead-only worker test files, and dead test cases/references in 5 mixed test files and `scripts/coverage/worker.runsettings`, preserving all active worker services and their unit tests.
+- Consolidated the five duplicated DSL comment-stripping and statement-splitting scanners in `gx-engine` (`dataview`, `design_system`, `dataprovider`, `dataselector`, and `rules`) into a single crate-private `source_scan` module, preserving all public helper signatures and error messages while aligning `dataview::strip_comments` with `design_system::strip_comments` on unclosed block comments.
 
 ## v4.10.0 - 2026-12-19
 
