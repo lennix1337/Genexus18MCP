@@ -22,7 +22,6 @@ pub struct PathResult {
     pub next: String,
 }
 
-#[allow(dead_code)]
 pub fn analyze_path(graph: &CsrGraph, from_name: &str, to_name: &str) -> Option<PathResult> {
     analyze_path_ext(graph, from_name, to_name, false)
 }

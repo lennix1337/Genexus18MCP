@@ -32,7 +32,6 @@ pub struct ImpactResult {
     pub next: String,
 }
 
-#[allow(dead_code)]
 pub fn analyze_impact(graph: &CsrGraph, target_name: &str) -> Option<ImpactResult> {
     analyze_impact_ext(graph, target_name, false)
 }
