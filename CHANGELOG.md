@@ -15,6 +15,8 @@
 
 ### Internal
 
+- Removed the zero-caller `PatternApplyService.TryDirectAttachPatternInstance` shim, its single-caller public `WriteService.ApplyPatternDataFromXml` forwarding wrapper, and the unused `WorkerProcess.SendCommandAsync(string)` compatibility shim along with unreachable `QueuedCommand.Json` fallback branches in `ProcessQueueAsync`.
+
 ## v4.10.0 - 2026-12-19
 
 
