@@ -6,7 +6,7 @@ It is a net48 x86 console with no GeneXus SDK reference, and it is never package
 `build.ps1` copies only the Gateway and Worker outputs into `publish/`.
 
 It compiles the real broker sources by link, exactly as the Worker compiles them:
-`SharedWorkerHost.cs`, `SharedWorkerHostProtocol.cs`, `Helpers/LogRedaction.cs`,
+`SharedWorkerHost.cs`, `SharedWorkerHostProtocol.cs`, `GxMcp.Shared/LogRedaction.cs`,
 `GxMcp.Shared/JsonIngress.cs`, and `GxMcp.Shared/SharedHost/*.cs`. If broker code
 ever gains an SDK dependency, this project stops compiling.
 
