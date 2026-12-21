@@ -227,6 +227,66 @@ namespace GxMcp.Gateway
             };
         }
 
+        internal sealed class KbPathResolutionResult
+        {
+            private KbPathResolutionResult(string? path, JObject? errorPayload, string? errorMessage)
+            {
+                Path = path;
+                ErrorPayload = errorPayload;
+                ErrorMessage = errorMessage;
+            }
+
+            internal string? Path { get; }
+            internal JObject? ErrorPayload { get; }
+            internal string? ErrorMessage { get; }
+            internal bool IsSuccess => !string.IsNullOrWhiteSpace(Path) && ErrorPayload == null && ErrorMessage == null;
+
+            internal static KbPathResolutionResult Success(string path) => new KbPathResolutionResult(path, null, null);
+            internal static KbPathResolutionResult Refused(JObject errorPayload) => new KbPathResolutionResult(null, errorPayload, null);
+            internal static KbPathResolutionResult Invalid(string errorMessage) => new KbPathResolutionResult(null, null, errorMessage);
+        }
+
+        /// <summary>
+        /// Resolves a KB selector (declared alias or literal filesystem path) for gateway-handled
+        /// tools while enforcing <see cref="ServerConfig.OpenOnlyConfiguredKbs"/> and requiring
+        /// <see cref="Configuration.IsPlausibleKbPath"/> for any literal directory path.
+        /// </summary>
+        internal static KbPathResolutionResult ResolveKbPath(
+            Configuration? config,
+            string? aliasOrPath,
+            string parameterName = "kb")
+        {
+            if (string.IsNullOrWhiteSpace(aliasOrPath))
+                return KbPathResolutionResult.Invalid($"Missing '{parameterName}' (KB alias or path).");
+
+            string trimmed = aliasOrPath.Trim();
+            var declared = FindConfiguredKb(config, trimmed);
+            if (declared != null && !string.IsNullOrWhiteSpace(declared.Path))
+                return KbPathResolutionResult.Success(declared.Path);
+
+            if (config?.Server?.OpenOnlyConfiguredKbs == true)
+            {
+                bool looksLikePath = LooksLikeFilesystemPath(trimmed);
+                return KbPathResolutionResult.Refused(
+                    BuildOpenOnlyConfiguredKbsError(
+                        config,
+                        requestedPath: looksLikePath ? trimmed : null,
+                        requestedAlias: looksLikePath ? null : trimmed));
+            }
+
+            if (Directory.Exists(trimmed))
+            {
+                if (Configuration.IsPlausibleKbPath(trimmed))
+                    return KbPathResolutionResult.Success(trimmed);
+
+                return KbPathResolutionResult.Invalid(
+                    $"'{parameterName}'='{trimmed}' is not a GeneXus Knowledge Base root: no modern .gxw/knowledgebase.connection marker and no classic DAT markers (DATA001, GXSPC001, kbdata, ATTRIBUT.DAT, or ATT.XPW).");
+            }
+
+            return KbPathResolutionResult.Invalid(
+                $"'{parameterName}'='{trimmed}' is not a declared KB alias and not an existing GeneXus Knowledge Base directory.");
+        }
+
         internal static bool LooksLikeFilesystemPath(string? value)
         {
             if (string.IsNullOrWhiteSpace(value)) return false;
