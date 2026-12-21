@@ -110,6 +110,11 @@ namespace GxMcp.Common.SharedHost
         [JsonProperty("pipeName", Required = Required.DisallowNull)]
         internal string PipeName { get; set; } = string.Empty;
 
+        // Cryptographically random 256-bit hex attach token generated per host lifetime and persisted
+        // only in this owner-private registry record. Null when reading a legacy record that predates it.
+        [JsonProperty("attachToken")]
+        internal string? AttachToken { get; set; }
+
         [JsonProperty("generation")]
         internal int Generation { get; set; }
 

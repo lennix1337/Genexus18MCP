@@ -26,6 +26,7 @@ namespace GxMcp.Worker.Tests
         public void AttachEnvelope_ParsesAndValidatesAgainstExactIdentity()
         {
             string identityKey = new string('a', 64);
+            string attachToken = SharedWorkerHostProtocol.GenerateAttachToken();
             var frame = new JObject
             {
                 ["type"] = "attach",
@@ -33,15 +34,17 @@ namespace GxMcp.Worker.Tests
                 ["identityKey"] = identityKey,
                 ["gatewayPid"] = 1234,
                 ["gatewayStartTimeUtcTicks"] = 638000000000000000L,
-                ["attachNonce"] = "nonce-1234567890"
+                ["attachNonce"] = "nonce-1234567890",
+                ["attachToken"] = attachToken
             }.ToString(Newtonsoft.Json.Formatting.None);
 
             SharedWorkerEnvelope envelope;
             string error;
             Assert.True(SharedWorkerHostProtocol.TryParseEnvelope(frame, out envelope, out error), error);
-            Assert.True(SharedWorkerHostProtocol.TryValidateAttach(envelope, identityKey, out error), error);
+            Assert.True(SharedWorkerHostProtocol.TryValidateAttach(envelope, identityKey, attachToken, out error), error);
             Assert.Equal("attach", envelope.Type);
             Assert.Equal(identityKey, envelope.IdentityKey);
+            Assert.Equal(attachToken, envelope.AttachToken);
         }
 
         [Fact]
