@@ -67,6 +67,7 @@ namespace GxMcp.Gateway
 
         private readonly SharedWorkerIdentity _identity;
         private readonly string _pipeName;
+        private readonly string _attachToken;
         private readonly string _clientId;
         private readonly string _nonce = Guid.NewGuid().ToString("N");
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
@@ -83,20 +84,21 @@ namespace GxMcp.Gateway
         private string? _lastError;
 
         internal SharedWorkerConnection(SharedWorkerIdentity identity, SharedWorkerRecord record, string clientId)
-            : this(identity, (record ?? throw new ArgumentNullException(nameof(record))).PipeName, clientId)
+            : this(identity, (record ?? throw new ArgumentNullException(nameof(record))).PipeName, record.AttachToken, clientId)
         {
         }
 
-        // Registry v2: the pipe name comes from the v2 record of the KB directory.
+        // Registry v2: the pipe name and attach token come from the v2 record of the KB directory.
         internal SharedWorkerConnection(SharedWorkerIdentity identity, SharedHostRecord record, string clientId)
-            : this(identity, (record ?? throw new ArgumentNullException(nameof(record))).PipeName, clientId)
+            : this(identity, (record ?? throw new ArgumentNullException(nameof(record))).PipeName, record.AttachToken, clientId)
         {
         }
 
-        private SharedWorkerConnection(SharedWorkerIdentity identity, string? pipeName, string clientId)
+        private SharedWorkerConnection(SharedWorkerIdentity identity, string? pipeName, string? attachToken, string clientId)
         {
             _identity = identity ?? throw new ArgumentNullException(nameof(identity));
             _pipeName = pipeName ?? string.Empty;
+            _attachToken = attachToken ?? string.Empty;
             _clientId = string.IsNullOrWhiteSpace(clientId) ? Guid.NewGuid().ToString("N") : clientId;
         }
 
@@ -160,7 +162,7 @@ namespace GxMcp.Gateway
                 NewLine = "\n"
             };
 
-            WriteLineAsync(BuildAttachRequest(_identity, _clientId, Environment.ProcessId, GetCurrentProcessStartTicks(), _nonce), timeoutMs)
+            WriteLineAsync(BuildAttachRequest(_identity, _clientId, Environment.ProcessId, GetCurrentProcessStartTicks(), _nonce, _attachToken), timeoutMs)
                 .GetAwaiter()
                 .GetResult();
 
@@ -266,9 +268,10 @@ namespace GxMcp.Gateway
             string clientId,
             int gatewayPid,
             long gatewayStartTimeUtcTicks,
-            string nonce)
+            string nonce,
+            string? attachToken = null)
         {
-            return new JObject
+            var request = new JObject
             {
                 ["gxmcp"] = "attach",
                 ["type"] = "attach",
@@ -292,6 +295,9 @@ namespace GxMcp.Gateway
                     ["profileConfigPath"] = identity.ProfileConfigPath
                 }
             };
+            if (!string.IsNullOrWhiteSpace(attachToken))
+                request["attachToken"] = attachToken;
+            return request;
         }
 
         internal static bool TryParseAttachAck(
@@ -307,6 +313,12 @@ namespace GxMcp.Gateway
             {
                 JObject frame = GxMcp.Common.JsonIngress.ParseObject(line);
                 string frameType = frame["gxmcp"]?.ToString() ?? frame["type"]?.ToString() ?? string.Empty;
+                if (string.Equals(frameType, "host_error", StringComparison.Ordinal))
+                {
+                    string hostMessage = frame["message"]?.ToString() ?? string.Empty;
+                    error = string.IsNullOrWhiteSpace(hostMessage) ? "host rejected attach" : hostMessage;
+                    return false;
+                }
                 if (!string.Equals(frameType, "attach_ack", StringComparison.Ordinal))
                 {
                     error = "expected gxmcp=attach_ack";

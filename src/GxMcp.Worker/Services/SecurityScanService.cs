@@ -55,7 +55,7 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Err(
                     code: "SecurityScannerServiceUnavailable",
                     message: "Could not construct or resolve the GeneXus SDK's SecurityScannerService in this worker session.",
-                    hint: "Confirm GeneXus.SecurityScanner.Common is present in the install. Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                    hint: "Confirm GeneXus.SecurityScanner.Common is present in the install. Restart the worker (genexus_worker_reload mode=soft) and retry.");
 
             try
             {

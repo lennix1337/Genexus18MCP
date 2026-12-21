@@ -61,7 +61,7 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Err(
                     code: "ModelInformationServiceUnavailable",
                     message: "The GeneXus SDK's IModelInformationService is not registered in this worker session.",
-                    hint: "Restart the worker (genexus_worker_reload mode=hard) and retry.");
+                    hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.");
 
             DateTime lastTbl = SafeDate(() => info.GetLastModifiedTableTimestamp(model));
             DateTime lastReorg = SafeDate(() => info.GetLastReorgTimestamp(model));
@@ -118,7 +118,7 @@ namespace GxMcp.Worker.Services
                 return McpResponse.Err(
                     code: "ObjectServiceUnavailable",
                     message: "The object resolver is not available in this worker session.",
-                    hint: "Restart the worker (genexus_worker_reload mode=hard) and retry.",
+                    hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.",
                     target: name);
 
             string requestedType = args?["type"]?.ToString();

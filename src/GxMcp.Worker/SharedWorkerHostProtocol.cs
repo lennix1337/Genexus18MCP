@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
@@ -17,6 +18,7 @@ namespace GxMcp.Worker
         public int GatewayPid { get; set; }
         public long GatewayStartTimeUtcTicks { get; set; }
         public string AttachNonce { get; set; } = string.Empty;
+        public string AttachToken { get; set; } = string.Empty;
         public string AttachmentId { get; set; } = string.Empty;
         public string Message { get; set; } = string.Empty;
 
@@ -578,7 +580,11 @@ namespace GxMcp.Worker
             }
         }
 
-        internal static bool TryValidateAttach(SharedWorkerEnvelope envelope, string expectedIdentityKey, out string error)
+        internal static bool TryValidateAttach(
+            SharedWorkerEnvelope envelope,
+            string expectedIdentityKey,
+            string expectedAttachToken,
+            out string error)
         {
             error = string.Empty;
             if (envelope == null || !string.Equals(envelope.Type, "attach", StringComparison.Ordinal))
@@ -606,7 +612,54 @@ namespace GxMcp.Worker
                 error = "attach nonce is missing or invalid";
                 return false;
             }
+            if (!IsValidAttachToken(expectedAttachToken))
+            {
+                error = "host attach token is not configured";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(envelope.AttachToken))
+            {
+                error = "attach token is missing";
+                return false;
+            }
+            if (!FixedTimeEquals(expectedAttachToken, envelope.AttachToken))
+            {
+                error = "attach token mismatch";
+                return false;
+            }
             return true;
+        }
+
+        internal static string GenerateAttachToken()
+        {
+            byte[] bytes = new byte[32];
+            using (var rng = RandomNumberGenerator.Create())
+            {
+                rng.GetBytes(bytes);
+            }
+            var builder = new StringBuilder(bytes.Length * 2);
+            for (int i = 0; i < bytes.Length; i++)
+                builder.Append(bytes[i].ToString("x2"));
+            return builder.ToString();
+        }
+
+        internal static bool IsValidAttachToken(string value) => IsIdentityKey(value);
+
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
+        internal static bool FixedTimeEquals(string expected, string actual)
+        {
+            if (string.IsNullOrEmpty(expected) || string.IsNullOrEmpty(actual)) return false;
+            byte[] expectedBytes = Encoding.UTF8.GetBytes(expected);
+            byte[] actualBytes = Encoding.UTF8.GetBytes(actual);
+            int diff = expectedBytes.Length ^ actualBytes.Length;
+            int maxLen = Math.Max(expectedBytes.Length, actualBytes.Length);
+            for (int i = 0; i < maxLen; i++)
+            {
+                byte a = i < expectedBytes.Length ? expectedBytes[i] : (byte)0;
+                byte b = i < actualBytes.Length ? actualBytes[i] : (byte)0;
+                diff |= a ^ b;
+            }
+            return diff == 0;
         }
 
         internal static bool TryValidateSessionEnvelope(SharedWorkerEnvelope envelope, bool attached, out string error)
@@ -909,6 +962,7 @@ namespace GxMcp.Worker
                 GatewayPid = frame.Value<int?>("gatewayPid") ?? 0,
                 GatewayStartTimeUtcTicks = frame.Value<long?>("gatewayStartTimeUtcTicks") ?? 0,
                 AttachNonce = frame.Value<string>("attachNonce") ?? frame.Value<string>("nonce") ?? string.Empty,
+                AttachToken = frame.Value<string>("attachToken") ?? string.Empty,
                 AttachmentId = frame.Value<string>("attachmentId") ?? frame.Value<string>("attachId") ?? string.Empty,
                 Message = frame.Value<string>("message") ?? string.Empty,
                 RequestId = ReadScalarString(frame["requestId"]),

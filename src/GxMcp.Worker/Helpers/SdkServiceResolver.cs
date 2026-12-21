@@ -9,7 +9,7 @@ namespace GxMcp.Worker.Helpers
     /// GxServiceManager, and after a worker respawn (e.g. the developer touched the GeneXus
     /// IDE and the process restarted) a service can briefly lag behind — a single
     /// <c>TryGetService&lt;T&gt;()</c> then returns null and the tool hard-fails, telling the
-    /// user to <c>genexus_worker_reload mode=hard</c> by hand.
+    /// user to <c>genexus_worker_reload mode=soft</c> by hand.
     ///
     /// This resolves with a bounded retry (self-heals a late registration) plus a forcing
     /// <c>GetService&lt;T&gt;()</c> fallback — <c>TryGetService</c> never triggers a load and
