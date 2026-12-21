@@ -1,21 +1,21 @@
-namespace GxMcp.Gateway
+namespace GxMcp.Common
 {
     /// <summary>
     /// Masks credential-shaped values in anything about to be written to a log.
     ///
-    /// This existed five times: <c>KbImportHelper.LogValue</c>,
-    /// <c>MacroSuggestionService.LogValue</c> and <c>Program.Http.LogValue</c>
-    /// here, and <c>PreviewService.LogValue</c> plus
-    /// <c>SharedWorkerHost.RedactDiagnostic</c> in the Worker. Four were identical.
-    /// The fifth was not, and that is the argument for this class: it had already
-    /// added <c>connectionstring</c> to the key list, so a connection string
-    /// written through one of the other four was masked only in part. A redaction
-    /// rule that lives in five places is a rule that is only as good as the copy
-    /// whose author remembered to update it.
+    /// This existed five times across the two assemblies:
+    /// <c>KbImportHelper.LogValue</c>, <c>MacroSuggestionService.LogValue</c> and
+    /// <c>Program.Http.LogValue</c> in the Gateway, and
+    /// <c>PreviewService.LogValue</c> plus <c>SharedWorkerHost.RedactDiagnostic</c>
+    /// in the Worker. Four were identical. The fifth was not, and that is the
+    /// argument for this class: it had already added <c>connectionstring</c> to
+    /// the key list, so a connection string written through one of the other four
+    /// was masked only in part. A redaction rule that lives in five places is only
+    /// as good as the copy whose author remembered to update it.
     ///
-    /// The Worker carries the same helper under the same name. The two assemblies
-    /// cannot share a type, and a test compares the two pattern literals so the
-    /// copies cannot drift apart again.
+    /// Compiled into <c>GxMcp.Gateway</c>, <c>GxMcp.Worker</c>, and
+    /// <c>GxMcp.SharedHost.TestHost</c> via linked source from <c>GxMcp.Shared</c>
+    /// so every assembly shares one canonical definition.
     /// </summary>
     internal static class LogRedaction
     {

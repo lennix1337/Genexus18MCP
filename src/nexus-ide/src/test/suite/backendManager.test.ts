@@ -3,7 +3,26 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
-import { BackendManager } from "../../managers/BackendManager";
+import { BackendManager, BackendStartFailure } from "../../managers/BackendManager";
+import {
+  ACTION_CHOOSE_ANOTHER_FOLDER,
+  ACTION_MANAGE_TRUST,
+  ACTION_OPEN_OUTPUT_LOG,
+  ACTION_OPEN_SETTINGS,
+  ACTION_SELECT_FOLDER,
+  ACTION_USE_FOLDER_ANYWAY,
+  BackendStartError,
+  hasGxwFile,
+  KbPreflightDependencies,
+  notifyKbStartupFailure,
+  runInteractiveKbPreflight,
+} from "../../managers/KbPreflight";
+import { GxFileSystemProvider } from "../../gxFileSystem";
+import {
+  CONFIG_AUTO_START,
+  CONFIG_INSTALL_PATH,
+  CONFIG_KB_PATH,
+} from "../../constants";
 import {
   buildGatewayIdentity,
   readGatewayLease,
@@ -305,5 +324,500 @@ suite("GatewayConfig lease + identity helpers", () => {
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+});
+
+suite("BackendManager structured preflight & installationPath validation", () => {
+  function makeContext(
+    extensionPath: string,
+    extensionMode: vscode.ExtensionMode = vscode.ExtensionMode.Production,
+  ): vscode.ExtensionContext {
+    return { extensionPath, extensionMode } as unknown as vscode.ExtensionContext;
+  }
+
+  function makeFakeConfig(values: Record<string, unknown>, explicitKeys: string[] = []): vscode.WorkspaceConfiguration {
+    const explicitSet = new Set(explicitKeys);
+    return {
+      get<T>(section: string, defaultValue?: T): T {
+        return (section in values ? values[section] : defaultValue) as T;
+      },
+      inspect<T>(section: string) {
+        if (!explicitSet.has(section)) {
+          return { key: section };
+        }
+        return {
+          key: section,
+          globalValue: values[section] as T,
+        };
+      },
+      has(section: string) {
+        return section in values;
+      },
+      update: async () => undefined,
+    } as unknown as vscode.WorkspaceConfiguration;
+  }
+
+  test("findBestInstallationPath validates directory existence on disk", () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-install-check-"));
+    try {
+      const existingDir = path.join(tempRoot, "GeneXus18");
+      fs.mkdirSync(existingDir, { recursive: true });
+      const fileNotDir = path.join(tempRoot, "not-a-dir.txt");
+      fs.writeFileSync(fileNotDir, "hello");
+      const missingDir = path.join(tempRoot, "DoesNotExist");
+
+      const manager = new BackendManager(makeContext(tempRoot));
+
+      assert.strictEqual(
+        manager.findBestInstallationPath(makeFakeConfig({ [CONFIG_INSTALL_PATH]: existingDir })),
+        existingDir,
+      );
+      assert.strictEqual(
+        manager.findBestInstallationPath(makeFakeConfig({ [CONFIG_INSTALL_PATH]: missingDir })),
+        "",
+      );
+      assert.strictEqual(
+        manager.findBestInstallationPath(makeFakeConfig({ [CONFIG_INSTALL_PATH]: fileNotDir })),
+        "",
+      );
+      assert.strictEqual(
+        manager.findBestInstallationPath(makeFakeConfig({ [CONFIG_INSTALL_PATH]: "   " })),
+        "",
+      );
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("checkPreflight returns untrusted-workspace when workspace trust is false", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-untrusted-"));
+    const originalIsTrusted = BackendManager.isWorkspaceTrusted;
+    try {
+      BackendManager.isWorkspaceTrusted = () => false;
+      const manager = new BackendManager(makeContext(tempRoot));
+
+      const result = await manager.checkPreflight(
+        makeFakeConfig({ [CONFIG_KB_PATH]: tempRoot, [CONFIG_INSTALL_PATH]: tempRoot }),
+      );
+
+      assert.strictEqual(result.ok, false);
+      if (!result.ok) {
+        assert.strictEqual(result.reason, "untrusted-workspace");
+      }
+    } finally {
+      BackendManager.isWorkspaceTrusted = originalIsTrusted;
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("checkPreflight returns missing-kb-path when kbPath is empty or nonexistent", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-missing-kb-"));
+    const originalIsTrusted = BackendManager.isWorkspaceTrusted;
+    try {
+      BackendManager.isWorkspaceTrusted = () => true;
+      const manager = new BackendManager(makeContext(tempRoot));
+
+      const missingKb = path.join(tempRoot, "MissingKB");
+      const result = await manager.checkPreflight(
+        makeFakeConfig(
+          { [CONFIG_KB_PATH]: missingKb, [CONFIG_INSTALL_PATH]: tempRoot },
+          [CONFIG_KB_PATH],
+        ),
+      );
+
+      assert.strictEqual(result.ok, false);
+      if (!result.ok) {
+        assert.strictEqual(result.reason, "missing-kb-path");
+        assert.strictEqual(result.path, missingKb);
+      }
+    } finally {
+      BackendManager.isWorkspaceTrusted = originalIsTrusted;
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("checkPreflight returns invalid-installation-path immediately when installationPath does not exist", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-bad-install-"));
+    const originalIsTrusted = BackendManager.isWorkspaceTrusted;
+    try {
+      BackendManager.isWorkspaceTrusted = () => true;
+      const kbDir = path.join(tempRoot, "MyKB");
+      fs.mkdirSync(kbDir, { recursive: true });
+      const missingInstallDir = path.join(tempRoot, "MissingGeneXus18");
+
+      const backendDir = path.join(tempRoot, "backend");
+      fs.mkdirSync(backendDir, { recursive: true });
+      fs.writeFileSync(path.join(backendDir, "GxMcp.Gateway.exe"), "");
+
+      const manager = new BackendManager(makeContext(tempRoot));
+      const result = await manager.checkPreflight(
+        makeFakeConfig(
+          { [CONFIG_KB_PATH]: kbDir, [CONFIG_INSTALL_PATH]: missingInstallDir },
+          [CONFIG_KB_PATH, CONFIG_INSTALL_PATH],
+        ),
+      );
+
+      assert.strictEqual(result.ok, false);
+      if (!result.ok) {
+        assert.strictEqual(result.reason, "invalid-installation-path");
+        assert.strictEqual(result.path, missingInstallDir);
+      }
+    } finally {
+      BackendManager.isWorkspaceTrusted = originalIsTrusted;
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("checkPreflight returns missing-gateway-binary when directories exist but gateway exe is absent", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-missing-gw-"));
+    const originalIsTrusted = BackendManager.isWorkspaceTrusted;
+    try {
+      BackendManager.isWorkspaceTrusted = () => true;
+      const kbDir = path.join(tempRoot, "MyKB");
+      const installDir = path.join(tempRoot, "GeneXus18");
+      fs.mkdirSync(kbDir, { recursive: true });
+      fs.mkdirSync(installDir, { recursive: true });
+
+      const manager = new BackendManager(makeContext(tempRoot));
+      const result = await manager.checkPreflight(
+        makeFakeConfig(
+          { [CONFIG_KB_PATH]: kbDir, [CONFIG_INSTALL_PATH]: installDir },
+          [CONFIG_KB_PATH, CONFIG_INSTALL_PATH],
+        ),
+      );
+
+      assert.strictEqual(result.ok, false);
+      if (!result.ok) {
+        assert.strictEqual(result.reason, "missing-gateway-binary");
+        assert.strictEqual(
+          result.path,
+          path.join(tempRoot, "backend", "GxMcp.Gateway.exe"),
+        );
+      }
+    } finally {
+      BackendManager.isWorkspaceTrusted = originalIsTrusted;
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("start returns auto-start-disabled without persisting config when autoStart is false", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-autostart-off-"));
+    const originalIsTrusted = BackendManager.isWorkspaceTrusted;
+    try {
+      BackendManager.isWorkspaceTrusted = () => true;
+      const kbDir = path.join(tempRoot, "MyKB");
+      const installDir = path.join(tempRoot, "GeneXus18");
+      const backendDir = path.join(tempRoot, "backend");
+      fs.mkdirSync(kbDir, { recursive: true });
+      fs.mkdirSync(installDir, { recursive: true });
+      fs.mkdirSync(backendDir, { recursive: true });
+      fs.writeFileSync(path.join(backendDir, "GxMcp.Gateway.exe"), "");
+
+      const configPath = path.join(backendDir, "config.json");
+      const originalConfig = JSON.stringify({ Environment: { KBPath: "original" } });
+      fs.writeFileSync(configPath, originalConfig);
+
+      const manager = new BackendManager(makeContext(tempRoot));
+      const fakeConfig = makeFakeConfig(
+        {
+          [CONFIG_KB_PATH]: kbDir,
+          [CONFIG_INSTALL_PATH]: installDir,
+          [CONFIG_AUTO_START]: false,
+        },
+        [CONFIG_KB_PATH, CONFIG_INSTALL_PATH],
+      );
+      manager.checkPreflight = async () => ({
+        ok: true,
+        config: fakeConfig,
+        configFile: configPath,
+        persistedConfig: JSON.parse(originalConfig),
+        backendDir,
+        gatewayExe: path.join(backendDir, "GxMcp.Gateway.exe"),
+        kbPath: kbDir,
+        installationPath: installDir,
+      });
+
+      const fakeProvider = {
+        callMcpMethod: async () => {
+          throw new Error("ECONNREFUSED");
+        },
+      } as unknown as GxFileSystemProvider;
+
+      const result = await manager.start(fakeProvider, false);
+      assert.strictEqual(result.ok, false);
+      if (!result.ok) {
+        assert.strictEqual(result.reason, "auto-start-disabled");
+      }
+      assert.strictEqual(fs.readFileSync(configPath, "utf8"), originalConfig);
+    } finally {
+      BackendManager.isWorkspaceTrusted = originalIsTrusted;
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+suite("KbPreflight interactive setup flow & failure notifications", () => {
+  function makeDeps(
+    overrides: Partial<KbPreflightDependencies>,
+  ): KbPreflightDependencies {
+    return {
+      checkPreflight: async () => ({ ok: true } as any),
+      showOpenDialog: async () => undefined,
+      showWarningMessage: async () => undefined,
+      showErrorMessage: async () => undefined,
+      executeCommand: async () => undefined,
+      updateSetting: async () => undefined,
+      hasGxwFile: () => true,
+      showOutputLog: () => undefined,
+      ...overrides,
+    };
+  }
+
+  test("hasGxwFile detects .gxw files case-insensitively", () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-gxw-"));
+    try {
+      assert.strictEqual(hasGxwFile(tempRoot), false);
+      fs.writeFileSync(path.join(tempRoot, "SampleKB.GXW"), "");
+      assert.strictEqual(hasGxwFile(tempRoot), true);
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("untrusted workspace shows warning with Manage Workspace Trust and runs workbench.trust.manage", async () => {
+    const commandsRun: string[] = [];
+    const warnings: string[] = [];
+    const errors: string[] = [];
+
+    const outcome = await runInteractiveKbPreflight(
+      makeDeps({
+        checkPreflight: async () => ({
+          ok: false,
+          reason: "untrusted-workspace",
+          message: "Workspace trust is required.",
+        }),
+        showWarningMessage: async (msg, ...items) => {
+          warnings.push(msg);
+          assert.ok(items.includes(ACTION_MANAGE_TRUST));
+          return ACTION_MANAGE_TRUST;
+        },
+        showErrorMessage: async (msg) => {
+          errors.push(msg);
+          return undefined;
+        },
+        executeCommand: async (cmd) => {
+          commandsRun.push(cmd);
+        },
+      }),
+    );
+
+    assert.deepStrictEqual(outcome, { ok: false, cancelled: true });
+    assert.strictEqual(warnings.length, 1);
+    assert.strictEqual(errors.length, 0);
+    assert.deepStrictEqual(commandsRun, ["workbench.trust.manage"]);
+  });
+
+  test("empty kbPath opens folder picker, saves selected folder, and succeeds in one flow", async () => {
+    const saved: Array<{ key: string; value: string }> = [];
+    let calls = 0;
+
+    const outcome = await runInteractiveKbPreflight(
+      makeDeps({
+        checkPreflight: async () => {
+          calls++;
+          if (calls === 1) {
+            return {
+              ok: false,
+              reason: "missing-kb-path",
+              message: "KB path missing.",
+            };
+          }
+          return { ok: true } as any;
+        },
+        showOpenDialog: async () => [vscode.Uri.file("/tmp/MyKB")],
+        hasGxwFile: () => true,
+        updateSetting: async (key, value) => {
+          saved.push({ key, value });
+        },
+      }),
+    );
+
+    assert.deepStrictEqual(outcome, { ok: true });
+    assert.strictEqual(calls, 2);
+    assert.deepStrictEqual(saved, [
+      { key: CONFIG_KB_PATH, value: vscode.Uri.file("/tmp/MyKB").fsPath },
+    ]);
+  });
+
+  test("missing .gxw file warns user and supports re-picking or using folder anyway", async () => {
+    const saved: Array<{ key: string; value: string }> = [];
+    const warnings: string[] = [];
+    let dialogCall = 0;
+    let preflightCall = 0;
+
+    const outcome = await runInteractiveKbPreflight(
+      makeDeps({
+        checkPreflight: async () => {
+          preflightCall++;
+          if (preflightCall <= 2) {
+            return {
+              ok: false,
+              reason: "missing-kb-path",
+              message: "KB path missing.",
+            };
+          }
+          return { ok: true } as any;
+        },
+        showOpenDialog: async () => {
+          dialogCall++;
+          return dialogCall === 1
+            ? [vscode.Uri.file("/tmp/WrongDir")]
+            : [vscode.Uri.file("/tmp/CustomKB")];
+        },
+        hasGxwFile: () => false,
+        showWarningMessage: async (msg) => {
+          warnings.push(msg);
+          return warnings.length === 1
+            ? ACTION_CHOOSE_ANOTHER_FOLDER
+            : ACTION_USE_FOLDER_ANYWAY;
+        },
+        updateSetting: async (key, value) => {
+          saved.push({ key, value });
+        },
+      }),
+    );
+
+    assert.deepStrictEqual(outcome, { ok: true });
+    assert.strictEqual(warnings.length, 2);
+    assert.deepStrictEqual(saved, [
+      { key: CONFIG_KB_PATH, value: vscode.Uri.file("/tmp/CustomKB").fsPath },
+    ]);
+  });
+
+  test("canceling KB folder picker exits cleanly without error toast", async () => {
+    const errors: string[] = [];
+    const saved: string[] = [];
+
+    const outcome = await runInteractiveKbPreflight(
+      makeDeps({
+        checkPreflight: async () => ({
+          ok: false,
+          reason: "missing-kb-path",
+          message: "KB path missing.",
+        }),
+        showOpenDialog: async () => undefined,
+        showErrorMessage: async (msg) => {
+          errors.push(msg);
+          return undefined;
+        },
+        updateSetting: async (key) => {
+          saved.push(key);
+        },
+      }),
+    );
+
+    assert.deepStrictEqual(outcome, { ok: false, cancelled: true });
+    assert.strictEqual(errors.length, 0);
+    assert.strictEqual(saved.length, 0);
+  });
+
+  test("invalid installationPath prompts for folder or settings and saves chosen folder", async () => {
+    const saved: Array<{ key: string; value: string }> = [];
+    let calls = 0;
+
+    const outcome = await runInteractiveKbPreflight(
+      makeDeps({
+        checkPreflight: async () => {
+          calls++;
+          if (calls === 1) {
+            return {
+              ok: false,
+              reason: "invalid-installation-path",
+              message: "Install path not found.",
+              path: "C:\\Missing\\GeneXus18",
+            };
+          }
+          return { ok: true } as any;
+        },
+        showWarningMessage: async (_msg, ...items) => {
+          assert.ok(items.includes(ACTION_SELECT_FOLDER));
+          assert.ok(items.includes(ACTION_OPEN_SETTINGS));
+          return ACTION_SELECT_FOLDER;
+        },
+        showOpenDialog: async () => [vscode.Uri.file("/tmp/GeneXus18")],
+        updateSetting: async (key, value) => {
+          saved.push({ key, value });
+        },
+      }),
+    );
+
+    assert.deepStrictEqual(outcome, { ok: true });
+    assert.deepStrictEqual(saved, [
+      { key: CONFIG_INSTALL_PATH, value: vscode.Uri.file("/tmp/GeneXus18").fsPath },
+    ]);
+  });
+
+  test("invalid installationPath Open Settings action opens genexus.installationPath setting", async () => {
+    const commands: Array<{ cmd: string; args: unknown[] }> = [];
+
+    const outcome = await runInteractiveKbPreflight(
+      makeDeps({
+        checkPreflight: async () => ({
+          ok: false,
+          reason: "invalid-installation-path",
+          message: "Install path not found.",
+        }),
+        showWarningMessage: async () => ACTION_OPEN_SETTINGS,
+        executeCommand: async (cmd, ...args) => {
+          commands.push({ cmd, args });
+        },
+      }),
+    );
+
+    assert.deepStrictEqual(outcome, { ok: false, cancelled: true });
+    assert.deepStrictEqual(commands, [
+      { cmd: "workbench.action.openSettings", args: ["genexus.installationPath"] },
+    ]);
+  });
+
+  test("notifyKbStartupFailure translates BackendStartError into actionable Settings and Output Log actions", async () => {
+    let outputShown = false;
+    const commands: Array<{ cmd: string; args: unknown[] }> = [];
+    const failure: BackendStartFailure = {
+      ok: false,
+      reason: "gateway-startup-error",
+      message: "Gateway timed out.",
+      detail: "ECONNREFUSED",
+    };
+
+    await notifyKbStartupFailure("Open KB", new BackendStartError(failure, "Open KB"), {
+      showErrorMessage: async (msg, ...items) => {
+        assert.ok(msg.includes("Open KB"));
+        assert.ok(items.includes(ACTION_OPEN_SETTINGS));
+        assert.ok(items.includes(ACTION_OPEN_OUTPUT_LOG));
+        return ACTION_OPEN_OUTPUT_LOG;
+      },
+      executeCommand: async (cmd, ...args) => {
+        commands.push({ cmd, args });
+      },
+      showOutputLog: () => {
+        outputShown = true;
+      },
+    });
+
+    assert.strictEqual(outputShown, true);
+    assert.strictEqual(commands.length, 0);
+
+    await notifyKbStartupFailure("Refresh Tree", failure, {
+      showErrorMessage: async () => ACTION_OPEN_SETTINGS,
+      executeCommand: async (cmd, ...args) => {
+        commands.push({ cmd, args });
+      },
+      showOutputLog: () => undefined,
+    });
+
+    assert.deepStrictEqual(commands, [
+      { cmd: "workbench.action.openSettings", args: ["genexus"] },
+    ]);
   });
 });
