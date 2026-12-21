@@ -1,8 +1,6 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Xml.Linq;
 using Artech.Architecture.Common.Objects;
 using GxMcp.Worker.Helpers;
@@ -32,180 +30,85 @@ namespace GxMcp.Worker.Compatibility
             errorCode = null;
             errorMessage = null;
 
-            if (instanceObj == null)
+            if (!ExecuteActionMutation(
+                instanceObj,
+                patterns,
+                write,
+                tabCode,
+                actionName,
+                dryRun,
+                operationName: "AddAction",
+                verificationReadFailedMessage: "Action was saved, but verification re-read failed.",
+                validateInputs: null,
+                buildPlan: (JObject targetTab, JArray existingActions, out JObject plan, out string planErrorCode, out string planErrorMessage) =>
+                {
+                    plan = null;
+                    planErrorCode = null;
+                    planErrorMessage = null;
+
+                    if (existingActions != null && existingActions.Any(a => string.Equals(a["name"]?.ToString(), actionName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        planErrorCode = "ActionAlreadyExists";
+                        planErrorMessage = $"Action '{actionName}' already exists on tab '{tabCode}' in WorkWith instance '{instanceObj.Name}'.";
+                        return false;
+                    }
+
+                    plan = BuildActionPlan(instanceObj.Name, tabCode, actionName, caption, procObj?.Name, condition, parameters, procObj);
+                    plan["route"] = IsNativeSdkAvailable ? "native-sdk" : "xml-fallback";
+                    plan["defaultNormalization"] = IsNativeSdkAvailable
+                        ? NativeDefaultNormalization
+                        : FallbackDefaultNormalization;
+
+                    var sigAdv = plan["signatureAdvisory"] as JObject;
+                    if (sigAdv != null && sigAdv["arityMatches"]?.ToObject<bool>() == false)
+                    {
+                        planErrorCode = "ArityMismatch";
+                        planErrorMessage = sigAdv["warning"]?.ToString() ?? $"Target Procedure '{procObj?.Name}' parameter count mismatch.";
+                        return false;
+                    }
+
+                    return true;
+                },
+                mutateNativeTab: sdkTab =>
+                {
+                    var addActionMethod = sdkTab.GetType().GetMethod("AddAction", new[] { typeof(string) });
+                    var newAction = addActionMethod?.Invoke(sdkTab, new object[] { actionName });
+                    if (newAction == null) return false;
+
+                    newAction.GetType().GetProperty("Caption")?.SetValue(newAction, caption ?? actionName, null);
+                    if (procObj != null)
+                        newAction.GetType().GetProperty("Gxobject")?.SetValue(newAction, procObj, null);
+                    if (!string.IsNullOrEmpty(condition))
+                        newAction.GetType().GetProperty("Condition")?.SetValue(newAction, condition, null);
+
+                    if (parameters != null && parameters.Count > 0)
+                    {
+                        var addParamMethod = newAction.GetType().GetMethod("AddParameter", new[] { typeof(string) });
+                        foreach (var p in parameters)
+                        {
+                            addParamMethod?.Invoke(newAction, new object[] { p });
+                        }
+                    }
+
+                    return true;
+                },
+                mutateXml: (string currentXml, out string newXml, out string xmlErrorCode, out string xmlErrorMessage) =>
+                    TryAddActionToXml(currentXml, tabCode, actionName, caption, procObj, condition, parameters, out newXml, out xmlErrorCode, out xmlErrorMessage),
+                out var outcome,
+                out errorCode,
+                out errorMessage))
             {
-                errorCode = "NullInstance";
-                errorMessage = "WorkWith PatternInstance object is null.";
+                result = outcome?.Plan;
                 return false;
             }
 
-            // Step 1: Pre-check tab existence and duplicate action
-            if (!ListActions(instanceObj, patterns, out var tabs, out var preCheckSource, out var listError))
+            if (outcome.DryRun)
             {
-                errorCode = listError ?? "ListActionsFailed";
-                errorMessage = $"Could not inspect tabs for WorkWith instance '{instanceObj.Name}': {listError}";
-                return false;
-            }
-
-            var targetTab = tabs.FirstOrDefault(t =>
-                string.Equals(t["code"]?.ToString(), tabCode, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(t["name"]?.ToString(), tabCode, StringComparison.OrdinalIgnoreCase)) as JObject;
-
-            if (targetTab == null)
-            {
-                errorCode = "TabNotFound";
-                errorMessage = $"Tab '{tabCode}' was not found in WorkWith instance '{instanceObj.Name}'. Available tabs: {string.Join(", ", tabs.Select(t => t["code"]?.ToString()))}.";
-                return false;
-            }
-
-            var existingActions = targetTab["actions"] as JArray;
-            if (existingActions != null && existingActions.Any(a => string.Equals(a["name"]?.ToString(), actionName, StringComparison.OrdinalIgnoreCase)))
-            {
-                errorCode = "ActionAlreadyExists";
-                errorMessage = $"Action '{actionName}' already exists on tab '{tabCode}' in WorkWith instance '{instanceObj.Name}'.";
-                return false;
-            }
-
-            // Step 2: Build plan / preflight
-            var plan = BuildActionPlan(instanceObj.Name, tabCode, actionName, caption, procObj?.Name, condition, parameters, procObj);
-            plan["route"] = IsNativeSdkAvailable ? "native-sdk" : "xml-fallback";
-            plan["defaultNormalization"] = IsNativeSdkAvailable
-                ? NativeDefaultNormalization
-                : FallbackDefaultNormalization;
-
-            var sigAdv = plan["signatureAdvisory"] as JObject;
-            if (sigAdv != null && sigAdv["arityMatches"]?.ToObject<bool>() == false)
-            {
-                result = plan;
-                errorCode = "ArityMismatch";
-                errorMessage = sigAdv["warning"]?.ToString() ?? $"Target Procedure '{procObj?.Name}' parameter count mismatch.";
-                return false;
-            }
-
-            if (dryRun)
-            {
-                result = plan;
+                result = outcome.Plan;
                 return true;
             }
 
-            // Step 3: Real write
-            bool nativeSucceeded = false;
-            var asm = GetWorkWithAssembly();
-            if (asm != null)
-            {
-                try
-                {
-                    var wwiType = asm.GetType("Artech.Patterns.WorkWith.WorkWithInstance");
-                    var loadMethod = wwiType?.GetMethod("Load", BindingFlags.Public | BindingFlags.Static);
-                    object wwi = loadMethod?.Invoke(null, new object[] { instanceObj });
-                    if (wwi != null)
-                    {
-                        var levels = wwiType.GetProperty("Levels")?.GetValue(wwi, null) as IEnumerable;
-                        object sdkTab = null;
-                        if (levels != null)
-                        {
-                            foreach (var level in levels)
-                            {
-                                var view = level.GetType().GetProperty("View")?.GetValue(level, null);
-                                if (view == null) continue;
-                                var tabColl = view.GetType().GetProperty("Tabs")?.GetValue(view, null);
-                                if (tabColl == null) continue;
-                                var findTabMethod = tabColl.GetType().GetMethod("FindTab", new[] { typeof(string) });
-                                sdkTab = findTabMethod?.Invoke(tabColl, new object[] { tabCode });
-                                if (sdkTab != null) break;
-                            }
-                        }
-
-                        if (sdkTab != null)
-                        {
-                            var addActionMethod = sdkTab.GetType().GetMethod("AddAction", new[] { typeof(string) });
-                            var newAction = addActionMethod?.Invoke(sdkTab, new object[] { actionName });
-                            if (newAction != null)
-                            {
-                                newAction.GetType().GetProperty("Caption")?.SetValue(newAction, caption ?? actionName, null);
-                                if (procObj != null)
-                                    newAction.GetType().GetProperty("Gxobject")?.SetValue(newAction, procObj, null);
-                                if (!string.IsNullOrEmpty(condition))
-                                    newAction.GetType().GetProperty("Condition")?.SetValue(newAction, condition, null);
-
-                                if (parameters != null && parameters.Count > 0)
-                                {
-                                    var addParamMethod = newAction.GetType().GetMethod("AddParameter", new[] { typeof(string) });
-                                    foreach (var p in parameters)
-                                    {
-                                        addParamMethod?.Invoke(newAction, new object[] { p });
-                                    }
-                                }
-
-                                var saveToMethod = wwiType.GetMethod("SaveTo", new[] { instanceObj.GetType() })
-                                    ?? wwiType.GetMethod("SaveTo");
-                                saveToMethod?.Invoke(wwi, new object[] { instanceObj });
-
-                                instanceObj.Save();
-                                nativeSucceeded = true;
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Logger.Warn("[WorkWithSdkAdapter] Native AddAction failed, falling back to XML: " + ex.Message);
-                }
-            }
-
-            if (!nativeSucceeded)
-            {
-                string currentXml = patterns?.ReadPatternPartXml(instanceObj, "PatternInstance", PatternRegistry.WorkWithPatternId, out _, out _);
-                if (string.IsNullOrWhiteSpace(currentXml))
-                {
-                    errorCode = "PatternInstanceXmlEmpty";
-                    errorMessage = "Could not read PatternInstance XML for " + instanceObj.Name;
-                    return false;
-                }
-
-                if (!TryAddActionToXml(currentXml, tabCode, actionName, caption, procObj, condition, parameters, out string newXml, out errorCode, out errorMessage))
-                {
-                    return false;
-                }
-
-                if (write != null)
-                {
-                    var writeResult = write.WriteObject(instanceObj.Name, "PatternInstance", newXml, dryRun: false, allowGridStructure: true);
-                    var writeJson = JObject.Parse(writeResult);
-                    if (writeJson["error"] != null)
-                    {
-                        errorCode = writeJson["error"]?["code"]?.ToString() ?? "PatternSaveFailed";
-                        errorMessage = writeJson["error"]?["message"]?.ToString() ?? "Failed to save PatternInstance";
-                        return false;
-                    }
-                }
-                else
-                {
-                    instanceObj.Save();
-                }
-            }
-
-            // Step 4: Verification reread
-            if (!ListActions(instanceObj, patterns, out var verifyTabs, out var observedSource, out _))
-            {
-                errorCode = "VerificationReadFailed";
-                errorMessage = "Action was saved, but verification re-read failed.";
-                return false;
-            }
-
-            if (verifyTabs.Count < tabs.Count)
-            {
-                errorCode = "VerificationFailed";
-                errorMessage = $"Instance tabs were truncated after write: expected at least {tabs.Count} tabs, found {verifyTabs.Count}.";
-                return false;
-            }
-
-            var verifiedTab = verifyTabs.FirstOrDefault(t =>
-                string.Equals(t["code"]?.ToString(), tabCode, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(t["name"]?.ToString(), tabCode, StringComparison.OrdinalIgnoreCase)) as JObject;
-            var verifiedActions = verifiedTab?["actions"] as JArray;
-            var verifiedAct = verifiedActions?.FirstOrDefault(a => string.Equals(a["name"]?.ToString(), actionName, StringComparison.OrdinalIgnoreCase)) as JObject;
-
+            var verifiedAct = outcome.VerifiedAction;
             if (verifiedAct == null)
             {
                 errorCode = "VerificationFailed";
@@ -231,8 +134,8 @@ namespace GxMcp.Worker.Compatibility
                 ["fieldsCompared"] = new JArray("name", "caption", "procedure", "condition", "parameters"),
                 ["allFieldsMatched"] = true
             };
-            DescribeReadSource(verification, "observedSource", observedSource);
-            DescribeReadSource(verification, "preCheckSource", preCheckSource);
+            DescribeReadSource(verification, "observedSource", outcome.ObservedSource);
+            DescribeReadSource(verification, "preCheckSource", outcome.PreCheckSource);
 
             result = new JObject
             {
@@ -251,9 +154,9 @@ namespace GxMcp.Worker.Compatibility
                 ["persisted"] = true,
                 ["verified"] = true,
                 ["verification"] = verification,
-                ["route"] = nativeSucceeded ? "native-sdk" : "xml-fallback",
-                ["verificationScope"] = "action definition, target tab actions collection, neighbor tabs integrity, and " + DescribeRereadScope(observedSource),
-                ["defaultNormalization"] = nativeSucceeded
+                ["route"] = outcome.NativeSucceeded ? "native-sdk" : "xml-fallback",
+                ["verificationScope"] = "action definition, target tab actions collection, neighbor tabs integrity, and " + DescribeRereadScope(outcome.ObservedSource),
+                ["defaultNormalization"] = outcome.NativeSucceeded
                     ? NativeDefaultNormalization
                     : FallbackDefaultNormalization,
                 ["derivedObjectRegeneration"] = "WorkWith instance definition persisted. Note: On GeneXus 18/17, derived WebComponents (e.g. <Trn>General) may require IDE Apply or build to re-project the new action control.",
@@ -439,71 +342,52 @@ namespace GxMcp.Worker.Compatibility
             out string errorCode,
             out string errorMessage)
         {
-            newXml = null;
-            errorCode = null;
-            errorMessage = null;
-
-            try
-            {
-                var doc = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
-                var tabElem = doc.Descendants().FirstOrDefault(e =>
-                    string.Equals(e.Name.LocalName, "tab", StringComparison.OrdinalIgnoreCase) &&
-                    (string.Equals((string)e.Attribute("code"), tabCode, StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals((string)e.Attribute("name"), tabCode, StringComparison.OrdinalIgnoreCase)));
-
-                if (tabElem == null)
+            return TryMutateActionXml(
+                xml,
+                tabCode,
+                actionName,
+                (XElement tabElem, XElement actionsElem, XElement existingAct, out string errCode, out string errMsg) =>
                 {
-                    errorCode = "TabNotFound";
-                    errorMessage = $"Tab '{tabCode}' not found in XML.";
-                    return false;
-                }
+                    errCode = null;
+                    errMsg = null;
 
-                var actionsElem = tabElem.Elements().FirstOrDefault(e => string.Equals(e.Name.LocalName, "actions", StringComparison.OrdinalIgnoreCase));
-                if (actionsElem == null)
-                {
-                    actionsElem = new XElement("actions");
-                    tabElem.Add(actionsElem);
-                }
-
-                var existingAct = actionsElem.Elements().FirstOrDefault(e =>
-                    string.Equals(e.Name.LocalName, "action", StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals((string)e.Attribute("name"), actionName, StringComparison.OrdinalIgnoreCase));
-
-                if (existingAct != null)
-                {
-                    errorCode = "ActionAlreadyExists";
-                    errorMessage = $"Action '{actionName}' already exists on tab '{tabCode}'.";
-                    return false;
-                }
-
-                string gxobjectVal = procObj != null ? $"{procObj.Guid}-{procObj.Name}" : "";
-                var newAct = new XElement("action",
-                    new XAttribute("name", actionName),
-                    new XAttribute("caption", caption ?? actionName));
-
-                if (!string.IsNullOrEmpty(gxobjectVal)) newAct.Add(new XAttribute("gxobject", gxobjectVal));
-                if (!string.IsNullOrEmpty(condition)) newAct.Add(new XAttribute("condition", condition));
-
-                if (parameters != null && parameters.Count > 0)
-                {
-                    var paramsElem = new XElement("parameters");
-                    foreach (var p in parameters)
+                    if (existingAct != null)
                     {
-                        paramsElem.Add(new XElement("parameter", new XAttribute("name", p)));
+                        errCode = "ActionAlreadyExists";
+                        errMsg = $"Action '{actionName}' already exists on tab '{tabCode}'.";
+                        return false;
                     }
-                    newAct.Add(paramsElem);
-                }
 
-                actionsElem.Add(newAct);
-                newXml = doc.ToString(SaveOptions.DisableFormatting);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                errorCode = "XmlMutationFailed";
-                errorMessage = ex.Message;
-                return false;
-            }
+                    if (actionsElem == null)
+                    {
+                        actionsElem = new XElement("actions");
+                        tabElem.Add(actionsElem);
+                    }
+
+                    string gxobjectVal = procObj != null ? $"{procObj.Guid}-{procObj.Name}" : "";
+                    var newAct = new XElement("action",
+                        new XAttribute("name", actionName),
+                        new XAttribute("caption", caption ?? actionName));
+
+                    if (!string.IsNullOrEmpty(gxobjectVal)) newAct.Add(new XAttribute("gxobject", gxobjectVal));
+                    if (!string.IsNullOrEmpty(condition)) newAct.Add(new XAttribute("condition", condition));
+
+                    if (parameters != null && parameters.Count > 0)
+                    {
+                        var paramsElem = new XElement("parameters");
+                        foreach (var p in parameters)
+                        {
+                            paramsElem.Add(new XElement("parameter", new XAttribute("name", p)));
+                        }
+                        newAct.Add(paramsElem);
+                    }
+
+                    actionsElem.Add(newAct);
+                    return true;
+                },
+                out newXml,
+                out errorCode,
+                out errorMessage);
         }
     }
 }
