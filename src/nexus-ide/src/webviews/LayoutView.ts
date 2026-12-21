@@ -1,8 +1,16 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
+import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { escapeHtml } from "../utils/htmlEscape";
-import { createNonce, flexShellCss, messagePage, renderWebviewShell } from "../utils/webviewHtml";
+import {
+  createNonce,
+  flexShellCss,
+  isRetryMessage,
+  messagePage,
+  renderWebviewShell,
+  retryableErrorPage,
+} from "../utils/webviewHtml";
 
 export class LayoutView {
   private static panels = new Map<string, vscode.WebviewPanel>();
@@ -84,38 +92,64 @@ export class LayoutView {
     );
 
     this.panels.set(uriKey, panel);
-    panel.onDidDispose(() => this.panels.delete(uriKey));
+    let disposed = false;
+    let isLoading = false;
 
-    panel.webview.html = messagePage("Carregando Layout...", {
-      lang: "pt-BR",
-      title: `${objName} - Carregando Layout`,
+    panel.onDidDispose(() => {
+      disposed = true;
+      this.panels.delete(uriKey);
     });
 
-    try {
-      const result = await provider.readMcpResource(
-        `genexus://objects/${target}/part/Layout`,
-        30000,
-      );
-      let sdkHtml: string | undefined;
-      if (result && result.source) {
-        sdkHtml = result.source;
-      } else if (typeof result === "string") {
-        sdkHtml = result;
-      }
-
-      if (sdkHtml) {
-        panel.webview.html = LayoutView.buildHtml(panel.webview, sdkHtml, objName);
-      } else {
-        panel.webview.html = messagePage("Erro ao carregar Layout", {
-          lang: "pt-BR",
-          title: `${objName} - Erro ao carregar Layout`,
-        });
-      }
-    } catch (e) {
-      panel.webview.html = messagePage(`Erro Crítico: ${e}`, {
+    const loadLayout = async () => {
+      if (isLoading || disposed) return;
+      isLoading = true;
+      panel.webview.html = messagePage(`Carregando Layout de ${objName}...`, {
         lang: "pt-BR",
-        title: `${objName} - Erro Crítico`,
+        title: `${objName} - Carregando Layout`,
       });
-    }
+
+      try {
+        const result = await provider.readMcpResource(
+          `genexus://objects/${target}/part/Layout`,
+          30000,
+        );
+        if (disposed) return;
+
+        let sdkHtml: string | undefined;
+        if (result && typeof result === "object" && !result.error && typeof result.source === "string") {
+          sdkHtml = result.source;
+        } else if (typeof result === "string") {
+          sdkHtml = result;
+        }
+
+        if (sdkHtml) {
+          panel.webview.html = LayoutView.buildHtml(panel.webview, sdkHtml, objName);
+        } else {
+          panel.webview.html = retryableErrorPage({
+            title: "Layout Load Error",
+            message: formatMcpErrorMessage("Layout Error:", result || "Erro ao carregar Layout"),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } catch (e) {
+        if (!disposed) {
+          panel.webview.html = retryableErrorPage({
+            title: "Layout Load Error",
+            message: formatMcpErrorMessage("Layout Error:", e),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } finally {
+        isLoading = false;
+      }
+    };
+
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (isRetryMessage(message)) {
+        await loadLayout();
+      }
+    });
+
+    await loadLayout();
   }
 }

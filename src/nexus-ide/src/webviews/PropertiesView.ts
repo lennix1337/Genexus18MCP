@@ -6,10 +6,11 @@ import {
   accessibleControlsCss,
   createNonce,
   flexShellCss,
+  isRetryMessage,
   liveRegionMarkup,
   liveRegionScript,
-  messagePage,
   renderWebviewShell,
+  retryableErrorPage,
   scriptNonceCsp,
   visuallyHiddenLabel,
   webviewBaseStyles,
@@ -36,6 +37,7 @@ export function parseSetPropertyMessage(
 export class PropertiesView {
   private static currentPanel: vscode.WebviewPanel | undefined;
   private static messageSubscription: vscode.Disposable | undefined;
+  private static activeSessionId = 0;
 
   static async show(target: string, controlName: string | null, provider: GxFileSystemProvider) {
     const column = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.viewColumn : undefined;
@@ -50,77 +52,108 @@ export class PropertiesView {
         { enableScripts: true, localResourceRoots: [] }
       );
       this.currentPanel.onDidDispose(() => {
+        this.activeSessionId++;
         this.currentPanel = undefined;
         this.messageSubscription?.dispose();
         this.messageSubscription = undefined;
       });
     }
 
-    this.currentPanel.webview.html = this.getHtml(
-      target,
-      controlName,
-      this.currentPanel.webview.cspSource,
-    );
+    const panel = this.currentPanel;
+    const sessionId = ++this.activeSessionId;
+    let isLoading = false;
+    let knownProperties = new Set<string>();
 
-    try {
-      const result = await provider.callMcpTool("genexus_properties", {
-        action: "get",
-        name: target,
-        control: controlName
-      });
-      if (result && !result.error) {
-        const properties: unknown[] = Array.isArray(result.properties) ? result.properties : [];
-        const knownProperties = new Set<string>();
-        for (const p of properties) {
-          const n = (p as { name?: unknown } | null)?.name;
-          if (typeof n === "string") knownProperties.add(n);
-        }
-        this.currentPanel.webview.postMessage({ type: "update", properties });
-
-        // One handler per show(): the panel is reused, so drop the previous
-        // handler (bound to a previous target) before registering this one.
-        this.messageSubscription?.dispose();
-        this.messageSubscription = this.currentPanel.webview.onDidReceiveMessage(async (message) => {
-          const update = parseSetPropertyMessage(message, knownProperties);
-          if (!update) return;
-          try {
-            const setResult = await provider.callMcpTool("genexus_properties", {
-              action: "set",
-              name: target,
-              propertyName: update.name,
-              value: update.value,
-              control: controlName
-            });
-            if (setResult?.error || setResult?.status === "Error") {
-              throw setResult;
-            }
-            this.currentPanel?.webview.postMessage({
-              type: "saveSuccess",
-              name: update.name,
-              value: update.value,
-            });
-          } catch (e) {
-            const errorMessage = formatMcpErrorMessage("Failed to set property:", e);
-            vscode.window.showErrorMessage(errorMessage);
-            this.currentPanel?.webview.postMessage({
-              type: "saveError",
-              name: update.name,
-              message: errorMessage,
-            });
-          }
-        });
-      } else {
-        this.currentPanel.webview.html = messagePage(
-          formatMcpErrorMessage("Properties Error:", result),
-          { lang: "en", title: `${controlName || target} - Properties Error` },
-        );
+    const loadProperties = async () => {
+      if (isLoading || this.activeSessionId !== sessionId || this.currentPanel !== panel) {
+        return;
       }
-    } catch (e) {
-      this.currentPanel.webview.html = messagePage(
-        formatMcpErrorMessage("Critical Error:", e),
-        { lang: "en", title: `${controlName || target} - Properties Error` },
-      );
-    }
+      isLoading = true;
+      knownProperties = new Set<string>();
+      panel.webview.html = this.getHtml(target, controlName, panel.webview.cspSource);
+
+      try {
+        const result = await provider.callMcpTool("genexus_properties", {
+          action: "get",
+          name: target,
+          control: controlName,
+        });
+        if (this.activeSessionId !== sessionId || this.currentPanel !== panel) {
+          return;
+        }
+        if (result && !result.error) {
+          const properties: unknown[] = Array.isArray(result.properties) ? result.properties : [];
+          const nextKnown = new Set<string>();
+          for (const p of properties) {
+            const n = (p as { name?: unknown } | null)?.name;
+            if (typeof n === "string") nextKnown.add(n);
+          }
+          knownProperties = nextKnown;
+          panel.webview.postMessage({ type: "update", properties });
+        } else {
+          panel.webview.html = retryableErrorPage({
+            title: "Properties Load Error",
+            message: formatMcpErrorMessage("Properties Error:", result || "Unknown error"),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } catch (e) {
+        if (this.activeSessionId === sessionId && this.currentPanel === panel) {
+          panel.webview.html = retryableErrorPage({
+            title: "Properties Load Error",
+            message: formatMcpErrorMessage("Critical Error:", e),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } finally {
+        isLoading = false;
+      }
+    };
+
+    // One handler per show(): the panel is reused, so drop the previous
+    // handler (bound to a previous target) before registering this one.
+    this.messageSubscription?.dispose();
+    this.messageSubscription = panel.webview.onDidReceiveMessage(async (message) => {
+      if (isRetryMessage(message)) {
+        await loadProperties();
+        return;
+      }
+
+      const update = parseSetPropertyMessage(message, knownProperties);
+      if (!update) return;
+      try {
+        const setResult = await provider.callMcpTool("genexus_properties", {
+          action: "set",
+          name: target,
+          propertyName: update.name,
+          value: update.value,
+          control: controlName,
+        });
+        if (this.activeSessionId !== sessionId || this.currentPanel !== panel) {
+          return;
+        }
+        if (setResult?.error || setResult?.status === "Error") {
+          throw setResult;
+        }
+        panel.webview.postMessage({
+            type: "saveSuccess",
+            name: update.name,
+            value: update.value,
+          });
+      } catch (e) {
+        const errorMessage = formatMcpErrorMessage("Failed to set property:", e);
+        vscode.window.showErrorMessage(errorMessage);
+        if (this.activeSessionId === sessionId && this.currentPanel === panel) {
+          panel.webview.postMessage({
+            type: "saveError",
+            name: update.name,
+            message: errorMessage,
+          });
+        }
+      }
+    });
+
+    await loadProperties();
   }
 
   /** Exported for testing. */

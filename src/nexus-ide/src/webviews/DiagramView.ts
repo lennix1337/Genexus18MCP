@@ -2,8 +2,21 @@ import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxTreeItem } from "../gxTreeProvider";
 import { GxUriParser } from "../utils/GxUriParser";
+import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { escapeHtml } from "../utils/htmlEscape";
-import { createNonce, flexShellCss, messagePage, renderWebviewShell, webviewBaseStyles } from "../utils/webviewHtml";
+import {
+  accessibleButton,
+  accessibleControlsCss,
+  createNonce,
+  flexShellCss,
+  isRetryMessage,
+  liveRegionMarkup,
+  liveRegionScript,
+  messagePage,
+  renderWebviewShell,
+  retryableErrorPage,
+  webviewBaseStyles,
+} from "../utils/webviewHtml";
 
 // Vendored from npm `mermaid@12.3.0` into resources/mermaid.min.js; the
 // webview never fetches a script from a CDN. The devDependency pin supports
@@ -74,6 +87,7 @@ export class DiagramView {
       styles: `
         ${flexShellCss()}
         ${webviewBaseStyles()}
+        ${accessibleControlsCss()}
         body {
           padding: 12px;
         }
@@ -88,6 +102,37 @@ export class DiagramView {
           flex: 1 1 auto;
           min-height: 0;
           overflow: auto;
+        }
+        .diagram-render-error {
+          flex: 0 0 auto;
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 10px 12px;
+          border: 1px solid var(--nexus-border);
+          border-left: 3px solid var(--nexus-status-error);
+          border-radius: 4px;
+          background: var(--nexus-surface);
+          color: var(--nexus-fg);
+        }
+        .diagram-render-error[hidden] {
+          display: none;
+        }
+        .diagram-render-error-body {
+          flex: 1 1 240px;
+        }
+        .diagram-render-error-message {
+          margin: 4px 0 0;
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
+        .diagram-render-error-actions {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+          align-items: center;
         }
         .diagram-summary {
           flex: 0 0 auto;
@@ -113,9 +158,24 @@ export class DiagramView {
           border-radius: 3px;
         }
       `,
+      bodyPrefix: liveRegionMarkup(),
       mainClass: "webview-main diagram-main",
       bodyHtml: `
         <h1 class="sr-only">${escapeHtml(title)}</h1>
+        <div id="diagram-render-error" class="diagram-render-error" role="alert" hidden>
+          <div class="diagram-render-error-body">
+            <strong class="nexus-error">Diagram render failed</strong>
+            <p id="diagram-render-error-message" class="diagram-render-error-message"></p>
+          </div>
+          <div class="diagram-render-error-actions">
+            ${accessibleButton({
+              id: "btn-retry-render",
+              label: "Retry Render",
+              ariaLabel: "Retry rendering diagram",
+              className: "nexus-btn nexus-btn-primary",
+            })}
+          </div>
+        </div>
         <div class="diagram-canvas webview-main">
           <pre class="mermaid">
             ${escapeHtml(mermaidSource)}
@@ -129,9 +189,37 @@ export class DiagramView {
       `,
       scripts: `<script nonce="${scriptNonce}">
         (function () {
+          ${liveRegionScript()}
           const diagramEl = document.querySelector('pre.mermaid');
           if (!diagramEl) return;
           const rawSource = diagramEl.textContent || '';
+          const renderErrorEl = document.getElementById('diagram-render-error');
+          const renderErrorMsgEl = document.getElementById('diagram-render-error-message');
+          const retryRenderBtn = document.getElementById('btn-retry-render');
+          const summaryEl = document.getElementById('diagram-text-summary');
+
+          function showRenderError(err) {
+            const errText = err && err.message ? String(err.message) : String(err || 'Unknown render error');
+            if (renderErrorMsgEl) {
+              renderErrorMsgEl.textContent = 'Unable to render Mermaid diagram: ' + errText;
+            }
+            if (renderErrorEl) {
+              renderErrorEl.hidden = false;
+            }
+            if (summaryEl) {
+              summaryEl.open = true;
+            }
+            announceLive('Diagram render failed: ' + errText, 'assertive');
+          }
+
+          function hideRenderError() {
+            if (renderErrorEl) {
+              renderErrorEl.hidden = true;
+            }
+            if (renderErrorMsgEl) {
+              renderErrorMsgEl.textContent = '';
+            }
+          }
 
           function readCssVar(styles, names) {
             for (let i = 0; i < names.length; i++) {
@@ -251,11 +339,14 @@ export class DiagramView {
             rendering = true;
             currentSig = sig;
             try {
+              hideRenderError();
               diagramEl.removeAttribute('data-processed');
               diagramEl.textContent = rawSource;
               mermaid.initialize(buildMermaidConfig(sig));
               await mermaid.run({ nodes: [diagramEl] });
               labelDiagramSvg();
+            } catch (err) {
+              showRenderError(err);
             } finally {
               rendering = false;
               if (pending) {
@@ -263,6 +354,12 @@ export class DiagramView {
                 renderDiagram(false);
               }
             }
+          }
+
+          if (retryRenderBtn) {
+            retryRenderBtn.addEventListener('click', function () {
+              renderDiagram(true);
+            });
           }
 
           renderDiagram(true);
@@ -320,32 +417,60 @@ export class DiagramView {
     );
 
     this.panels.set(objName, panel);
-    panel.onDidDispose(() => this.panels.delete(objName));
+    let disposed = false;
+    let isLoading = false;
 
-    panel.webview.html = messagePage(`Gerando Diagrama para ${objName}...`, {
-      lang: "pt-BR",
-      title: `${objName} - Gerando Diagrama`,
+    panel.onDidDispose(() => {
+      disposed = true;
+      this.panels.delete(objName);
     });
 
-    try {
-      const result = await provider.callMcpTool("genexus_doc", {
-        action: "visualize",
-        target: objName,
+    const loadDiagram = async () => {
+      if (isLoading || disposed) return;
+      isLoading = true;
+      panel.webview.html = messagePage(`Gerando Diagrama para ${objName}...`, {
+        lang: "pt-BR",
+        title: `${objName} - Gerando Diagrama`,
       });
 
-      if (result && result.mermaid) {
-        panel.webview.html = DiagramView.buildHtml(panel.webview, extensionUri, result.mermaid, objName);
-      } else {
-        panel.webview.html = messagePage("Não foi possível gerar o diagrama para este objeto.", {
-          lang: "pt-BR",
-          title: `${objName} - Erro no Diagrama`,
+      try {
+        const result = await provider.callMcpTool("genexus_doc", {
+          action: "visualize",
+          target: objName,
         });
+        if (disposed) return;
+
+        if (result && result.mermaid) {
+          panel.webview.html = DiagramView.buildHtml(panel.webview, extensionUri, result.mermaid, objName);
+        } else {
+          panel.webview.html = retryableErrorPage({
+            title: "Diagram Load Error",
+            message: formatMcpErrorMessage(
+              "Diagram Error:",
+              result || "Não foi possível gerar o diagrama para este objeto.",
+            ),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } catch (e) {
+        if (!disposed) {
+          panel.webview.html = retryableErrorPage({
+            title: "Diagram Load Error",
+            message: formatMcpErrorMessage("Diagram Error:", e),
+            cspSource: panel.webview.cspSource,
+          });
+        }
+      } finally {
+        isLoading = false;
       }
-    } catch (e) {
-      panel.webview.html = messagePage(`Erro: ${e}`, {
-        lang: "pt-BR",
-        title: `${objName} - Erro no Diagrama`,
-      });
-    }
+    };
+
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (isRetryMessage(message)) {
+        await loadDiagram();
+      }
+    });
+
+    await loadDiagram();
   }
 }
