@@ -480,7 +480,7 @@
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile",
     "prelint": "node --test ./test/eslint-dependencies.test.cjs",
-    "lint": "eslint src",
+    "lint": "eslint src --max-warnings=0",
     "test": "node ./out/test/runTest.js",
     "check": "npm run compile && npm run lint && npm test",
     "package": "npm run compile && vsce package --no-dependencies"

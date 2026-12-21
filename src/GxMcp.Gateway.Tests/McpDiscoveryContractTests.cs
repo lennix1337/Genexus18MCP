@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using GxMcp.TestSupport;
@@ -6,6 +7,7 @@ using Xunit;
 
 namespace GxMcp.Gateway.Tests
 {
+    [Collection("Gateway route state")]
     public class McpDiscoveryContractTests
     {
         public static IEnumerable<object[]> DiscoveryCases =>
@@ -35,7 +37,16 @@ namespace GxMcp.Gateway.Tests
         [MemberData(nameof(DiscoveryCases))]
         public void DiscoverySurface_ShouldMatchGolden(string requestFixtureRelativePath)
         {
-            ContractGoldenHarness.AssertMatchesGolden(requestFixtureRelativePath);
+            string? previous = Environment.GetEnvironmentVariable("GXMCP_PROFILE");
+            Environment.SetEnvironmentVariable("GXMCP_PROFILE", "all");
+            try
+            {
+                ContractGoldenHarness.AssertMatchesGolden(requestFixtureRelativePath);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("GXMCP_PROFILE", previous);
+            }
         }
     }
 }

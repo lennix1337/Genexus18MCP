@@ -19,3 +19,12 @@ test("@eslint/js resolves locally and matches the eslint major", () => {
   const eslint = localPackage("eslint");
   assert.equal(js.version.split(".")[0], eslint.version.split(".")[0]);
 });
+
+test("lint script enforces --max-warnings=0", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "../package.json"), "utf8"));
+  const lintArgs = String(pkg.scripts?.lint ?? "").trim().split(/\s+/);
+  assert.ok(
+    lintArgs.includes("--max-warnings=0"),
+    `scripts.lint must include --max-warnings=0 (got: ${JSON.stringify(pkg.scripts?.lint)})`,
+  );
+});

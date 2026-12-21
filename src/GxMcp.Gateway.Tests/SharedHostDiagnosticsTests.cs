@@ -725,19 +725,28 @@ namespace GxMcp.Gateway.Tests
         [InlineData("genexus_lifecycle")]
         public void Diagnostics_tool_schemas_stay_equal_to_the_contract_golden_fixture(string toolName)
         {
-            // The golden fixture is the published tools/list response (compacted descriptions, no examples), so the
-            // live schema is read from the same tools/list call, not from the raw tool_definitions.json.
-            var listed = McpRouter.Handle(new JObject { ["jsonrpc"] = "2.0", ["id"] = "1", ["method"] = "tools/list" });
-            var live = (JArray)(listed as JToken ?? JToken.FromObject(listed!))["tools"]!;
-            var golden = (JArray)JObject.Parse(RepoSource.Read(
-                "src", "GxMcp.Gateway.Tests", "Fixtures", "Contract", "Discovery", "tools-list.response.json"))["tools"]!;
+            // The golden fixture is the published all-profile tools/list response (compacted descriptions, no examples),
+            // so the live schema is read from the same all-profile tools/list call, not from the raw tool_definitions.json.
+            string? previousProfile = Environment.GetEnvironmentVariable("GXMCP_PROFILE");
+            Environment.SetEnvironmentVariable("GXMCP_PROFILE", "all");
+            try
+            {
+                var listed = McpRouter.Handle(new JObject { ["jsonrpc"] = "2.0", ["id"] = "1", ["method"] = "tools/list" });
+                var live = (JArray)(listed as JToken ?? JToken.FromObject(listed!))["tools"]!;
+                var golden = (JArray)JObject.Parse(RepoSource.Read(
+                    "src", "GxMcp.Gateway.Tests", "Fixtures", "Contract", "Discovery", "tools-list.response.json"))["tools"]!;
 
-            var definition = live.Single(t => (string?)t["name"] == toolName);
-            var fixture = golden.Single(t => (string?)t["name"] == toolName);
+                var definition = live.Single(t => (string?)t["name"] == toolName);
+                var fixture = golden.Single(t => (string?)t["name"] == toolName);
 
-            Assert.True(JToken.DeepEquals(fixture["inputSchema"], definition["inputSchema"]),
-                toolName + " inputSchema differs from the contract-golden tools-list fixture.");
-            Assert.DoesNotContain("sharedHost", fixture.ToString(), StringComparison.Ordinal);
+                Assert.True(JToken.DeepEquals(fixture["inputSchema"], definition["inputSchema"]),
+                    toolName + " inputSchema differs from the contract-golden tools-list fixture.");
+                Assert.DoesNotContain("sharedHost", fixture.ToString(), StringComparison.Ordinal);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("GXMCP_PROFILE", previousProfile);
+            }
         }
 
         // ---------------------------------------------------------------
