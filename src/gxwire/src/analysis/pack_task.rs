@@ -26,7 +26,6 @@ pub struct PackTaskResult {
     pub next: String,
 }
 
-#[allow(dead_code)]
 pub fn pack_task(graph: &CsrGraph, task: &str, budget: usize) -> PackTaskResult {
     pack_task_ext(graph, task, budget, false)
 }

@@ -37,26 +37,6 @@ impl EntityKind {
             EntityKind::Unknown => "Unknown",
         }
     }
-
-    #[allow(dead_code)]
-    pub fn from_str_case_insensitive(s: &str) -> Self {
-        match s.to_ascii_lowercase().as_str() {
-            "procedure" | "proc" | "p" => EntityKind::Procedure,
-            "transaction" | "trn" | "t" => EntityKind::Transaction,
-            "webpanel" | "wp" => EntityKind::WebPanel,
-            "panel" | "sdpanel" => EntityKind::Panel,
-            "workwithplus" | "wwp" => EntityKind::WorkWithPlus,
-            "attribute" | "att" | "a" => EntityKind::Attribute,
-            "table" | "tbl" => EntityKind::Table,
-            "domain" | "dom" => EntityKind::Domain,
-            "sdt" => EntityKind::Sdt,
-            "dataselector" | "ds" => EntityKind::DataSelector,
-            "subroutine" | "sub" => EntityKind::Subroutine,
-            "variable" | "var" => EntityKind::Variable,
-            "test" | "gxunit" => EntityKind::Test,
-            _ => EntityKind::Unknown,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
