@@ -27,6 +27,10 @@ suite("Webviews - accessibility flex shell, live regions, iframe title, and diag
     assert.ok(/flex-wrap:\s*wrap/.test(css), "expected wrapping headers/toolbars");
     assert.ok(/min-height:\s*0/.test(css), "expected min-height: 0 on flex scroll container");
     assert.ok(/overflow:\s*auto/.test(css), "expected overflow: auto on flex scroll container");
+    assert.ok(
+      /\.webview-main\s*\{[^}]*scroll-padding-top:\s*var\(--nexus-scroll-padding-top,\s*0px\)/.test(css),
+      "expected scroll-padding-top custom property hook on .webview-main",
+    );
     assert.ok(/\.table-scroll-wrapper[\s\S]*overflow-x:\s*auto/.test(css), "expected horizontal table scroll wrapper");
     assert.ok(/\.table-scroll-wrapper[\s\S]*max-width:\s*100%/.test(css), "expected max-width: 100% on table scroll wrapper");
 

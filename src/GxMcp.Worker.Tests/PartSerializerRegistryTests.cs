@@ -1,26 +1,10 @@
-using System;
 using Xunit;
-using GxMcp.Worker.Structure;
 using GxMcp.Worker.Helpers;
 
 namespace GxMcp.Worker.Tests
 {
     public class PartSerializerRegistryTests
     {
-        [Fact]
-        public void Registry_FindsRegisteredSerializers_ByPartName()
-        {
-            var sourceSerializer = PartSerializerRegistry.Find("Source");
-            var rulesSerializer = PartSerializerRegistry.Find("Rules");
-            var webFormSerializer = PartSerializerRegistry.Find("WebForm");
-            var varsSerializer = PartSerializerRegistry.Find("Variables");
-
-            Assert.NotNull(sourceSerializer);
-            Assert.NotNull(rulesSerializer);
-            Assert.NotNull(webFormSerializer);
-            Assert.NotNull(varsSerializer);
-        }
-
         [Fact]
         public void QueryGrammar_ExtractsPrefixesAndTerms_Accurately()
         {

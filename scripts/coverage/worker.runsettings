@@ -17,7 +17,6 @@
             **/Helpers/ReportLayoutHelper.cs,
             **/Helpers/SdtModelPropagation.cs,
             **/Helpers/StructureParser.cs,
-            **/Helpers/TableDependencyInjector.cs,
             **/Helpers/Tree.cs,
             **/Helpers/VariableInjector.cs,
             **/Helpers/WebFormCompositionRepair.cs,

@@ -10,10 +10,15 @@
 ### Changed
 
 - `GxMcp.Gateway` now defaults `Server.ToolProfile` and `ToolProfileFilter.ResolveActiveProfile` to `adaptive` (16 core tools plus `genexus_tools`, 26,321 wire bytes vs 117,916 wire bytes for `all`) while keeping direct execution of every published tool by name and explicit `GXMCP_PROFILE=all` / `Server.ToolProfile: "all"` opt-in intact. `McpFileUploadsProtocol.ProjectToolsList` now checks for `genexus_transfer` before cloning, memoizes projected responses per baseline `JObject` via `ConditionalWeakTable`, and preserves public HTTP caching (`Cache-Control: public, max-age=3600`) on deterministic non-session responses when no private projection applies.
+- Replaced unfiltered `Objects.GetAll()` full-Knowledge-Base scans on the `SdkWorker` STA thread in `StructureService` (`CaptureSubtypeGroups`, `CaptureGlobalAttributeIds`, `RemoveOrphanedGlobalAttributes`), `ModuleService` (`CountModules`, `ListModules`), and `DesignSystemService` (`Run`) with type-filtered `Objects.GetAll(typeGuid)` / `Objects.Get(typeGuid, name)` SDK queries (preserving `GXMCP_SDK_EV3` compatibility when `DesignSystem` resolves to `Guid.Empty`), and deferred `CaptureTransactionSnapshot` in `UpdateVisualStructure` until after `expectedVersion` and `dryRun` checks.
 
 ### Fixed
 
+- **Nexus IDE `StructureView` sticky header no longer obscures focused table controls.** Added a `scroll-padding-top: var(--nexus-scroll-padding-top, 0px)` hook to `.webview-main` in `webviewHtml.ts`, set a `40px` fallback on `.table-container` in `StructureView.ts`, and dynamically sync `--nexus-scroll-padding-top` to the rendered `thead` height (+4px buffer) via `ResizeObserver` and `window` `resize` updates so keyboard reverse tabbing and programmatic focus restoration keep controls visible below the sticky header (WCAG 2.2 SC 2.4.11).
+
 ### Internal
+
+- Removed 17 unreferenced `GxMcp.Worker` source files (2,377 LOC), 9 dead-only worker test files, and dead test cases/references in 5 mixed test files and `scripts/coverage/worker.runsettings`, preserving all active worker services and their unit tests.
 
 ## v4.10.0 - 2026-12-19
 
