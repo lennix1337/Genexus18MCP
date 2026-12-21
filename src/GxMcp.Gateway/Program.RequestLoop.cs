@@ -664,6 +664,17 @@ namespace GxMcp.Gateway
                     if (paramsObj != null && inlineUpload.File == null) paramsObj["arguments"] = args;
                 }
 
+                if (ReadOnlyMode.FromEnvironment().Refuses(toolName, args))
+                {
+                    return BuildToolTextResponse(
+                        idToken,
+                        ReadOnlyMode.BuildRefusal(toolName),
+                        isError: true,
+                        toolName: toolName,
+                        toolArgs: args,
+                        payloadOwned: true);
+                }
+
                 if (string.Equals(toolName, "genexus_worker_reload", StringComparison.OrdinalIgnoreCase))
                 {
                     return await HandleWorkerReloadToolAsync(idToken, toolName, args).ConfigureAwait(false);
