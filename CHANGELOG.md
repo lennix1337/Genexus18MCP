@@ -9,11 +9,16 @@
 
 ### Changed
 
+- Replaced unfiltered `Objects.GetAll()` full-Knowledge-Base scans on the `SdkWorker` STA thread in `StructureService` (`CaptureSubtypeGroups`, `CaptureGlobalAttributeIds`, `RemoveOrphanedGlobalAttributes`), `ModuleService` (`CountModules`, `ListModules`), and `DesignSystemService` (`Run`) with type-filtered `Objects.GetAll(typeGuid)` / `Objects.Get(typeGuid, name)` SDK queries (preserving `GXMCP_SDK_EV3` compatibility when `DesignSystem` resolves to `Guid.Empty`), and deferred `CaptureTransactionSnapshot` in `UpdateVisualStructure` until after `expectedVersion` and `dryRun` checks.
+
 ### Fixed
 
 - **Nexus IDE webviews now render through a shared `renderWebviewShell()` helper with WCAG 2.2 Level A document semantics.** Added `renderWebviewShell()` (with required `lang`, escaped `<title>`, `<main>` landmark, and `.sr-only` utility) in `src/nexus-ide/src/utils/webviewHtml.ts`, updated `messagePage()` and all six webviews (`LayoutView`, `DiagramView`, `PropertiesView`, `HistoryView`, `IndexView`, `StructureView`) to use it, replaced raw `<h1>` loading/error fragments in `LayoutView` with `pt-BR` `messagePage()` documents, standardized heading hierarchies starting at `<h1>`, added `<caption>` and `scope="col"` (plus a visually hidden `Actions` header) to data tables, and marked purely decorative SVGs and toolbar emojis `aria-hidden="true"`.
+- **Nexus IDE `StructureView` sticky header no longer obscures focused table controls.** Added a `scroll-padding-top: var(--nexus-scroll-padding-top, 0px)` hook to `.webview-main` in `webviewHtml.ts`, set a `40px` fallback on `.table-container` in `StructureView.ts`, and dynamically sync `--nexus-scroll-padding-top` to the rendered `thead` height (+4px buffer) via `ResizeObserver` and `window` `resize` updates so keyboard reverse tabbing and programmatic focus restoration keep controls visible below the sticky header (WCAG 2.2 SC 2.4.11).
 
 ### Internal
+
+- Removed 17 unreferenced `GxMcp.Worker` source files (2,377 LOC), 9 dead-only worker test files, and dead test cases/references in 5 mixed test files and `scripts/coverage/worker.runsettings`, preserving all active worker services and their unit tests.
 
 ## v4.10.0 - 2026-12-19
 

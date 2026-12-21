@@ -146,6 +146,22 @@ suite("Webviews - shared accessibility helpers and markup", () => {
     assert.ok(html.includes(`gxA11y.ariaLabelAttr('Nullable for ' + itemLabel)`));
     assert.ok(html.includes(`aria-label="Delete \${esc(item.name)}"`));
     assert.ok(html.includes(`<span aria-hidden="true">×</span>`));
+    assert.ok(
+      /\.table-container\s*\{[^}]*--nexus-scroll-padding-top:\s*40px/.test(html),
+      "expected fallback --nexus-scroll-padding-top on .table-container",
+    );
+    assert.ok(
+      html.includes("function syncStickyHeaderOffset()"),
+      "expected syncStickyHeaderOffset helper in StructureView script",
+    );
+    assert.ok(
+      html.includes("contentEl.querySelector('thead')") &&
+        html.includes("thead.getBoundingClientRect().height") &&
+        html.includes("new ResizeObserver(") &&
+        html.includes("stickyHeaderObserver.observe(thead)"),
+      "expected StructureView to measure and observe thead height",
+    );
+    assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(html), "StructureView must not emit inline handlers");
   });
 
   test("HistoryView renders revision-specific escaped aria-label on each diff button", () => {

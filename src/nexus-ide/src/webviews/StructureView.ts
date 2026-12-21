@@ -152,7 +152,7 @@ export class StructureView {
         }
         .search-input:focus { border-color: var(--nexus-focus); outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
 
-        .table-container { flex: 1 1 auto; min-height: 0; overflow: auto; }
+        .table-container { flex: 1 1 auto; min-height: 0; overflow: auto; --nexus-scroll-padding-top: 40px; }
         .tree-table { width: 100%; min-width: 600px; border-collapse: collapse; table-layout: fixed; }
         .tree-table th {
           text-align: left; background: var(--nexus-surface); padding: 8px 10px;
@@ -299,7 +299,46 @@ export class StructureView {
 
         // Handlers are wired here (the CSP forbids inline onclick/oninput/...).
         // Row events are delegated because the table is re-rendered on change.
+        const tableContainerEl = document.querySelector('.table-container');
         const contentEl = document.getElementById('content');
+        let stickyHeaderObserver = null;
+
+        function disconnectStickyHeaderObserver() {
+          if (stickyHeaderObserver) {
+            stickyHeaderObserver.disconnect();
+            stickyHeaderObserver = null;
+          }
+        }
+
+        function updateStickyHeaderOffset(thead) {
+          if (!tableContainerEl || !thead) return;
+          const height = thead.getBoundingClientRect().height;
+          if (height > 0) {
+            tableContainerEl.style.setProperty('--nexus-scroll-padding-top', (Math.ceil(height) + 4) + 'px');
+          }
+        }
+
+        function syncStickyHeaderOffset() {
+          disconnectStickyHeaderObserver();
+          if (!tableContainerEl) return;
+          const thead = contentEl.querySelector('thead');
+          if (!thead) {
+            tableContainerEl.style.removeProperty('--nexus-scroll-padding-top');
+            return;
+          }
+          updateStickyHeaderOffset(thead);
+          if (typeof ResizeObserver === 'function') {
+            stickyHeaderObserver = new ResizeObserver(() => {
+              updateStickyHeaderOffset(thead);
+            });
+            stickyHeaderObserver.observe(thead);
+          }
+        }
+
+        window.addEventListener('resize', () => {
+          const thead = contentEl.querySelector('thead');
+          if (thead) updateStickyHeaderOffset(thead);
+        });
         function rowIdOf(el) {
           const row = el.closest('tr[data-id]');
           return row ? row.dataset.id : null;
@@ -404,6 +443,8 @@ export class StructureView {
         function renderStructure(focusTarget) {
           if (!currentData) return;
           if (!currentData.children) {
+            disconnectStickyHeaderObserver();
+            if (tableContainerEl) tableContainerEl.style.removeProperty('--nexus-scroll-padding-top');
             contentEl.innerHTML = "<p>No structure data available.</p>";
             return;
           }
@@ -467,7 +508,9 @@ export class StructureView {
 
           renderLevel(currentData.children, 0, "");
           html += '</tbody></table>';
+          disconnectStickyHeaderObserver();
           contentEl.innerHTML = html;
+          syncStickyHeaderOffset();
           restoreFocus(target);
         }
 
