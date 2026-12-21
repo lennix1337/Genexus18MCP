@@ -17,6 +17,7 @@ import * as vscode from 'vscode';
  */
 const UNUSED_VARIABLE_CODE = 'GX008';
 const UNUSED_VARIABLE_MESSAGE = /^Variable '(&\w+)' is never used\.$/;
+const AUTO_FIX_COMMAND = 'nexus-ide.autoFix';
 
 export class GxCodeActionProvider implements vscode.CodeActionProvider {
     public static readonly kind = vscode.CodeActionKind.QuickFix;
@@ -44,24 +45,53 @@ export class GxCodeActionProvider implements vscode.CodeActionProvider {
     private buildActionFor(document: vscode.TextDocument, diagnostic: vscode.Diagnostic): vscode.CodeAction | undefined {
         // Key off the stable code; fall back to message match per the plan's STOP-condition
         // guidance in case a caller constructs a Diagnostic without setting `code`.
+        const codeValue = this.extractDiagnosticCode(diagnostic);
         const isUnusedVariable =
-            String(diagnostic.code ?? '') === UNUSED_VARIABLE_CODE ||
+            codeValue === UNUSED_VARIABLE_CODE ||
             UNUSED_VARIABLE_MESSAGE.test(diagnostic.message);
-        if (!isUnusedVariable) return undefined;
+        if (isUnusedVariable) {
+            const varName = this.extractVariableName(document, diagnostic);
+            if (!varName) return undefined;
 
-        const varName = this.extractVariableName(document, diagnostic);
-        if (!varName) return undefined;
+            const action = new vscode.CodeAction(`Remove unused variable ${varName}`, GxCodeActionProvider.kind);
+            action.diagnostics = [diagnostic];
+            action.isPreferred = true;
 
-        const action = new vscode.CodeAction(`Remove unused variable ${varName}`, GxCodeActionProvider.kind);
-        action.diagnostics = [diagnostic];
-        action.isPreferred = true;
+            const line = diagnostic.range.start.line;
+            const edit = new vscode.WorkspaceEdit();
+            edit.delete(document.uri, document.lineAt(line).rangeIncludingLineBreak);
+            action.edit = edit;
 
-        const line = diagnostic.range.start.line;
-        const edit = new vscode.WorkspaceEdit();
-        edit.delete(document.uri, document.lineAt(line).rangeIncludingLineBreak);
-        action.edit = edit;
+            return action;
+        }
 
-        return action;
+        if (
+            diagnostic.severity !== vscode.DiagnosticSeverity.Error &&
+            diagnostic.severity !== vscode.DiagnosticSeverity.Warning
+        ) {
+            return undefined;
+        }
+
+        const title = codeValue ? `Fix with AI (${codeValue})` : 'Fix with AI';
+        const aiAction = new vscode.CodeAction(title, GxCodeActionProvider.kind);
+        aiAction.diagnostics = [diagnostic];
+        aiAction.isPreferred = false;
+        aiAction.command = {
+            command: AUTO_FIX_COMMAND,
+            title,
+            arguments: [document.uri, diagnostic],
+        };
+
+        return aiAction;
+    }
+
+    private extractDiagnosticCode(diagnostic: vscode.Diagnostic): string {
+        const raw = diagnostic.code;
+        if (raw === undefined || raw === null) return '';
+        if (typeof raw === 'object' && 'value' in raw) {
+            return String(raw.value ?? '');
+        }
+        return String(raw);
     }
 
     private extractVariableName(document: vscode.TextDocument, diagnostic: vscode.Diagnostic): string | undefined {

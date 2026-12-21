@@ -13,15 +13,22 @@ import { GxFormatProvider } from "../formatProvider";
 import { GxWorkspaceSymbolProvider } from "../workspaceSymbolProvider";
 import { GxCodeLensProvider } from "../codeLensProvider";
 import { GxReferenceProvider } from "../referenceProvider";
+import {
+  AUTO_FIX_PREVIEW_SCHEME,
+  AiAutoFixPreviewProvider,
+} from "../aiAutoFixService";
 
 export class ProviderManager {
   public historyProvider: any;
+  public autoFixPreviewProvider: AiAutoFixPreviewProvider;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly provider: GxFileSystemProvider,
     private readonly shadowService?: GxShadowService,
-  ) {}
+  ) {
+    this.autoFixPreviewProvider = new AiAutoFixPreviewProvider();
+  }
 
   register() {
     this.context.subscriptions.push(
@@ -85,6 +92,12 @@ export class ProviderManager {
     );
 
     this.registerHistoryProvider();
+    this.context.subscriptions.push(
+      vscode.workspace.registerTextDocumentContentProvider(
+        AUTO_FIX_PREVIEW_SCHEME,
+        this.autoFixPreviewProvider,
+      ),
+    );
   }
 
   private registerHistoryProvider() {

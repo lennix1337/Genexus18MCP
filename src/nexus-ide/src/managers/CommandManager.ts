@@ -1,3 +1,4 @@
+import * as path from "path";
 import * as vscode from "vscode";
 import { GxFileSystemProvider, TYPE_SUFFIX } from "../gxFileSystem";
 import { GxTreeProvider, GxTreeItem } from "../gxTreeProvider";
@@ -19,6 +20,11 @@ import {
 import { resolveGatewayHttpPort } from "../utils/GatewayConfig";
 import { GxUriParser } from "../utils/GxUriParser";
 import { Logger } from "../utils/Logger";
+import {
+  AiAutoFixPreviewProvider,
+  AiAutoFixService,
+  presentAutoFixResult,
+} from "../aiAutoFixService";
 
 export function buildCopyMcpConfigSnippet(port: number): string {
   return JSON.stringify(
@@ -49,6 +55,9 @@ type DiscoveryResourceItem = vscode.QuickPickItem & {
 };
 
 export class CommandManager {
+  private readonly autoFixService: AiAutoFixService;
+  private readonly autoFixPreviewProvider: AiAutoFixPreviewProvider;
+
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly provider: GxFileSystemProvider,
@@ -56,7 +65,15 @@ export class CommandManager {
     private readonly diagnosticProvider: GxDiagnosticProvider,
     private readonly contextManager: ContextManager,
     private readonly historyProvider: any,
-  ) {}
+    autoFixPreviewProvider?: AiAutoFixPreviewProvider,
+  ) {
+    this.autoFixPreviewProvider =
+      autoFixPreviewProvider ?? new AiAutoFixPreviewProvider();
+    this.autoFixService = new AiAutoFixService({
+      callMcpTool: (name, args, customTimeout, signal) =>
+        this.provider.callMcpTool(name, args, customTimeout, signal),
+    });
+  }
 
   register() {
     this.registerSwitchPartCommands();
@@ -939,95 +956,103 @@ export class CommandManager {
         },
       ),
 
-      vscode.commands.registerCommand("nexus-ide.autoFix", async () => {
-        const editor = vscode.window.activeTextEditor;
-        let activeDoc = editor?.document;
-        
-        if (!activeDoc || !GxUriParser.isGeneXusUri(activeDoc.uri)) {
-          const visibleEditor = vscode.window.visibleTextEditors.find((e) =>
-            GxUriParser.isGeneXusUri(e.document.uri),
-          );
-          activeDoc = visibleEditor?.document;
-        }
-
-        if (!activeDoc) {
-          vscode.window.showErrorMessage(
-            "Abra um objeto GeneXus para usar o Auto-Fix.",
-          );
-          return;
-        }
-
-        const diagnostics = vscode.languages.getDiagnostics(activeDoc.uri);
-        const error = diagnostics.find(
-          (d) => d.severity === vscode.DiagnosticSeverity.Error,
-        );
-
-        if (!error) {
-          vscode.window.showInformationMessage(
-            "Nenhum erro de build encontrado neste objeto.",
-          );
-          return;
-        }
-
-        await vscode.window.withProgress(
-          {
-            location: vscode.ProgressLocation.Notification,
-            title: "AI Analyzing error and proposing fix...",
-            cancellable: false,
-          },
-          async () => {
+      vscode.commands.registerCommand(
+        "nexus-ide.autoFix",
+        async (targetUri?: vscode.Uri, targetDiagnostic?: vscode.Diagnostic) => {
+          let activeDoc: vscode.TextDocument | undefined;
+          if (targetUri instanceof vscode.Uri) {
             try {
-              const activeInfo = GxUriParser.parse(activeDoc.uri);
-              if (!activeInfo?.name) {
-                vscode.window.showErrorMessage(
-                  "Nao foi possivel resolver o objeto GeneXus ativo.",
-                );
-                return;
-              }
-              const result = await this.provider.callMcpTool(
-                "genexus_explain_code",
-                {
-                  name: activeInfo?.name,
-                  code: JSON.stringify({
-                    error: error.message,
-                    line: error.range.start.line,
-                    code: activeDoc.getText(),
-                  }),
-                },
-                60000,
-              );
-
-              if (result && result.fix) {
-                const choice = await vscode.window.showInformationMessage(
-                  `AI Fix suggested: ${result.summary}\nApply fix?`,
-                  "Apply Fix",
-                  "Cancel",
-                );
-                if (choice === "Apply Fix") {
-                  const edit = new vscode.WorkspaceEdit();
-                  const fullRange = new vscode.Range(
-                    activeDoc.positionAt(0),
-                    activeDoc.positionAt(
-                      activeDoc.getText().length,
-                    ),
-                  );
-                  edit.replace(activeDoc.uri, fullRange, result.fix);
-                  await vscode.workspace.applyEdit(edit);
-                  vscode.window.showInformationMessage(
-                    "AI Fix applied! Save to verify.",
-                  );
-                }
-              } else {
-                vscode.window.showWarningMessage(
-                  "AI não conseguiu encontrar uma solução automática para este erro.",
-                );
-              }
+              activeDoc = await vscode.workspace.openTextDocument(targetUri);
             } catch (e) {
-              vscode.window.showErrorMessage(`Erro no Auto-Fix: ${e}`);
+              Logger.warn(`[AutoFix] Failed to open target URI '${targetUri.toString()}': ${e}`);
             }
-          },
-        );
-      }),
+          }
+
+          if (!activeDoc) {
+            const editor = vscode.window.activeTextEditor;
+            activeDoc = editor?.document;
+            if (
+              !activeDoc ||
+              (!GxUriParser.isGeneXusUri(activeDoc.uri) &&
+                activeDoc.languageId !== "genexus")
+            ) {
+              const visibleEditor = vscode.window.visibleTextEditors.find(
+                (e) =>
+                  GxUriParser.isGeneXusUri(e.document.uri) ||
+                  e.document.languageId === "genexus",
+              );
+              activeDoc = visibleEditor?.document;
+            }
+          }
+
+          if (!activeDoc) {
+            vscode.window.showErrorMessage(
+              "Abra um objeto GeneXus para usar o Auto-Fix.",
+            );
+            return;
+          }
+
+          const diagnostics = vscode.languages.getDiagnostics(activeDoc.uri);
+          const diagnostic =
+            targetDiagnostic ??
+            diagnostics.find(
+              (d) => d.severity === vscode.DiagnosticSeverity.Error,
+            ) ??
+            diagnostics.find(
+              (d) => d.severity === vscode.DiagnosticSeverity.Warning,
+            );
+
+          if (!diagnostic) {
+            vscode.window.showInformationMessage(
+              "Nenhum erro ou aviso encontrado neste objeto.",
+            );
+            return;
+          }
+
+          const activeInfo = GxUriParser.parse(activeDoc.uri);
+          const objectName =
+            activeInfo?.name ||
+            path.basename(activeDoc.uri.path).replace(/\.gx$/i, "") ||
+            "GeneXusObject";
+          const partName = activeInfo?.part || "Source";
+
+          const fixResult = await vscode.window.withProgress(
+            {
+              location: vscode.ProgressLocation.Notification,
+              title: "AI Analyzing diagnostic and proposing fix...",
+              cancellable: true,
+            },
+            async (_progress, token) => {
+              try {
+                return await this.autoFixService.proposeFix(
+                  {
+                    document: activeDoc!,
+                    diagnostic,
+                    objectName,
+                    partName,
+                  },
+                  token,
+                );
+              } catch (e) {
+                vscode.window.showErrorMessage(`Erro no Auto-Fix: ${e}`);
+                return undefined;
+              }
+            },
+          );
+
+          if (!fixResult) {
+            return;
+          }
+
+          await presentAutoFixResult(
+            activeDoc,
+            objectName,
+            partName,
+            fixResult,
+            this.autoFixPreviewProvider,
+          );
+        },
+      ),
     );
   }
 

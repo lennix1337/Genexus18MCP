@@ -705,6 +705,7 @@ function initializeExtension(
     diagnosticProvider,
     contextManager,
     providerManager.historyProvider,
+    providerManager.autoFixPreviewProvider,
   );
   commandManager.register();
 

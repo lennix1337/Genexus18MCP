@@ -1,6 +1,10 @@
 import * as assert from "assert";
 import * as http from "http";
-import { GxGatewayClient, GxMcpOutcomeUnknownError } from "../../infra/GxGatewayClient";
+import {
+  GxGatewayClient,
+  GxJsonRpcError,
+  GxMcpOutcomeUnknownError,
+} from "../../infra/GxGatewayClient";
 
 /**
  * Characterization tests for GxGatewayClient's pure parsing/unwrap helpers and
@@ -224,6 +228,86 @@ suite("GxGatewayClient", () => {
     const body = JSON.stringify({ error: "boom" });
     const unwrapped = client.unwrapGatewayResponse(body);
     assert.deepStrictEqual(unwrapped, { error: "boom" });
+  });
+
+  test("unwrapGatewayResponse throws GxJsonRpcError for JSON-RPC error envelopes", () => {
+    const client = makeClient("http://127.0.0.1:1") as any;
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      id: "req-1",
+      error: {
+        code: -32601,
+        message: "Method not found: genexus_explain_code",
+        data: { replacement: "genexus_analyze" },
+      },
+    });
+
+    assert.throws(
+      () => client.unwrapGatewayResponse(body),
+      (err: unknown) => {
+        assert.ok(err instanceof GxJsonRpcError);
+        assert.strictEqual(err.code, -32601);
+        assert.match(err.message, /Method not found: genexus_explain_code/);
+        assert.deepStrictEqual(err.data, { replacement: "genexus_analyze" });
+        return true;
+      },
+    );
+  });
+
+  test("callMcpTool surfaces GxJsonRpcError directly without wrapping as outcome_unknown", async () => {
+    let calls = 0;
+    const server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        const command = JSON.parse(body);
+        res.setHeader("Content-Type", "application/json");
+        if (command.method === "server/discover") {
+          res.end(JSON.stringify({ result: { supportedVersions: ["2025-11-25"] } }));
+          return;
+        }
+        if (command.method === "initialize") {
+          res.setHeader("mcp-session-id", "jsonrpc-err-session");
+          res.end(JSON.stringify({ result: {} }));
+          return;
+        }
+        if (command.method === "notifications/initialized") {
+          res.writeHead(202).end();
+          return;
+        }
+        calls++;
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: command.id,
+            error: {
+              code: -32601,
+              message: "Method not found: genexus_explain_code",
+            },
+          }),
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address() as import("net").AddressInfo;
+      const client = new GxGatewayClient(`http://127.0.0.1:${address.port}/mcp`);
+
+      await assert.rejects(
+        () => client.callMcpTool("genexus_explain_code", { name: "ProcA" }, 2000),
+        (err: unknown) => {
+          assert.ok(err instanceof GxJsonRpcError, "expected GxJsonRpcError, not GxMcpOutcomeUnknownError");
+          assert.strictEqual(err.code, -32601);
+          assert.match(err.message, /genexus_explain_code/);
+          return true;
+        },
+      );
+      assert.strictEqual(calls, 1, "JSON-RPC errors must not be retried");
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   test("unwrapGatewayResponse returns the raw body when it is not valid JSON", () => {
