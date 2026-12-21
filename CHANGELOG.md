@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **Nexus IDE bulk full-KB catalog materialization and bounded fallback.** `GxShadowService.materializeWorkspaceWithProgress` now paginates unfiltered `genexus_list_objects` sweeps sequentially (adapting page size downward on `ResponseSizeGuard` cap responses and falling back to `browseObjects` when unavailable, partial, `IndexNotReady`, empty, or failing) and reconstructs the local mirror in topological parent-before-child order, reducing startup and recovery round-trips from `O(C)` containers to `O(N / pageSize)` pages. `GxFileSystemProvider.browseObjects` now guards `loadRootFallback` to run at most once per invocation, runs typed fallback queries through a bounded-concurrency worker pool (cap 4), and propagates optional `AbortSignal` / `vscode.CancellationToken` cancellation across `materializeWorkspaceWithProgress`, `listObjects`, and `browseObjects`.
+
 ### Fixed
 
 - **Nexus IDE `StructureView` sticky header no longer obscures focused table controls.** Added a `scroll-padding-top: var(--nexus-scroll-padding-top, 0px)` hook to `.webview-main` in `webviewHtml.ts`, set a `40px` fallback on `.table-container` in `StructureView.ts`, and dynamically sync `--nexus-scroll-padding-top` to the rendered `thead` height (+4px buffer) via `ResizeObserver` and `window` `resize` updates so keyboard reverse tabbing and programmatic focus restoration keep controls visible below the sticky header (WCAG 2.2 SC 2.4.11).
