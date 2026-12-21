@@ -6668,7 +6668,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Reload worker. mode=soft drains and respawns; mode=hard copies sourceDir during the drain window and respawns. force=true kills and respawns a wedged Worker, but cannot be combined with mode=hard… Full guidance: genexus://kb/tool-help/genexus_worker_reload",
+      "description": "Reload worker. mode=soft drains and respawns the existing Worker binary. force=true kills and respawns a wedged Worker directly. See tool-help. Full guidance: genexus://kb/tool-help/genexus_worker_reload",
       "inputSchema": {
         "properties": {
           "alias": {
@@ -6689,13 +6689,8 @@
           },
           "mode": {
             "enum": [
-              "soft",
-              "hard"
+              "soft"
             ],
-            "type": "string"
-          },
-          "sourceDir": {
-            "description": "Required for mode=hard.",
             "type": "string"
           }
         },
