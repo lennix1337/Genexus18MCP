@@ -117,6 +117,9 @@ The installer prints a JSON block. It must appear in your client's MCP config. W
 | **Claude Code** | `%USERPROFILE%\.claude.json` (or run `claude mcp list`) |
 | **Cursor** | Settings → MCP → check the `mcpServers` block |
 | **Antigravity** | `%USERPROFILE%\.gemini\config\mcp_config.json` (or `%USERPROFILE%\.gemini\antigravity\mcp_config.json`) |
+| **Windsurf** | `%USERPROFILE%\.codeium\windsurf\mcp_config.json` |
+| **Cline** | `%APPDATA%\Code\User\globalStorage\saoudrizwan.claude-dev\settings\cline_mcp_settings.json` |
+| **GitHub Copilot CLI** | `%USERPROFILE%\.copilot\mcp-config.json` (also requires `"type": "local"` and `"tools": ["*"]`) |
 
 The relevant block looks like:
 

@@ -891,6 +891,7 @@ function getClientConfigTargets() {
     const macAppSupport = path.join(home, 'Library', 'Application Support');
     const vscodeStableUser = vscodeUserDir('Code', { appData, macAppSupport, xdgConfig });
     const vscodeInsidersUser = vscodeUserDir('Code - Insiders', { appData, macAppSupport, xdgConfig });
+    const clineStorageDir = path.join(vscodeStableUser, 'globalStorage', 'saoudrizwan.claude-dev');
 
     // `installMarkers` prove the AGENT is installed, independent of whether our
     // MCP config file exists yet. This is the fix for the field report where the
@@ -1015,6 +1016,36 @@ function getClientConfigTargets() {
             format: 'vscode-servers',
             path: path.join(vscodeInsidersUser, 'mcp.json'),
             installMarkers: [vscodeInsidersUser]
+        },
+        {
+            id: 'windsurf',
+            name: 'Windsurf',
+            format: 'mcpServers',
+            path: path.join(home, '.codeium', 'windsurf', 'mcp_config.json'),
+            installMarkers: [
+                path.join(home, '.codeium', 'windsurf'),
+                path.join(localAppData, 'Programs', 'Windsurf'),
+                path.join(appData, 'Windsurf'),
+                '/Applications/Windsurf.app'
+            ]
+        },
+        {
+            id: 'cline',
+            name: 'Cline',
+            format: 'mcpServers',
+            path: path.join(clineStorageDir, 'settings', 'cline_mcp_settings.json'),
+            // Detect Cline strictly via its extension globalStorage directory so
+            // installing VS Code alone never triggers a false positive.
+            installMarkers: [clineStorageDir]
+        },
+        {
+            id: 'copilot-cli',
+            name: 'GitHub Copilot CLI',
+            format: 'copilot-cli',
+            path: path.join(home, '.copilot', 'mcp-config.json'),
+            installMarkers: [
+                path.join(home, '.copilot')
+            ]
         }
     ];
 }
@@ -1540,6 +1571,47 @@ function removeMcpServersJson(filePath, { serverName = DEFAULT_MCP_SERVER_NAME, 
     return true;
 }
 
+// GitHub Copilot CLI stores MCP servers in ~/.copilot/mcp-config.json under
+// `mcpServers`, requiring `type: "local"` and `tools: ["*"]` on each stdio entry.
+function applyCopilotCliJson(filePath, launcher, targetConfigPath, { serverName = DEFAULT_MCP_SERVER_NAME, force = false, globalConfig = false, fs: fileSystem = fs } = {}) {
+    const parsed = fileSystem.existsSync(filePath) ? readJsonFileSafe(filePath, fileSystem) : {};
+    if (parsed === null) throw new Error('Invalid JSON');
+    const cfgObj = parsed || {};
+    cfgObj.mcpServers = cfgObj.mcpServers || {};
+    const existing = cfgObj.mcpServers[serverName];
+    if (existing && !force && isThirdPartyMcpEntry(existing)) {
+        const err = new Error(`Existing '${serverName}' entry is a third-party or HTTP MCP server (e.g. official GeneXus MCP). Refusing to overwrite. Use --server-name=<customName> (e.g. --server-name Gx18byLennix) or --no-write-clients.`);
+        err.code = 'MCP_SERVER_COLLISION';
+        throw err;
+    }
+    const serverEntry = {
+        type: 'local',
+        ...launcher,
+        tools: ['*']
+    };
+    if (globalConfig && targetConfigPath) {
+        serverEntry.env = { ...(serverEntry.env || {}), GX_CONFIG_PATH: targetConfigPath };
+    }
+    cfgObj.mcpServers[serverName] = serverEntry;
+    if (serverName === DEFAULT_MCP_SERVER_NAME) {
+        if (cfgObj.mcpServers.genexus && !isThirdPartyMcpEntry(cfgObj.mcpServers.genexus)) {
+            delete cfgObj.mcpServers.genexus;
+        }
+        if (cfgObj.mcpServers.genexus18 && !isThirdPartyMcpEntry(cfgObj.mcpServers.genexus18)) {
+            delete cfgObj.mcpServers.genexus18;
+        }
+    } else if (serverName === 'genexus') {
+        if (cfgObj.mcpServers.genexus18 && !isThirdPartyMcpEntry(cfgObj.mcpServers.genexus18)) {
+            delete cfgObj.mcpServers.genexus18;
+        }
+    }
+    writeClientJson(filePath, cfgObj, fileSystem);
+}
+
+function removeCopilotCliJson(filePath, opts = {}) {
+    return removeMcpServersJson(filePath, opts);
+}
+
 // VS Code native MCP lives in User\mcp.json and uses a top-level `servers` map
 // with `type: "stdio"` (distinct from the `mcpServers` shape Claude/Cursor use).
 function applyVsCodeServersJson(filePath, launcher, targetConfigPath, { serverName = DEFAULT_MCP_SERVER_NAME, force = false, globalConfig = false, fs: fileSystem = fs } = {}) {
@@ -1902,7 +1974,7 @@ function readClientCommandEntry(client, serverName = DEFAULT_MCP_SERVER_NAME, { 
     }
     if (!fileSystem.existsSync(client.path)) return null;
     try {
-        if (client.format === 'mcpServers') {
+        if (client.format === 'mcpServers' || client.format === 'copilot-cli') {
             const parsed = readJsonFileSafe(client.path, fileSystem);
             if (!parsed || typeof parsed !== 'object') return null;
             let entry = parsed.mcpServers && parsed.mcpServers[serverName];
@@ -2500,6 +2572,8 @@ module.exports = {
     DEFAULT_MCP_SERVER_NAME,
     applyMcpServersJson,
     removeMcpServersJson,
+    applyCopilotCliJson,
+    removeCopilotCliJson,
     applyVsCodeServersJson,
     removeVsCodeServersJson,
     applyOpenCodeJson,
