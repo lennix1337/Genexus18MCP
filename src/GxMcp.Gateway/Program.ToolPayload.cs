@@ -1174,16 +1174,12 @@ namespace GxMcp.Gateway
         }
 
         // Items 54/55/56: resolve a "KB ref" argument that may be either an alias
-        // declared in config.Environment.KBs[] or a literal filesystem path.
-        // Returns the resolved absolute path, or null if neither match.
+        // declared in config.Environment.KBs[] or a plausible literal KB directory.
+        // Returns the resolved path, or null when refused or invalid.
         private static string? ResolveKbPath(string aliasOrPath)
         {
-            if (string.IsNullOrWhiteSpace(aliasOrPath)) return null;
-            var declared = _activeConfig?.Environment?.KBs?.FirstOrDefault(
-                k => string.Equals(k.Alias, aliasOrPath, StringComparison.OrdinalIgnoreCase));
-            if (declared != null) return declared.Path;
-            if (System.IO.Directory.Exists(aliasOrPath)) return aliasOrPath;
-            return null;
+            var resolution = KbAccessPolicy.ResolveKbPath(_activeConfig, aliasOrPath);
+            return resolution.IsSuccess ? resolution.Path : null;
         }
 
         /// <summary>
