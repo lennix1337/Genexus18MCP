@@ -192,9 +192,9 @@ suite("Webviews - script CSP, escaping and message validation", () => {
       structureHtml.includes('<th class="actions-cell" scope="col"><span class="sr-only">Actions</span></th>'),
       "StructureView must expose visually hidden Actions column header",
     );
-    assert.ok(structureHtml.includes('<span aria-hidden="true">➕</span>'), "StructureView Attr emoji must be aria-hidden");
-    assert.ok(structureHtml.includes('<span aria-hidden="true">📁</span>'), "StructureView Level emoji must be aria-hidden");
-    assert.ok(structureHtml.includes('<span aria-hidden="true">💾</span>'), "StructureView Save emoji must be aria-hidden");
+    assert.ok(/id="btn-add-attr"><svg\b[^>]*aria-hidden="true"/.test(structureHtml), "StructureView Attr icon must be aria-hidden");
+    assert.ok(/id="btn-add-level"><svg\b[^>]*aria-hidden="true"/.test(structureHtml), "StructureView Level icon must be aria-hidden");
+    assert.ok(/id="btn-save"><svg\b[^>]*aria-hidden="true"/.test(structureHtml), "StructureView Save icon must be aria-hidden");
     const structureSvgs = structureHtml.match(/<svg\b[^>]*>/g) ?? [];
     for (const svg of structureSvgs) {
       assert.ok(svg.includes('aria-hidden="true"') && svg.includes('focusable="false"'), `StructureView SVG must be hidden and non-focusable: ${svg}`);
