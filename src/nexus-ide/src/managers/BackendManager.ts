@@ -23,6 +23,40 @@ import {
   HEALTH_CHECK_TIMEOUT_INDEXING
 } from "../constants";
 
+export type BackendStartFailureReason =
+  | "untrusted-workspace"
+  | "missing-kb-path"
+  | "invalid-installation-path"
+  | "missing-gateway-binary"
+  | "auto-start-disabled"
+  | "gateway-startup-error";
+
+export type BackendStartFailure = {
+  ok: false;
+  reason: BackendStartFailureReason;
+  message: string;
+  detail?: string;
+  path?: string;
+};
+
+export type BackendStartResult =
+  | { ok: true; reused: boolean }
+  | BackendStartFailure;
+
+type ResolvedStartupEnvironment = {
+  config: vscode.WorkspaceConfiguration;
+  configFile: string;
+  persistedConfig: any;
+  backendDir: string;
+  gatewayExe: string;
+  kbPath: string;
+  installationPath: string;
+};
+
+export type BackendPreflightResult =
+  | ({ ok: true } & ResolvedStartupEnvironment)
+  | BackendStartFailure;
+
 export class BackendManager {
   private backendProcess: cp.ChildProcess | undefined;
   private healthMonitor: BackendHealthMonitor | undefined;
@@ -56,31 +90,55 @@ export class BackendManager {
     return forceStart || autoStart === true;
   }
 
-  async start(provider: GxFileSystemProvider, forceStart = false): Promise<boolean> {
+  static resolveExistingDirectory(candidate: string | undefined): string {
+    const trimmed = typeof candidate === "string" ? candidate.trim() : "";
+    if (!trimmed) {
+      return "";
+    }
+
+    try {
+      if (fs.existsSync(trimmed) && fs.statSync(trimmed).isDirectory()) {
+        return trimmed;
+      }
+    } catch (e) {
+      Logger.debug(`[BackendManager] Failed to inspect directory '${trimmed}': ${e}`);
+    }
+
+    return "";
+  }
+
+  private static hasExplicitSettingValue(
+    config: vscode.WorkspaceConfiguration,
+    key: string,
+  ): boolean {
+    const inspected = config.inspect<string>(key);
+    const explicitValues = [
+      inspected?.workspaceFolderValue,
+      inspected?.workspaceValue,
+      inspected?.globalValue,
+    ];
+    return explicitValues.some(
+      (value) => typeof value === "string" && value.trim().length > 0,
+    );
+  }
+
+  async checkPreflight(
+    configOverride?: vscode.WorkspaceConfiguration,
+  ): Promise<BackendPreflightResult> {
     if (!BackendManager.isWorkspaceTrusted()) {
       this.trace("Backend startup blocked because the workspace is not trusted.");
       Logger.warn(
         "[BackendManager] Workspace is not trusted; backend startup and config persistence are blocked.",
       );
-      return false;
+      return {
+        ok: false,
+        reason: "untrusted-workspace",
+        message: "Workspace trust is required to start the local GeneXus MCP backend.",
+      };
     }
 
-    const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-    const autoStart = config.get<boolean>(CONFIG_AUTO_START, false);
-
-    const resolvedBackend = this.resolveBackendDirectory();
-    const backendDir = resolvedBackend.backendDir;
-    const gatewayExe = resolvedBackend.gatewayExe;
-
+    const config = configOverride ?? vscode.workspace.getConfiguration(CONFIG_SECTION);
     const configFile = resolveGatewayConfigPath(this.context.extensionPath);
-
-    if (!fs.existsSync(gatewayExe)) {
-      this.trace(`Gateway executable not found: ${gatewayExe}`);
-      vscode.window.showErrorMessage(
-        "GeneXus MCP Gateway not found. Please build the project or check installation.",
-      );
-      return false;
-    }
 
     let persistedConfig: any = undefined;
     if (fs.existsSync(configFile)) {
@@ -91,24 +149,107 @@ export class BackendManager {
       }
     }
 
+    const configuredKbPath = config.get<string>(CONFIG_KB_PATH, "").trim();
+    const explicitKbSetting = BackendManager.hasExplicitSettingValue(config, CONFIG_KB_PATH);
+    const discoveredKbPath = await this.findBestKbPath(config);
     const kbPath =
-      (await this.findBestKbPath()) ||
-      persistedConfig?.Environment?.KBPath ||
-      "";
-    const installationPath =
-      this.findBestInstallationPath() ||
-      persistedConfig?.GeneXus?.InstallationPath ||
-      "";
+      discoveredKbPath ||
+      (!explicitKbSetting
+        ? BackendManager.resolveExistingDirectory(persistedConfig?.Environment?.KBPath)
+        : "");
 
-    if (!kbPath || !installationPath) {
+    if (!kbPath) {
+      this.trace(`Preflight failed: missing or invalid kbPath='${configuredKbPath}'`);
+      Logger.info(
+        "[BackendManager] Missing or invalid KB Path. Backend startup aborted.",
+      );
+      return {
+        ok: false,
+        reason: "missing-kb-path",
+        message: configuredKbPath
+          ? `Configured GeneXus Knowledge Base folder does not exist: ${configuredKbPath}`
+          : "GeneXus Knowledge Base path is not configured.",
+        path: configuredKbPath || undefined,
+      };
+    }
+
+    const configuredInstallPath = config.get<string>(CONFIG_INSTALL_PATH, "").trim();
+    const explicitInstallSetting = BackendManager.hasExplicitSettingValue(
+      config,
+      CONFIG_INSTALL_PATH,
+    );
+    const validInstallPath = this.findBestInstallationPath(config);
+    const installationPath =
+      validInstallPath ||
+      (!explicitInstallSetting
+        ? BackendManager.resolveExistingDirectory(persistedConfig?.GeneXus?.InstallationPath)
+        : "");
+
+    if (!installationPath) {
       this.trace(
-        `Auto-start aborted. kbPath='${kbPath}' installationPath='${installationPath}'`,
+        `Preflight failed: invalid installationPath='${configuredInstallPath}'`,
       );
       Logger.info(
-        "[BackendManager] Missing KB Path or Installation Path. Auto-start aborted.",
+        "[BackendManager] Missing or invalid GeneXus installation path. Backend startup aborted.",
       );
-      return false;
+      return {
+        ok: false,
+        reason: "invalid-installation-path",
+        message: configuredInstallPath
+          ? `GeneXus 18 installation directory was not found: ${configuredInstallPath}`
+          : "GeneXus 18 installation path is not configured.",
+        path: configuredInstallPath || undefined,
+      };
     }
+
+    const resolvedBackend = this.resolveBackendDirectory();
+    const backendDir = resolvedBackend.backendDir;
+    const gatewayExe = resolvedBackend.gatewayExe;
+
+    if (!fs.existsSync(gatewayExe)) {
+      this.trace(`Gateway executable not found: ${gatewayExe}`);
+      Logger.error(
+        `[BackendManager] GeneXus MCP Gateway executable not found at: ${gatewayExe}`,
+      );
+      return {
+        ok: false,
+        reason: "missing-gateway-binary",
+        message: "GeneXus MCP Gateway executable was not found.",
+        detail: `Expected gateway binary at: ${gatewayExe}`,
+        path: gatewayExe,
+      };
+    }
+
+    return {
+      ok: true,
+      config,
+      configFile,
+      persistedConfig,
+      backendDir,
+      gatewayExe,
+      kbPath,
+      installationPath,
+    };
+  }
+
+  async start(
+    provider: GxFileSystemProvider,
+    forceStart = false,
+  ): Promise<BackendStartResult> {
+    const preflight = await this.checkPreflight();
+    if (!preflight.ok) {
+      return preflight;
+    }
+
+    const {
+      config,
+      configFile,
+      persistedConfig,
+      backendDir,
+      kbPath,
+      installationPath,
+    } = preflight;
+    const autoStart = config.get<boolean>(CONFIG_AUTO_START, false);
 
     const gatewayIdentity = buildGatewayIdentity(
       this.context.extensionPath,
@@ -125,12 +266,16 @@ export class BackendManager {
       this.ownsBackendProcess = false;
       this.healthMonitor = new BackendHealthMonitor(provider, this.context, this);
       this.healthMonitor.start();
-      return true;
+      return { ok: true, reused: true };
     }
 
     if (!BackendManager.shouldPersistRuntimeConfig(forceStart, autoStart)) {
       this.trace("Auto-start disabled and no ready gateway was detected.");
-      return false;
+      return {
+        ok: false,
+        reason: "auto-start-disabled",
+        message: "Backend auto-start is disabled and no running MCP Gateway was detected.",
+      };
     }
 
     // Persist only after an effective start was authorized. In particular,
@@ -186,16 +331,35 @@ export class BackendManager {
         });
       }
     } catch (e) {
-      this.trace(`Failed to spawn gateway: ${String(e)}`);
-      Logger.error(`[BackendManager] Failed to spawn Gateway: ${e}`);
+      const detail = e instanceof Error ? e.message : String(e);
+      this.trace(`Failed to spawn gateway: ${detail}`);
+      Logger.error(`[BackendManager] Failed to spawn Gateway: ${detail}`);
+      return {
+        ok: false,
+        reason: "gateway-startup-error",
+        message: "Failed to start the GeneXus MCP Gateway process.",
+        detail,
+      };
     }
 
-    await this.waitForGatewayReady(provider);
-    this.trace("waitForGatewayReady completed successfully.");
+    try {
+      await this.waitForGatewayReady(provider);
+      this.trace("waitForGatewayReady completed successfully.");
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      this.trace(`waitForGatewayReady failed: ${detail}`);
+      Logger.error(`[BackendManager] Gateway startup failed: ${detail}`);
+      return {
+        ok: false,
+        reason: "gateway-startup-error",
+        message: "GeneXus MCP Gateway did not become ready in time.",
+        detail,
+      };
+    }
 
     this.healthMonitor = new BackendHealthMonitor(provider, this.context, this);
     this.healthMonitor.start();
-    return true;
+    return { ok: true, reused: false };
   }
 
   stop() {
@@ -210,12 +374,19 @@ export class BackendManager {
     this.ownsBackendProcess = false;
   }
 
-  private async findBestKbPath(): Promise<string> {
-    const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
+  private async findBestKbPath(
+    configOverride?: vscode.WorkspaceConfiguration,
+  ): Promise<string> {
+    const config = configOverride ?? vscode.workspace.getConfiguration(CONFIG_SECTION);
     const kbPath = config.get<string>(CONFIG_KB_PATH, "");
+    const existingConfigured = BackendManager.resolveExistingDirectory(kbPath);
 
-    if (kbPath && fs.existsSync(kbPath)) {
-      return kbPath;
+    if (existingConfigured) {
+      return existingConfigured;
+    }
+
+    if (kbPath.trim().length > 0) {
+      return "";
     }
 
     try {
@@ -241,10 +412,12 @@ export class BackendManager {
     return "";
   }
 
-  private findBestInstallationPath(): string {
-    const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
+  findBestInstallationPath(
+    configOverride?: vscode.WorkspaceConfiguration,
+  ): string {
+    const config = configOverride ?? vscode.workspace.getConfiguration(CONFIG_SECTION);
     const currentPath = config.get<string>(CONFIG_INSTALL_PATH, "");
-    return currentPath;
+    return BackendManager.resolveExistingDirectory(currentPath);
   }
 
   private getEffectivePort(config: vscode.WorkspaceConfiguration): number {
@@ -273,13 +446,17 @@ export class BackendManager {
     }
   }
 
-  async restart(provider: GxFileSystemProvider, forceStart = false) {
+  async restart(
+    provider: GxFileSystemProvider,
+    forceStart = false,
+  ): Promise<BackendStartResult> {
     this.stop();
-    await this.start(provider, forceStart);
-    if (this.onRecovered) {
+    const result = await this.start(provider, forceStart);
+    if (result.ok && this.onRecovered) {
       try { await this.onRecovered(); }
       catch (e) { Logger.error(`[BackendManager] onRecovered callback failed: ${e}`); }
     }
+    return result;
   }
 
   private resolveLaunchSpec(backendDir: string): { command: string; args: string[] } {

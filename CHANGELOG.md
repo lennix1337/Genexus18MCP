@@ -7,7 +7,11 @@
 
 ### Added
 
+- **Nexus IDE interactive preflight setup flow on KB commands.** `BackendManager` now validates `genexus.installationPath` existence on disk before spawning the gateway and returns structured startup results (`untrusted-workspace`, `missing-kb-path`, `invalid-installation-path`, `missing-gateway-binary`, `auto-start-disabled`, `gateway-startup-error`). All five KB explorer commands (`openKb`, `addKbFolder`, `refreshFilesystem`, `repairVirtualFolder`, `refreshTree`) now run an interactive preflight setup flow (workspace trust prompt, KB folder picker with `.gxw` check, and GeneXus installation path picker/settings prompt) and translate startup failures into actionable notifications with Settings and Output Log links, while keeping background activation auto-start silent.
+
 ### Changed
+
+- Replaced unfiltered `Objects.GetAll()` full-Knowledge-Base scans on the `SdkWorker` STA thread in `StructureService` (`CaptureSubtypeGroups`, `CaptureGlobalAttributeIds`, `RemoveOrphanedGlobalAttributes`), `ModuleService` (`CountModules`, `ListModules`), and `DesignSystemService` (`Run`) with type-filtered `Objects.GetAll(typeGuid)` / `Objects.Get(typeGuid, name)` SDK queries (preserving `GXMCP_SDK_EV3` compatibility when `DesignSystem` resolves to `Guid.Empty`), and deferred `CaptureTransactionSnapshot` in `UpdateVisualStructure` until after `expectedVersion` and `dryRun` checks.
 
 ### Fixed
 
@@ -15,6 +19,7 @@
 
 ### Internal
 
+- Removed 17 unreferenced `GxMcp.Worker` source files (2,377 LOC), 9 dead-only worker test files, and dead test cases/references in 5 mixed test files and `scripts/coverage/worker.runsettings`, preserving all active worker services and their unit tests.
 - Consolidated `LogRedaction` and `SafePathSegment` into single linked source files under `src/GxMcp.Shared/` (`GxMcp.Common`) compiled into `GxMcp.Gateway`, `GxMcp.Worker`, and `GxMcp.SharedHost.TestHost`, removing the duplicated Gateway/Worker copies and redundant cross-assembly drift tests.
 
 ## v4.10.0 - 2026-12-19
