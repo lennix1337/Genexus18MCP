@@ -3,15 +3,41 @@ import * as path from "path";
 import * as fs from "fs";
 import { Logger } from "./utils/Logger";
 import * as crypto from "crypto";
-import { TYPE_SUFFIX, GxFileSystemProvider } from "./gxFileSystem";
+import {
+  TYPE_SUFFIX,
+  GxFileSystemProvider,
+  ListObjectsPageMeta,
+  dedupeBrowseEntries,
+  extractListObjectsPageMeta,
+  getBrowseEntryKey,
+  getListObjectsPageMeta,
+  sortBrowseEntries,
+} from "./gxFileSystem";
 import { GxUriParser } from "./utils/GxUriParser";
 import { GxGatewayClient } from "./infra/GxGatewayClient";
 import { extractMcpError, formatMcpErrorMessage } from "./utils/McpErrorFormatter";
 import { ROOT_PARENT_NAME } from "./constants";
+import {
+  CancellationInput,
+  isAbortError,
+  throwIfCancelled,
+  toAbortSignal,
+} from "./utils/cancellation";
 
 const PLACEHOLDER_PREFIX = "// GXMCP_PLACEHOLDER:";
 const INDEX_FILE = ".gx_index.json";
 const CONTAINER_INDEX_FILE = ".gx_containers.json";
+const DEFAULT_CATALOG_PAGE_SIZE = 500;
+const MIN_CATALOG_PAGE_SIZE = 25;
+const CATALOG_LIST_TIMEOUT_MS = 120000;
+
+type CatalogEntry = {
+  name: string;
+  type: string;
+  parent?: string;
+  path: string;
+  parentPath: string;
+};
 
 type MirrorIndexEntry = {
   type: string;
@@ -465,45 +491,311 @@ export class GxShadowService {
     return true;
   }
 
-  public async materializeWorkspace(provider: GxFileSystemProvider): Promise<void> {
-    return this.materializeWorkspaceWithProgress(provider);
+  public async materializeWorkspace(
+    provider: GxFileSystemProvider,
+    cancellation?: CancellationInput,
+  ): Promise<void> {
+    return this.materializeWorkspaceWithProgress(provider, undefined, cancellation);
   }
 
-  public async materializeWorkspaceWithProgress(
-    provider: GxFileSystemProvider,
-    onProgress?: (progress: MaterializationProgress) => void,
-  ): Promise<void> {
-    const indexEntries: MirrorIndexEntry[] = [];
-    const containerEntries: ContainerIndexEntry[] = [];
-    let directoriesCreated = 0;
-    let filesPrepared = 0;
+  private normalizeCatalogPath(rawPath: unknown): string {
+    if (typeof rawPath !== "string") {
+      return "";
+    }
+    return rawPath
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "");
+  }
 
-    const reportProgress = (currentParent: string) => {
-      onProgress?.({
-        currentParent,
-        directoriesCreated,
-        filesPrepared,
-      });
+  private normalizeCatalogEntry(raw: any): CatalogEntry | null {
+    if (!raw?.name || !raw?.type) {
+      return null;
+    }
+
+    const name = String(raw.name).trim();
+    const type = String(raw.type).trim();
+    if (!name || !type) {
+      return null;
+    }
+
+    let parentPath: string;
+    if (typeof raw.parentPath === "string") {
+      parentPath = this.normalizeCatalogPath(raw.parentPath);
+    } else if (typeof raw.path === "string") {
+      const normalizedRawPath = this.normalizeCatalogPath(raw.path);
+      const lastSlash = normalizedRawPath.lastIndexOf("/");
+      parentPath = lastSlash > 0 ? normalizedRawPath.slice(0, lastSlash) : "";
+    } else {
+      const rawParent = typeof raw.parent === "string" ? raw.parent.trim() : "";
+      parentPath =
+        rawParent.length === 0 || rawParent === ROOT_PARENT_NAME
+          ? ""
+          : this.normalizeCatalogPath(rawParent);
+    }
+
+    const rawPath = this.normalizeCatalogPath(raw.path);
+    const entryPath =
+      rawPath.length > 0
+        ? rawPath
+        : parentPath.length > 0
+          ? `${parentPath}/${name}`
+          : name;
+
+    return {
+      ...raw,
+      name,
+      type,
+      parentPath,
+      path: entryPath,
+    };
+  }
+
+  private normalizeCatalogPage(
+    response: any,
+  ): { results: any[]; meta: ListObjectsPageMeta } {
+    if (Array.isArray(response)) {
+      return {
+        results: response,
+        meta: getListObjectsPageMeta(response) ?? {},
+      };
+    }
+
+    if (response && typeof response === "object") {
+      if (typeof response.error === "string" && response.error.length > 0) {
+        throw new Error(response.error);
+      }
+      if (
+        typeof response.status === "string" &&
+        response.status.toLowerCase() === "error" &&
+        typeof response.message === "string" &&
+        response.message.length > 0
+      ) {
+        throw new Error(response.message);
+      }
+
+      return {
+        results: Array.isArray(response.results) ? response.results : [],
+        meta: extractListObjectsPageMeta(response),
+      };
+    }
+
+    return { results: [], meta: {} };
+  }
+
+  private async tryFetchFullCatalog(
+    provider: GxFileSystemProvider,
+    reportProgress: (currentParent: string) => void,
+    signal?: AbortSignal,
+  ): Promise<CatalogEntry[] | null> {
+    if (typeof (provider as any)?.listObjects !== "function") {
+      return null;
+    }
+
+    const collected: CatalogEntry[] = [];
+    const seenKeys = new Set<string>();
+    let pageSize = DEFAULT_CATALOG_PAGE_SIZE;
+    let offset = 0;
+    let pageNumber = 0;
+
+    try {
+      while (true) {
+        throwIfCancelled(signal);
+        pageNumber++;
+        reportProgress(pageNumber === 1 ? ROOT_PARENT_NAME : `Catalog page ${pageNumber}`);
+
+        const pageStartedAt = Date.now();
+        const rawResponse = await provider.listObjects(
+          {
+            limit: pageSize,
+            offset,
+          },
+          CATALOG_LIST_TIMEOUT_MS,
+          signal,
+        );
+        throwIfCancelled(signal);
+
+        const { results, meta } = this.normalizeCatalogPage(rawResponse);
+        const pageElapsedMs = Date.now() - pageStartedAt;
+
+        if (meta.truncated) {
+          const candidateLimit =
+            typeof meta.suggestedLimit === "number" && meta.suggestedLimit < pageSize
+              ? Math.max(MIN_CATALOG_PAGE_SIZE, meta.suggestedLimit)
+              : Math.floor(pageSize / 2);
+
+          if (candidateLimit < MIN_CATALOG_PAGE_SIZE || candidateLimit >= pageSize) {
+            Logger.warn(
+              `[GxShadow] Full-KB catalog page at offset ${offset} exceeded response size cap even at limit=${pageSize}. Falling back to browseObjects.`,
+            );
+            return null;
+          }
+
+          Logger.warn(
+            `[GxShadow] Full-KB catalog page at offset ${offset} exceeded response size cap (limit=${pageSize}); retrying with limit=${candidateLimit}.`,
+          );
+          pageSize = candidateLimit;
+          pageNumber--;
+          continue;
+        }
+
+        if (meta.indexNotReady) {
+          Logger.warn(
+            `[GxShadow] Full-KB catalog listing returned IndexNotReady at offset ${offset}. Falling back to browseObjects.`,
+          );
+          return null;
+        }
+
+        if (meta.partial || meta.totalIsPartial) {
+          Logger.warn(
+            `[GxShadow] Full-KB catalog listing returned partial index data at offset ${offset}. Falling back to browseObjects.`,
+          );
+          return null;
+        }
+
+        let pageAdded = 0;
+        for (const rawEntry of results) {
+          const entry = this.normalizeCatalogEntry(rawEntry);
+          if (!entry) {
+            continue;
+          }
+          const key = getBrowseEntryKey(entry);
+          if (seenKeys.has(key)) {
+            continue;
+          }
+          seenKeys.add(key);
+          collected.push(entry);
+          pageAdded++;
+        }
+
+        Logger.info(
+          `[GxShadow] Full-KB catalog page ${pageNumber} (offset=${offset}, limit=${pageSize}) returned ${results.length} item(s) (${pageAdded} new) in ${pageElapsedMs}ms.`,
+        );
+
+        if (meta.hasMore === false) {
+          break;
+        }
+
+        if (meta.hasMore === true) {
+          const nextOffset =
+            typeof meta.nextOffset === "number" && meta.nextOffset > offset
+              ? meta.nextOffset
+              : offset + results.length;
+          if (nextOffset <= offset) {
+            Logger.warn(
+              `[GxShadow] Full-KB catalog pagination stalled at offset ${offset} while hasMore=true. Falling back to browseObjects.`,
+            );
+            return null;
+          }
+          offset = nextOffset;
+          continue;
+        }
+
+        if (results.length === 0 || results.length < pageSize) {
+          break;
+        }
+
+        if (pageAdded === 0) {
+          Logger.warn(
+            `[GxShadow] Full-KB catalog pagination produced no new entries at offset ${offset}. Stopping catalog sweep.`,
+          );
+          break;
+        }
+
+        offset += results.length;
+      }
+    } catch (error) {
+      if (isAbortError(error) || signal?.aborted) {
+        throw error;
+      }
+      Logger.warn(
+        `[GxShadow] Full-KB catalog fetch failed: ${error instanceof Error ? error.message : String(error)}. Falling back to browseObjects.`,
+      );
+      return null;
+    }
+
+    if (collected.length === 0) {
+      Logger.warn(
+        "[GxShadow] Full-KB catalog fetch returned 0 entries. Falling back to browseObjects.",
+      );
+      return null;
+    }
+
+    return collected;
+  }
+
+  private materializeFromCatalog(
+    catalogEntries: CatalogEntry[],
+    indexEntries: MirrorIndexEntry[],
+    containerEntries: ContainerIndexEntry[],
+    onDirectoryCreated: (label: string) => void,
+    onFilePrepared: (label: string) => void,
+    reportProgress: (currentParent: string) => void,
+    signal?: AbortSignal,
+  ): void {
+    const childrenByParent = new Map<string, CatalogEntry[]>();
+    const knownContainerPaths = new Set<string>([""]);
+
+    const addChild = (entry: CatalogEntry) => {
+      const parentKey = entry.parentPath.toLowerCase();
+      let bucket = childrenByParent.get(parentKey);
+      if (!bucket) {
+        bucket = [];
+        childrenByParent.set(parentKey, bucket);
+      }
+      bucket.push(entry);
     };
 
-    const walk = async (parentPath: string, parentDir: string) => {
+    for (const entry of catalogEntries) {
+      if (entry.type === "Folder" || entry.type === "Module") {
+        knownContainerPaths.add(entry.path.toLowerCase());
+      }
+      addChild(entry);
+    }
+
+    // Ensure every referenced parentPath has an ancestor chain from root so no
+    // leaf objects are silently orphaned if the catalog omits an intermediate Folder.
+    for (const entry of catalogEntries) {
+      if (!entry.parentPath) {
+        continue;
+      }
+      const segments = entry.parentPath.split("/").filter((segment) => segment.length > 0);
+      let currentPath = "";
+      for (const segment of segments) {
+        const parentPath = currentPath;
+        currentPath = currentPath.length > 0 ? `${currentPath}/${segment}` : segment;
+        const lowerCurrent = currentPath.toLowerCase();
+        if (!knownContainerPaths.has(lowerCurrent)) {
+          knownContainerPaths.add(lowerCurrent);
+          addChild({
+            name: segment,
+            type: "Folder",
+            parentPath,
+            path: currentPath,
+          });
+        }
+      }
+    }
+
+    const visitedChildGroups = new Set<string>();
+
+    const walkCatalog = (parentPath: string, parentDir: string) => {
+      throwIfCancelled(signal);
       const progressLabel = parentPath || ROOT_PARENT_NAME;
       reportProgress(progressLabel);
-      const browseStartedAt = Date.now();
-      const children = await provider.browseObjects(parentPath);
-      const browseElapsedMs = Date.now() - browseStartedAt;
-      Logger.info(
-        `[GxShadow] browseObjects(${progressLabel}) returned ${children.length} item(s) in ${browseElapsedMs}ms.`,
-      );
-      if (parentPath.length === 0 && children.length === 0) {
-        throw new Error(
-          "Materialization root browse returned 0 objects. Search index is reachable, but the root query produced no children.",
-        );
+
+      const parentKey = parentPath.toLowerCase();
+      if (visitedChildGroups.has(parentKey)) {
+        return;
       }
+      visitedChildGroups.add(parentKey);
+
+      const rawChildren = childrenByParent.get(parentKey) ?? [];
+      const children = sortBrowseEntries(dedupeBrowseEntries(rawChildren)) as CatalogEntry[];
       const siblingNames = new Set<string>();
 
       for (const child of children) {
-        if (!child?.name || !child?.type) continue;
+        throwIfCancelled(signal);
 
         if (child.type === "Folder" || child.type === "Module") {
           const displayName = this.getContainerDisplayName(
@@ -526,10 +818,9 @@ export class GxShadowService {
           });
           if (!fs.existsSync(nextDir)) {
             fs.mkdirSync(nextDir, { recursive: true });
-            directoriesCreated++;
-            reportProgress(child.path || child.name);
+            onDirectoryCreated(child.path || child.name);
           }
-          await walk(child.path || child.name, nextDir);
+          walkCatalog(child.path || child.name, nextDir);
           continue;
         }
 
@@ -544,26 +835,144 @@ export class GxShadowService {
           this.writeTrackedFile(filePath, this.buildPlaceholder(child));
         }
         indexEntries.push(this.buildIndexEntry(filePath, child));
-        filesPrepared++;
-        if (filesPrepared % 25 === 0) {
-          reportProgress(progressLabel);
-        }
+        onFilePrepared(progressLabel);
       }
     };
 
-    if (!fs.existsSync(this._shadowRoot)) {
-      fs.mkdirSync(this._shadowRoot, { recursive: true });
-    }
+    walkCatalog("", this._shadowRoot);
+  }
 
-    await walk("", this._shadowRoot);
-    if (indexEntries.length === 0) {
-      throw new Error(
-        "Materialization produced 0 entries. Mirror index was not written to avoid a false-ready state.",
-      );
+  public async materializeWorkspaceWithProgress(
+    provider: GxFileSystemProvider,
+    onProgress?: (progress: MaterializationProgress) => void,
+    cancellation?: CancellationInput,
+  ): Promise<void> {
+    const { signal, dispose } = toAbortSignal(cancellation);
+    try {
+      throwIfCancelled(signal);
+
+      const indexEntries: MirrorIndexEntry[] = [];
+      const containerEntries: ContainerIndexEntry[] = [];
+      let directoriesCreated = 0;
+      let filesPrepared = 0;
+
+      const reportProgress = (currentParent: string) => {
+        onProgress?.({
+          currentParent,
+          directoriesCreated,
+          filesPrepared,
+        });
+      };
+
+      const onDirectoryCreated = (label: string) => {
+        directoriesCreated++;
+        reportProgress(label);
+      };
+
+      const onFilePrepared = (label: string) => {
+        filesPrepared++;
+        if (filesPrepared % 25 === 0) {
+          reportProgress(label);
+        }
+      };
+
+      const walk = async (parentPath: string, parentDir: string) => {
+        throwIfCancelled(signal);
+        const progressLabel = parentPath || ROOT_PARENT_NAME;
+        reportProgress(progressLabel);
+        const browseStartedAt = Date.now();
+        const children = await provider.browseObjects(parentPath, signal);
+        throwIfCancelled(signal);
+        const browseElapsedMs = Date.now() - browseStartedAt;
+        Logger.info(
+          `[GxShadow] browseObjects(${progressLabel}) returned ${children.length} item(s) in ${browseElapsedMs}ms.`,
+        );
+        if (parentPath.length === 0 && children.length === 0) {
+          throw new Error(
+            "Materialization root browse returned 0 objects. Search index is reachable, but the root query produced no children.",
+          );
+        }
+        const siblingNames = new Set<string>();
+
+        for (const child of children) {
+          throwIfCancelled(signal);
+          if (!child?.name || !child?.type) continue;
+
+          if (child.type === "Folder" || child.type === "Module") {
+            const displayName = this.getContainerDisplayName(
+              child.name,
+              child.type,
+              siblingNames,
+            );
+            const nextDir = GxUriParser.resolveWithinRoot(parentDir, displayName);
+            if (!nextDir) {
+              Logger.warn(
+                `[GxShadow] Rejected unsafe container path for ${child.type}:${child.name}; skipping.`,
+              );
+              continue;
+            }
+            containerEntries.push({
+              type: child.type,
+              name: child.name,
+              path: this.toRelativeShadowPath(nextDir),
+              parentPath: child.parentPath,
+            });
+            if (!fs.existsSync(nextDir)) {
+              fs.mkdirSync(nextDir, { recursive: true });
+              onDirectoryCreated(child.path || child.name);
+            }
+            await walk(child.path || child.name, nextDir);
+            continue;
+          }
+
+          const filePath = this.resolveCanonicalShadowPath(parentDir, child);
+          if (!filePath) {
+            Logger.warn(
+              `[GxShadow] Rejected unsafe shadow path for ${child.type}:${child.name} during materialization; skipping.`,
+            );
+            continue;
+          }
+          if (!fs.existsSync(filePath)) {
+            this.writeTrackedFile(filePath, this.buildPlaceholder(child));
+          }
+          indexEntries.push(this.buildIndexEntry(filePath, child));
+          onFilePrepared(progressLabel);
+        }
+      };
+
+      if (!fs.existsSync(this._shadowRoot)) {
+        fs.mkdirSync(this._shadowRoot, { recursive: true });
+      }
+
+      const catalogEntries = await this.tryFetchFullCatalog(provider, reportProgress, signal);
+      throwIfCancelled(signal);
+
+      if (catalogEntries) {
+        this.materializeFromCatalog(
+          catalogEntries,
+          indexEntries,
+          containerEntries,
+          onDirectoryCreated,
+          onFilePrepared,
+          reportProgress,
+          signal,
+        );
+      } else {
+        await walk("", this._shadowRoot);
+      }
+
+      throwIfCancelled(signal);
+      if (indexEntries.length === 0) {
+        throw new Error(
+          "Materialization produced 0 entries. Mirror index was not written to avoid a false-ready state.",
+        );
+      }
+      this.writeMirrorIndex(indexEntries);
+      this.writeContainerIndex(containerEntries);
+      reportProgress("Complete");
+    } finally {
+      dispose();
     }
-    this.writeMirrorIndex(indexEntries);
-    this.writeContainerIndex(containerEntries);
-    reportProgress("Complete");
   }
 
   public resetMirrorWorkspace(): void {
