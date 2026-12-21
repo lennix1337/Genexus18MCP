@@ -1022,6 +1022,18 @@ namespace GxMcp.Gateway
 
                     if (action == "remove")
                     {
+                        var writeAllowlist = WriteKbAllowlist.FromEnvironment();
+                        if (!writeAllowlist.Allows(targetPath) && !writeAllowlist.Allows(sandboxRoot))
+                        {
+                            return BuildToolTextResponse(
+                                idToken,
+                                WriteKbAllowlist.BuildRefusal("genexus_sandbox", targetPath, writeAllowlist.Raw),
+                                isError: true,
+                                toolName: "genexus_sandbox",
+                                toolArgs: args,
+                                payloadOwned: true);
+                        }
+
                         bool existed = System.IO.Directory.Exists(targetPath);
                         if (existed)
                         {
@@ -1041,13 +1053,32 @@ namespace GxMcp.Gateway
                         if (string.IsNullOrWhiteSpace(from)) throw new ArgumentException("Missing 'from' (source KB alias or path).");
                         bool overwrite = args?["overwrite"]?.ToObject<bool?>() ?? false;
 
-                        // Resolve `from` as alias against config, else treat as path.
-                        string? sourcePath = null;
-                        var fromKb = _activeConfig?.Environment?.KBs?.FirstOrDefault(
-                            k => string.Equals(k.Alias, from, StringComparison.OrdinalIgnoreCase));
-                        if (fromKb != null) sourcePath = fromKb.Path;
-                        else if (System.IO.Directory.Exists(from)) sourcePath = from;
-                        else throw new ArgumentException($"'from'='{from}' is not a declared KB alias and not an existing directory.");
+                        var fromResolution = KbAccessPolicy.ResolveKbPath(_activeConfig, from, "from");
+                        if (fromResolution.ErrorPayload != null)
+                        {
+                            return BuildToolTextResponse(
+                                idToken,
+                                fromResolution.ErrorPayload,
+                                isError: true,
+                                toolName: "genexus_sandbox",
+                                toolArgs: args,
+                                payloadOwned: true);
+                        }
+                        if (!fromResolution.IsSuccess)
+                            throw new ArgumentException(fromResolution.ErrorMessage);
+                        string sourcePath = fromResolution.Path!;
+
+                        var writeAllowlist = WriteKbAllowlist.FromEnvironment();
+                        if (!writeAllowlist.Allows(targetPath) && !writeAllowlist.Allows(sandboxRoot))
+                        {
+                            return BuildToolTextResponse(
+                                idToken,
+                                WriteKbAllowlist.BuildRefusal("genexus_sandbox", targetPath, writeAllowlist.Raw),
+                                isError: true,
+                                toolName: "genexus_sandbox",
+                                toolArgs: args,
+                                payloadOwned: true);
+                        }
 
                         if (System.IO.Directory.Exists(targetPath))
                         {
@@ -1108,8 +1139,20 @@ namespace GxMcp.Gateway
                     string? kbB =args?["kbB"]?.ToString();
                     if (string.IsNullOrWhiteSpace(kbA) || string.IsNullOrWhiteSpace(kbB))
                         throw new ArgumentException("Both 'kbA' and 'kbB' are required (alias or path).");
-                    string pathA = ResolveKbPath(kbA) ?? throw new ArgumentException($"'kbA'='{kbA}' not a declared alias and not an existing directory.");
-                    string pathB = ResolveKbPath(kbB) ?? throw new ArgumentException($"'kbB'='{kbB}' not a declared alias and not an existing directory.");
+                    var resolutionA = KbAccessPolicy.ResolveKbPath(_activeConfig, kbA, "kbA");
+                    if (resolutionA.ErrorPayload != null)
+                        return BuildToolTextResponse(idToken, resolutionA.ErrorPayload, isError: true, "genexus_kb_diff", args, payloadOwned: true);
+                    if (!resolutionA.IsSuccess)
+                        throw new ArgumentException(resolutionA.ErrorMessage);
+                    string pathA = resolutionA.Path!;
+
+                    var resolutionB = KbAccessPolicy.ResolveKbPath(_activeConfig, kbB, "kbB");
+                    if (resolutionB.ErrorPayload != null)
+                        return BuildToolTextResponse(idToken, resolutionB.ErrorPayload, isError: true, "genexus_kb_diff", args, payloadOwned: true);
+                    if (!resolutionB.IsSuccess)
+                        throw new ArgumentException(resolutionB.ErrorMessage);
+                    string pathB = resolutionB.Path!;
+
                     if (string.Equals(System.IO.Path.GetFullPath(pathA), System.IO.Path.GetFullPath(pathB), StringComparison.OrdinalIgnoreCase))
                         throw new ArgumentException("kbA and kbB resolve to the same path.");
                     string mode = (args?["mode"]?.ToString() ?? KbDiffHelper.ContentMode).Trim();
@@ -1147,7 +1190,12 @@ namespace GxMcp.Gateway
                     if (string.IsNullOrWhiteSpace(from)) throw new ArgumentException("Missing 'from' (source KB alias or path).");
                     if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Missing 'name' (object name to import).");
                     if (string.IsNullOrWhiteSpace(type)) throw new ArgumentException("Missing 'type' (object type, e.g. WebPanel, Procedure).");
-                    string sourcePath = ResolveKbPath(from) ?? throw new ArgumentException($"'from'='{from}' not a declared alias and not an existing directory.");
+                    var fromResolution = KbAccessPolicy.ResolveKbPath(_activeConfig, from, "from");
+                    if (fromResolution.ErrorPayload != null)
+                        return BuildToolTextResponse(idToken, fromResolution.ErrorPayload, isError: true, "genexus_kb_import", args, payloadOwned: true);
+                    if (!fromResolution.IsSuccess)
+                        throw new ArgumentException(fromResolution.ErrorMessage);
+                    string sourcePath = fromResolution.Path!;
                     // Target KB resolution. Prefer an explicit 'to' (alias or path) so the
                     // import isn't silently pointed at whichever KB happens to be first in
                     // the open-worker list; fall back to first-open / DefaultKb for
@@ -1156,7 +1204,12 @@ namespace GxMcp.Gateway
                     string? targetPath = null;
                     if (!string.IsNullOrWhiteSpace(to))
                     {
-                        targetPath = ResolveKbPath(to) ?? throw new ArgumentException($"'to'='{to}' not a declared alias and not an existing directory.");
+                        var toResolution = KbAccessPolicy.ResolveKbPath(_activeConfig, to, "to");
+                        if (toResolution.ErrorPayload != null)
+                            return BuildToolTextResponse(idToken, toResolution.ErrorPayload, isError: true, "genexus_kb_import", args, payloadOwned: true);
+                        if (!toResolution.IsSuccess)
+                            throw new ArgumentException(toResolution.ErrorMessage);
+                        targetPath = toResolution.Path!;
                     }
                     else
                     {
@@ -1180,6 +1233,17 @@ namespace GxMcp.Gateway
                         isError = true;
                         return BuildToolTextResponse(idToken, payload, isError, "genexus_kb_import", args, payloadOwned: true);
                     }
+                    var writeAllowlist = WriteKbAllowlist.FromEnvironment();
+                    if (!writeAllowlist.Allows(targetPath))
+                    {
+                        return BuildToolTextResponse(
+                            idToken,
+                            WriteKbAllowlist.BuildRefusal("genexus_kb_import", targetPath, writeAllowlist.Raw),
+                            isError: true,
+                            toolName: "genexus_kb_import",
+                            toolArgs: args,
+                            payloadOwned: true);
+                    }
                     if (string.Equals(System.IO.Path.GetFullPath(sourcePath), System.IO.Path.GetFullPath(targetPath), StringComparison.OrdinalIgnoreCase))
                         throw new ArgumentException("source and target KB resolve to the same path.");
                     payload = KbImportHelper.ImportObject(sourcePath, targetPath, name, type);
@@ -1190,7 +1254,7 @@ namespace GxMcp.Gateway
                     payload = new JObject { ["error"] = ex.Message, ["code"] = "BadRequest" };
                 }
                 return BuildToolTextResponse(idToken, payload, isError, "genexus_kb_import", args, payloadOwned: true);
-                }
+            }
             return null;
         }
     }
