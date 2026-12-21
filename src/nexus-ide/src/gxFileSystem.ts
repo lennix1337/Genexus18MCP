@@ -647,34 +647,61 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
         const partsToFetch = Array.from(
           new Set(["Source", "Rules", "Events", "Variables", partName]),
         );
-        const allPartsResult = await this.callMcpTool(
-          "genexus_batch_read",
-          {
-            items: partsToFetch.map((part) => ({ name: target, part })),
-          },
-          120000,
-        );
-        if (allPartsResult && Array.isArray(allPartsResult.results)) {
-          const newPCache = new Map<string, Uint8Array>();
-          for (const partResult of allPartsResult.results) {
-            const fetchedPart = partResult?.part || partResult?.requestedPart;
-            const source = partResult?.source;
-            if (typeof fetchedPart !== "string" || typeof source !== "string") {
-              continue;
+        try {
+          const allPartsResult = await this.callMcpTool(
+            "genexus_read",
+            {
+              name: target,
+              parts: partsToFetch,
+            },
+            120000,
+          );
+          if (
+            allPartsResult &&
+            !allPartsResult.isError &&
+            !allPartsResult.error &&
+            allPartsResult.parts &&
+            typeof allPartsResult.parts === "object" &&
+            !Array.isArray(allPartsResult.parts)
+          ) {
+            const newPCache = new Map<string, Uint8Array>();
+            for (const [fetchedPart, partValue] of Object.entries(
+              allPartsResult.parts as Record<string, unknown>,
+            )) {
+              if (typeof partValue === "string") {
+                newPCache.set(fetchedPart, Buffer.from(partValue, "utf8"));
+              } else if (
+                partValue &&
+                typeof partValue === "object" &&
+                !(partValue as Record<string, unknown>).error &&
+                !(partValue as Record<string, unknown>).isError &&
+                typeof (partValue as Record<string, unknown>).source === "string"
+              ) {
+                const record = partValue as {
+                  source: string;
+                  isBase64?: boolean;
+                };
+                const partData = record.isBase64
+                  ? Buffer.from(record.source, "base64")
+                  : Buffer.from(record.source, "utf8");
+                newPCache.set(fetchedPart, partData);
+              }
             }
-
-            const partData = partResult?.isBase64
-              ? Buffer.from(source, "base64")
-              : Buffer.from(source, "utf8");
-            newPCache.set(fetchedPart, partData);
+            if (newPCache.size > 0) {
+              this._cache.partsCache.set(uriStr, newPCache);
+            }
+            if (newPCache.has(partName)) {
+              const data = newPCache.get(partName)!;
+              this._cache.readCache.set(cacheKey, { data, time: Date.now() });
+              this._cache.contentCache.set(uriStr, data);
+              this._shadowService?.syncToDisk(uri, data, partName);
+              return data;
+            }
           }
-          this._cache.partsCache.set(uriStr, newPCache);
-          if (newPCache.has(partName)) {
-            const data = newPCache.get(partName)!;
-            this._cache.contentCache.set(uriStr, data);
-            this._shadowService?.syncToDisk(uri, data, partName);
-            return data;
-          }
+        } catch (prefetchError) {
+          Logger.debug(
+            `[GxFS] Multi-part prefetch failed for ${target} (${partName}), falling back to single-part read: ${prefetchError}`,
+          );
         }
 
         const result = await this.callMcpTool(
@@ -685,18 +712,39 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
           },
           120000,
         );
-        const data =
-          result && typeof result.source === "string"
-            ? result.isBase64
-              ? Buffer.from(result.source, "base64")
-              : Buffer.from(result.source, "utf8")
-            : Buffer.from(`// Part not available: ${partName}`, "utf8");
+        if (
+          result &&
+          !result.isError &&
+          !result.error &&
+          typeof result.source === "string"
+        ) {
+          const data = result.isBase64
+            ? Buffer.from(result.source, "base64")
+            : Buffer.from(result.source, "utf8");
 
-        this._cache.readCache.set(cacheKey, { data, time: Date.now() });
-        this._cache.contentCache.set(uriStr, data);
-        this._shadowService?.syncToDisk(uri, data, partName);
-        return data;
+          this._cache.readCache.set(cacheKey, { data, time: Date.now() });
+          this._cache.contentCache.set(uriStr, data);
+          this._shadowService?.syncToDisk(uri, data, partName);
+          return data;
+        }
+
+        const errorDetail =
+          result && typeof result.error === "string" && result.error.length > 0
+            ? result.error
+            : result?.isError
+              ? "Gateway returned an error"
+              : undefined;
+        if (errorDetail) {
+          Logger.warn(
+            `[GxFS] Failed to read part '${partName}' for ${target}: ${errorDetail}`,
+          );
+          return Buffer.from(`// Error reading part: ${errorDetail}`, "utf8");
+        }
+        return Buffer.from(`// Part not available: ${partName}`, "utf8");
       } catch (error) {
+        Logger.error(
+          `[GxFS] Error reading part '${partName}' for ${target}: ${error}`,
+        );
         return Buffer.from(`// Error reading part: ${error}`, "utf8");
       } finally {
         this._cache.pendingReadRequests.delete(cacheKey);

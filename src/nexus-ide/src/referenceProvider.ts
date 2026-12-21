@@ -57,7 +57,14 @@ export class GxReferenceProvider implements vscode.ReferenceProvider {
 
     if (token?.isCancellationRequested) return [];
 
-    const targetName = word;
+    return this.findReferencesByName(word, token);
+  }
+
+  async findReferencesByName(
+    targetName: string,
+    token?: vscode.CancellationToken,
+  ): Promise<vscode.Location[]> {
+    if (!targetName || token?.isCancellationRequested) return [];
 
     // The attribute `usedby:` path has no single provider-known declaration site (results
     // span the whole KB), so `context.includeDeclaration` isn't actionable here.

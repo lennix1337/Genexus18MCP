@@ -21,6 +21,7 @@ import {
 export class ProviderManager {
   public historyProvider: any;
   public autoFixPreviewProvider: AiAutoFixPreviewProvider;
+  public referenceProvider: GxReferenceProvider;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -28,6 +29,7 @@ export class ProviderManager {
     private readonly shadowService?: GxShadowService,
   ) {
     this.autoFixPreviewProvider = new AiAutoFixPreviewProvider();
+    this.referenceProvider = new GxReferenceProvider(this.provider);
   }
 
   register() {
@@ -87,7 +89,7 @@ export class ProviderManager {
       ),
       vscode.languages.registerReferenceProvider(
         "genexus",
-        new GxReferenceProvider(this.provider),
+        this.referenceProvider,
       ),
     );
 
@@ -97,6 +99,11 @@ export class ProviderManager {
         AUTO_FIX_PREVIEW_SCHEME,
         this.autoFixPreviewProvider,
       ),
+      vscode.workspace.onDidCloseTextDocument((doc) => {
+        if (doc.uri.scheme === AUTO_FIX_PREVIEW_SCHEME) {
+          this.autoFixPreviewProvider.delete(doc.uri);
+        }
+      }),
     );
   }
 
