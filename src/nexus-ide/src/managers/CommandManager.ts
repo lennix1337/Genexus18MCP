@@ -155,13 +155,15 @@ export class CommandManager {
         "nexus-ide.repairVirtualFolder",
         async () => {
           const { ensureKbExplorerReady } = require("../extension");
-          await ensureKbExplorerReady(this.context, {
+          const ready = await ensureKbExplorerReady(this.context, {
             forceRematerialize: false,
             reason: "Repair Virtual Folder",
           });
-          vscode.window.showInformationMessage(
-            "Attempted to repair Virtual Folder mount. Check Explorer.",
-          );
+          if (ready) {
+            vscode.window.showInformationMessage(
+              "Attempted to repair Virtual Folder mount. Check Explorer.",
+            );
+          }
         },
       ),
     );
@@ -677,24 +679,18 @@ export class CommandManager {
         await vscode.window.showTextDocument(doc, { preview: false });
       }),
 
-      vscode.commands.registerCommand("nexus-ide.refreshTree", () => {
-        return vscode.window.withProgress(
-          {
-            location: vscode.ProgressLocation.Window,
-            title: "GeneXus KB",
-          },
-          async () => {
-            const { ensureKbExplorerReady } = require("../extension");
-            await ensureKbExplorerReady(this.context, {
-              forceRematerialize: true,
-              reason: "Refresh Tree",
-            });
-            this.contextManager.setStatusBarMessage(
-              "$(refresh) Nexus IDE: Tree refreshed",
-              3000,
-            );
-          },
-        );
+      vscode.commands.registerCommand("nexus-ide.refreshTree", async () => {
+        const { ensureKbExplorerReady } = require("../extension");
+        const ready = await ensureKbExplorerReady(this.context, {
+          forceRematerialize: true,
+          reason: "Refresh Tree",
+        });
+        if (ready) {
+          this.contextManager.setStatusBarMessage(
+            "$(refresh) Nexus IDE: Tree refreshed",
+            3000,
+          );
+        }
       }),
 
       vscode.commands.registerCommand(
