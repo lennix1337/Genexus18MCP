@@ -8,6 +8,12 @@ import { GxDiagnosticProvider } from "./diagnosticProvider";
 import { GxShadowService } from "./gxShadowService";
 
 import { BackendManager } from "./managers/BackendManager";
+import {
+  BackendStartError,
+  createDefaultPreflightDependencies,
+  notifyKbStartupFailure,
+  runInteractiveKbPreflight,
+} from "./managers/KbPreflight";
 import { ShadowManager } from "./managers/ShadowManager";
 import { ContextManager } from "./managers/ContextManager";
 import { CommandManager } from "./managers/CommandManager";
@@ -328,9 +334,9 @@ async function bootstrapKbExplorer(
             reportBootstrapStatus(`Preparing KB Explorer for ${reason}.`, report);
 
             if (!skipBackendStart) {
-              const started = await backendManager.start(provider, true);
-              if (!started) {
-                throw new Error(`Backend could not be started for ${reason}.`);
+              const startResult = await backendManager.start(provider, true);
+              if (!startResult.ok) {
+                throw new BackendStartError(startResult, reason);
               }
             }
 
@@ -389,22 +395,45 @@ async function bootstrapKbExplorer(
 export async function ensureKbExplorerReady(
   context: vscode.ExtensionContext,
   options: BootstrapKbOptions = {},
-): Promise<void> {
+): Promise<boolean> {
+  const reason = options.reason ?? "manual request";
   if (initializationPromise) {
     await initializationPromise;
   }
 
-  if (!activeProvider || !activeTreeProvider || !activeShadowService) {
-    throw new Error("Extension services are not ready yet.");
+  if (!activeProvider || !activeTreeProvider || !activeShadowService || !backendManager) {
+    await notifyKbStartupFailure(
+      reason,
+      new Error("Extension services are not ready yet."),
+    );
+    return false;
   }
 
-  await bootstrapKbExplorer(
-    context,
-    activeProvider,
-    activeShadowService,
-    activeTreeProvider,
-    options,
-  );
+  if (!options.skipBackendStart) {
+    const preflightOutcome = await runInteractiveKbPreflight(
+      createDefaultPreflightDependencies(() => backendManager.checkPreflight()),
+    );
+    if (!preflightOutcome.ok) {
+      if (!preflightOutcome.cancelled) {
+        await notifyKbStartupFailure(reason, preflightOutcome.failure);
+      }
+      return false;
+    }
+  }
+
+  try {
+    await bootstrapKbExplorer(
+      context,
+      activeProvider,
+      activeShadowService,
+      activeTreeProvider,
+      options,
+    );
+    return true;
+  } catch (error) {
+    await notifyKbStartupFailure(reason, error);
+    return false;
+  }
 }
 
 export function activate(context: vscode.ExtensionContext) {
@@ -682,10 +711,10 @@ function initializeExtension(
           `Backend unavailable during ${reason}. Attempting recovery...`,
           report,
         );
-        const started = await backendManager.start(provider, true);
-        if (!started) {
+        const startResult = await backendManager.start(provider, true);
+        if (!startResult.ok) {
           reportBootstrapStatus(
-            `Backend recovery could not start during ${reason}.`,
+            `Backend recovery could not start during ${reason} (${startResult.reason}): ${startResult.message}`,
             report,
           );
           return false;
@@ -733,9 +762,11 @@ function initializeExtension(
       return;
     }
 
-    const started = await backendManager.start(provider, true);
-    if (!started) {
-      Logger.warn(`[Nexus IDE] Backend startup was skipped or aborted (${reason}).`);
+    const startResult = await backendManager.start(provider, true);
+    if (!startResult.ok) {
+      Logger.warn(
+        `[Nexus IDE] Backend startup was skipped or aborted (${reason}, ${startResult.reason}): ${startResult.message}`,
+      );
     }
   };
 
@@ -749,9 +780,11 @@ function initializeExtension(
 
   backendManager
     .start(provider)
-    .then(async (started) => {
-      if (!started) {
-        Logger.warn("[Nexus IDE] Backend startup was skipped or aborted.");
+    .then(async (startResult) => {
+      if (!startResult.ok) {
+        Logger.warn(
+          `[Nexus IDE] Backend startup was skipped or aborted (${startResult.reason}): ${startResult.message}`,
+        );
         return;
       }
       if (IS_TEST_MODE) {

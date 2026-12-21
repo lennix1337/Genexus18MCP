@@ -7,6 +7,8 @@
 
 ### Added
 
+- **Nexus IDE interactive preflight setup flow on KB commands.** `BackendManager` now validates `genexus.installationPath` existence on disk before spawning the gateway and returns structured startup results (`untrusted-workspace`, `missing-kb-path`, `invalid-installation-path`, `missing-gateway-binary`, `auto-start-disabled`, `gateway-startup-error`). All five KB explorer commands (`openKb`, `addKbFolder`, `refreshFilesystem`, `repairVirtualFolder`, `refreshTree`) now run an interactive preflight setup flow (workspace trust prompt, KB folder picker with `.gxw` check, and GeneXus installation path picker/settings prompt) and translate startup failures into actionable notifications with Settings and Output Log links, while keeping background activation auto-start silent.
+
 ### Changed
 
 ### Fixed
