@@ -7,6 +7,8 @@
 
 ### Added
 
+- **Nexus IDE `StructureView` and `PropertiesView` dirty tracking, destructive-action guards, filtering, and error rollback.** `StructureView` now tracks dirty state across edits, key toggles, additions, and deletions (`#status` updates to `Unsaved changes`, highlights Save, syncs drafts to the host to toggle a `●` dirty marker on `panel.title`, and supports `Ctrl+S`/`Cmd+S`), enables `retainContextWhenHidden` with a save/discard recovery notification when closing a dirty panel, requires inline confirmation before deleting a non-empty level with single-step inline Undo for any deleted row, replaces raw toolbar emoji with monochrome SVG icons, and displays an empty-filter state with a `Clear filter` button. `PropertiesView` now skips unchanged text-input blurs, supports committing on `Enter`, reverts failed saves to the last confirmed value with an inline row error indicator and assertive live-region announcement, and adds a labeled header property filter with an empty-filter `Clear filter` state.
+
 ### Changed
 
 ### Fixed
