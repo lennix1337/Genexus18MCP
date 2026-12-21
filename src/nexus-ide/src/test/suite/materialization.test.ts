@@ -8,7 +8,10 @@ import {
   GxFileSystemProvider,
   runBoundedTypedQueries,
 } from "../../gxFileSystem";
-import { GxShadowService } from "../../gxShadowService";
+import {
+  DEFAULT_MATERIALIZATION_CONCURRENCY,
+  GxShadowService,
+} from "../../gxShadowService";
 import { GxUriParser } from "../../utils/GxUriParser";
 import { isAbortError } from "../../utils/cancellation";
 
@@ -101,13 +104,15 @@ suite("Bulk full-KB catalog materialization & bounded fallback", () => {
       assert.ok(fs.existsSync(path.join(bulkRoot, "ModuloA", "Procs", "ProcA.gx")));
       assert.ok(fs.existsSync(path.join(bulkRoot, "ModuloB", "Procs", "ProcB.gx")));
 
-      const bulkIndex = JSON.parse(fs.readFileSync(path.join(bulkRoot, ".gx_index.json"), "utf8"));
-      const browseIndex = JSON.parse(fs.readFileSync(path.join(browseRoot, ".gx_index.json"), "utf8"));
-      assert.deepStrictEqual(bulkIndex, browseIndex);
+      const bulkIndexRaw = fs.readFileSync(path.join(bulkRoot, ".gx_index.json"), "utf8");
+      const browseIndexRaw = fs.readFileSync(path.join(browseRoot, ".gx_index.json"), "utf8");
+      assert.strictEqual(bulkIndexRaw, browseIndexRaw, ".gx_index.json must be byte-identical");
+      assert.deepStrictEqual(JSON.parse(bulkIndexRaw), JSON.parse(browseIndexRaw));
 
-      const bulkContainers = JSON.parse(fs.readFileSync(path.join(bulkRoot, ".gx_containers.json"), "utf8"));
-      const browseContainers = JSON.parse(fs.readFileSync(path.join(browseRoot, ".gx_containers.json"), "utf8"));
-      assert.deepStrictEqual(bulkContainers, browseContainers);
+      const bulkContainersRaw = fs.readFileSync(path.join(bulkRoot, ".gx_containers.json"), "utf8");
+      const browseContainersRaw = fs.readFileSync(path.join(browseRoot, ".gx_containers.json"), "utf8");
+      assert.strictEqual(bulkContainersRaw, browseContainersRaw, ".gx_containers.json must be byte-identical");
+      assert.deepStrictEqual(JSON.parse(bulkContainersRaw), JSON.parse(browseContainersRaw));
 
       assert.ok(progressEvents.length > 0);
       assert.strictEqual(progressEvents[progressEvents.length - 1].currentParent, "Complete");
@@ -466,6 +471,263 @@ suite("Bulk full-KB catalog materialization & bounded fallback", () => {
     } finally {
       tokenSource.dispose();
       cleanupTempDir(tokenRoot);
+    }
+  });
+
+  test("materializes asynchronously with cooperative event-loop yielding and zero placeholder hashing", async () => {
+    assert.strictEqual(DEFAULT_MATERIALIZATION_CONCURRENCY, 32);
+
+    const tempRoot = makeTempDir("nexus-ide-async-yield-");
+    const catalogEntries: Array<{
+      name: string;
+      type: string;
+      parent: string;
+      parentPath: string;
+      path: string;
+    }> = [];
+
+    for (let f = 0; f < 30; f++) {
+      const folderName = `Folder_${String(f).padStart(2, "0")}`;
+      catalogEntries.push({
+        name: folderName,
+        type: f % 2 === 0 ? "Module" : "Folder",
+        parent: "Root Module",
+        parentPath: "",
+        path: folderName,
+      });
+      for (let o = 0; o < 20; o++) {
+        const objName = `Proc_${String(f).padStart(2, "0")}_${String(o).padStart(2, "0")}`;
+        catalogEntries.push({
+          name: objName,
+          type: "Procedure",
+          parent: folderName,
+          parentPath: folderName,
+          path: `${folderName}/${objName}`,
+        });
+      }
+    }
+
+    let rememberFileCalls = 0;
+    let textDecoderCalls = 0;
+    const shadowProto = GxShadowService.prototype as unknown as {
+      rememberFile: (...args: unknown[]) => void;
+    };
+    const origRememberFile = shadowProto.rememberFile;
+    const origDecode = TextDecoder.prototype.decode;
+    shadowProto.rememberFile = function (...args: unknown[]) {
+      rememberFileCalls++;
+      return origRememberFile.apply(this, args);
+    };
+    TextDecoder.prototype.decode = function (...args: Parameters<TextDecoder["decode"]>) {
+      textDecoderCalls++;
+      return origDecode.apply(this, args);
+    };
+
+    let heartbeatTicks = 0;
+    let intervalHandle: NodeJS.Timeout | undefined;
+
+    const provider = {
+      listObjects: async () => {
+        // Start heartbeat right as catalog materialization is about to begin so
+        // synchronous materialization would record 0 ticks.
+        intervalHandle = setInterval(() => {
+          heartbeatTicks++;
+        }, 5);
+        return { results: catalogEntries, hasMore: false };
+      },
+      browseObjects: async () => {
+        throw new Error("browseObjects must not be called when full-KB catalog succeeds");
+      },
+    } as unknown as GxFileSystemProvider;
+
+    try {
+      const shadowService = new GxShadowService("http://127.0.0.1:1", tempRoot, {
+        materializationConcurrency: 16,
+      });
+      await shadowService.materializeWorkspaceWithProgress(provider);
+      if (intervalHandle) {
+        clearInterval(intervalHandle);
+        intervalHandle = undefined;
+      }
+
+      assert.ok(
+        heartbeatTicks >= 2,
+        `expected multiple event-loop heartbeat ticks during async materialization, got ${heartbeatTicks}`,
+      );
+      assert.strictEqual(
+        rememberFileCalls,
+        0,
+        `placeholder materialization must not call rememberFile (SHA-256 hashing), got ${rememberFileCalls}`,
+      );
+      assert.strictEqual(
+        textDecoderCalls,
+        0,
+        `placeholder materialization must perform zero TextDecoder.decode calls, got ${textDecoderCalls}`,
+      );
+      assert.strictEqual(
+        ((shadowService as unknown as { _fileHashes: Map<string, string> })._fileHashes).size,
+        0,
+        "_fileHashes must remain reserved for hydrated files",
+      );
+      assert.strictEqual(
+        ((shadowService as unknown as { _fileContentCache: Map<string, string> })._fileContentCache).size,
+        0,
+        "_fileContentCache must remain reserved for hydrated files",
+      );
+
+      const index = JSON.parse(fs.readFileSync(path.join(tempRoot, ".gx_index.json"), "utf8"));
+      assert.strictEqual(index.length, 600);
+      assert.ok(fs.existsSync(path.join(tempRoot, "Folder_00", "Proc_00_00.gx")));
+      assert.ok(fs.existsSync(path.join(tempRoot, "Folder_29", "Proc_29_19.gx")));
+    } finally {
+      if (intervalHandle) {
+        clearInterval(intervalHandle);
+      }
+      shadowProto.rememberFile = origRememberFile;
+      TextDecoder.prototype.decode = origDecode;
+      cleanupTempDir(tempRoot);
+    }
+  });
+
+  test("preserves existing hydrated files via EEXIST and migrates legacy files asynchronously", async () => {
+    const tempRoot = makeTempDir("nexus-ide-eexist-");
+    const hydratedDir = path.join(tempRoot, "ModuloA", "Procs");
+    const hydratedFile = path.join(hydratedDir, "ProcA.gx");
+    const legacyFile = path.join(hydratedDir, "ProcLegacy.prc.gx");
+    const hydratedContent = "// real hydrated procedure\nMsg('keep me')\n";
+    const legacyContent = "// legacy hydrated procedure\nMsg('migrated')\n";
+
+    fs.mkdirSync(hydratedDir, { recursive: true });
+    fs.writeFileSync(hydratedFile, hydratedContent, "utf8");
+    fs.writeFileSync(legacyFile, legacyContent, "utf8");
+
+    const catalogEntries = [
+      { name: "ModuloA", type: "Module", parent: "Root Module", parentPath: "", path: "ModuloA" },
+      { name: "Procs", type: "Folder", parent: "ModuloA", parentPath: "ModuloA", path: "ModuloA/Procs" },
+      { name: "ProcA", type: "Procedure", parent: "Procs", parentPath: "ModuloA/Procs", path: "ModuloA/Procs/ProcA" },
+      { name: "ProcLegacy", type: "Procedure", parent: "Procs", parentPath: "ModuloA/Procs", path: "ModuloA/Procs/ProcLegacy" },
+      { name: "ProcNew", type: "Procedure", parent: "Procs", parentPath: "ModuloA/Procs", path: "ModuloA/Procs/ProcNew" },
+    ];
+
+    const provider = {
+      listObjects: async () => ({ results: catalogEntries, hasMore: false }),
+      browseObjects: async () => {
+        throw new Error("browseObjects must not be called");
+      },
+    } as unknown as GxFileSystemProvider;
+
+    try {
+      const shadowService = new GxShadowService("http://127.0.0.1:1", tempRoot);
+      await shadowService.materializeWorkspaceWithProgress(provider);
+
+      assert.strictEqual(
+        fs.readFileSync(hydratedFile, "utf8"),
+        hydratedContent,
+        "existing hydrated file must not be overwritten by placeholder",
+      );
+      assert.strictEqual(
+        fs.existsSync(legacyFile),
+        false,
+        "legacy suffixed file must be migrated to canonical name",
+      );
+      assert.strictEqual(
+        fs.readFileSync(path.join(hydratedDir, "ProcLegacy.gx"), "utf8"),
+        legacyContent,
+        "migrated legacy file must preserve its hydrated content",
+      );
+      assert.strictEqual(
+        fs.readFileSync(path.join(hydratedDir, "ProcNew.gx"), "utf8"),
+        "// GXMCP_PLACEHOLDER:Procedure:ProcNew:Source\n",
+        "new object must receive placeholder header",
+      );
+    } finally {
+      cleanupTempDir(tempRoot);
+    }
+  });
+
+  test("mid-materialization AbortController.abort() halts file writes promptly and writes no index files", async () => {
+    const tempRoot = makeTempDir("nexus-ide-mid-abort-");
+    const totalObjects = 1200;
+    const catalogEntries: Array<{
+      name: string;
+      type: string;
+      parent: string;
+      parentPath: string;
+      path: string;
+    }> = [];
+
+    for (let f = 0; f < 40; f++) {
+      const folderName = `Folder_${String(f).padStart(2, "0")}`;
+      catalogEntries.push({
+        name: folderName,
+        type: "Folder",
+        parent: "Root Module",
+        parentPath: "",
+        path: folderName,
+      });
+      for (let o = 0; o < 30; o++) {
+        const objName = `Proc_${String(f).padStart(2, "0")}_${String(o).padStart(2, "0")}`;
+        catalogEntries.push({
+          name: objName,
+          type: "Procedure",
+          parent: folderName,
+          parentPath: folderName,
+          path: `${folderName}/${objName}`,
+        });
+      }
+    }
+
+    const controller = new AbortController();
+    let abortTimer: NodeJS.Timeout | undefined;
+    const provider = {
+      listObjects: async () => {
+        abortTimer = setTimeout(() => {
+          controller.abort();
+        }, 10);
+        return { results: catalogEntries, hasMore: false };
+      },
+      browseObjects: async () => {
+        throw new Error("browseObjects must not be called");
+      },
+    } as unknown as GxFileSystemProvider;
+
+    try {
+      const shadowService = new GxShadowService("http://127.0.0.1:1", tempRoot, {
+        materializationConcurrency: 8,
+      });
+      let caught: unknown;
+      try {
+        await shadowService.materializeWorkspaceWithProgress(
+          provider,
+          undefined,
+          controller.signal,
+        );
+      } catch (error) {
+        caught = error;
+      } finally {
+        if (abortTimer) {
+          clearTimeout(abortTimer);
+        }
+      }
+
+      assert.ok(isAbortError(caught), `expected AbortError, got ${String(caught)}`);
+      assert.strictEqual(fs.existsSync(path.join(tempRoot, ".gx_index.json")), false);
+      assert.strictEqual(fs.existsSync(path.join(tempRoot, ".gx_containers.json")), false);
+
+      let createdGxCount = 0;
+      for (const entry of fs.readdirSync(tempRoot, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          createdGxCount += fs
+            .readdirSync(path.join(tempRoot, entry.name))
+            .filter((name) => name.endsWith(".gx")).length;
+        }
+      }
+      assert.ok(
+        createdGxCount < totalObjects,
+        `expected mid-materialization abort to stop before creating all ${totalObjects} files, created ${createdGxCount}`,
+      );
+    } finally {
+      cleanupTempDir(tempRoot);
     }
   });
 });

@@ -30,6 +30,127 @@ const CONTAINER_INDEX_FILE = ".gx_containers.json";
 const DEFAULT_CATALOG_PAGE_SIZE = 500;
 const MIN_CATALOG_PAGE_SIZE = 25;
 const CATALOG_LIST_TIMEOUT_MS = 120000;
+export const DEFAULT_MATERIALIZATION_CONCURRENCY = 32;
+const EVENT_LOOP_YIELD_BUDGET_MS = 4;
+
+export interface GxShadowServiceOptions {
+  materializationConcurrency?: number;
+}
+
+const PATH_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function sortByPathAsync<T extends { path: string }>(
+  entries: readonly T[],
+  signal?: AbortSignal,
+): Promise<T[]> {
+  const result = entries.slice();
+  if (result.length <= 512) {
+    result.sort((a, b) => PATH_COLLATOR.compare(a.path, b.path));
+    return result;
+  }
+
+  let sliceStartedAt = Date.now();
+  const runSize = 256;
+  for (let start = 0; start < result.length; start += runSize) {
+    throwIfCancelled(signal);
+    const end = Math.min(start + runSize, result.length);
+    const slice = result.slice(start, end);
+    slice.sort((a, b) => PATH_COLLATOR.compare(a.path, b.path));
+    for (let i = 0; i < slice.length; i++) {
+      result[start + i] = slice[i];
+    }
+    if (Date.now() - sliceStartedAt >= EVENT_LOOP_YIELD_BUDGET_MS) {
+      await yieldToEventLoop();
+      sliceStartedAt = Date.now();
+    }
+  }
+
+  let src = result;
+  let dst = new Array<T>(result.length);
+  for (let width = runSize; width < result.length; width *= 2) {
+    for (let left = 0; left < result.length; left += width * 2) {
+      throwIfCancelled(signal);
+      const mid = Math.min(left + width, result.length);
+      const right = Math.min(left + width * 2, result.length);
+      let i = left;
+      let j = mid;
+      let k = left;
+      while (i < mid && j < right) {
+        if (PATH_COLLATOR.compare(src[i].path, src[j].path) <= 0) {
+          dst[k++] = src[i++];
+        } else {
+          dst[k++] = src[j++];
+        }
+      }
+      while (i < mid) dst[k++] = src[i++];
+      while (j < right) dst[k++] = src[j++];
+
+      if (Date.now() - sliceStartedAt >= EVENT_LOOP_YIELD_BUDGET_MS) {
+        await yieldToEventLoop();
+        sliceStartedAt = Date.now();
+      }
+    }
+    const tmp = src;
+    src = dst;
+    dst = tmp;
+  }
+
+  return src;
+}
+
+async function stringifyJsonArrayAsync<T>(
+  entries: readonly T[],
+  signal?: AbortSignal,
+): Promise<string> {
+  if (entries.length === 0) {
+    return "[]";
+  }
+
+  const formattedItems = new Array<string>(entries.length);
+  let sliceStartedAt = Date.now();
+  for (let i = 0; i < entries.length; i++) {
+    formattedItems[i] = JSON.stringify(entries[i], null, 2).replace(/^/gm, "  ");
+    if ((i & 127) === 127 && Date.now() - sliceStartedAt >= EVENT_LOOP_YIELD_BUDGET_MS) {
+      throwIfCancelled(signal);
+      await yieldToEventLoop();
+      sliceStartedAt = Date.now();
+    }
+  }
+
+  return `[\n${formattedItems.join(",\n")}\n]`;
+}
+
+async function runBoundedTasks<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (items.length === 0) {
+    throwIfCancelled(signal);
+    return;
+  }
+
+  const workerCount = Math.min(Math.max(1, Math.floor(concurrency)), items.length);
+  let nextIndex = 0;
+
+  const runWorker = async (): Promise<void> => {
+    while (true) {
+      throwIfCancelled(signal);
+      const currentIndex = nextIndex++;
+      if (currentIndex >= items.length) {
+        return;
+      }
+      await worker(items[currentIndex]);
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+}
 
 type CatalogEntry = {
   name: string;
@@ -74,11 +195,19 @@ export class GxShadowService {
   private _fileHashes = new Map<string, string>();
   private _fileContentCache = new Map<string, string>();
   private readonly MAX_HASHES = 500;
+  private readonly _materializationConcurrency: number;
 
-  constructor(baseUrl: string, shadowRoot?: string) {
+  constructor(baseUrl: string, shadowRoot?: string, options?: GxShadowServiceOptions) {
     this._baseUrl = baseUrl;
     this._gateway = new GxGatewayClient(baseUrl);
     this._shadowRoot = shadowRoot || this.resolveShadowRoot();
+    const configuredConcurrency = options?.materializationConcurrency;
+    this._materializationConcurrency =
+      typeof configuredConcurrency === "number" &&
+      Number.isFinite(configuredConcurrency) &&
+      configuredConcurrency >= 1
+        ? Math.floor(configuredConcurrency)
+        : DEFAULT_MATERIALIZATION_CONCURRENCY;
 
     if (!fs.existsSync(this._shadowRoot)) {
       fs.mkdirSync(this._shadowRoot, { recursive: true });
@@ -225,21 +354,85 @@ export class GxShadowService {
     };
   }
 
+  private async writeAtomicFileAsync(
+    targetPath: string,
+    content: Uint8Array | string,
+  ): Promise<void> {
+    const buffer =
+      typeof content === "string"
+        ? Buffer.from(content, "utf8")
+        : Buffer.from(content);
+
+    const dir = path.dirname(targetPath);
+    await fs.promises.mkdir(dir, { recursive: true });
+
+    const tmpPath = `${targetPath}.tmp`;
+    await fs.promises.writeFile(tmpPath, buffer);
+    await fs.promises.rename(tmpPath, targetPath);
+  }
+
+  private async writeTrackedFileAsync(
+    shadowPath: string,
+    content: Uint8Array | string,
+  ): Promise<void> {
+    const buffer =
+      typeof content === "string"
+        ? Buffer.from(content, "utf8")
+        : Buffer.from(content);
+
+    this.rememberFile(shadowPath, buffer);
+    await this.writeAtomicFileAsync(shadowPath, buffer);
+  }
+
+  private async writePlaceholderFile(filePath: string, content: string): Promise<void> {
+    try {
+      await fs.promises.writeFile(filePath, content, { encoding: "utf8", flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
+        return;
+      }
+      throw error;
+    }
+  }
+
   private writeMirrorIndex(entries: MirrorIndexEntry[]): void {
     const indexPath = this.getIndexPath();
     const sorted = entries
       .slice()
-      .sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: "base" }));
+      .sort((a, b) => PATH_COLLATOR.compare(a.path, b.path));
     this.writeTrackedFile(indexPath, JSON.stringify(sorted, null, 2));
     GxUriParser.loadMirrorIndex(this._shadowRoot);
   }
 
-  private writeContainerIndex(entries: ContainerIndexEntry[]): void {
+  private async writeMirrorIndexAsync(
+    entries: MirrorIndexEntry[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const indexPath = this.getIndexPath();
+    const sorted = await sortByPathAsync(entries, signal);
+    const serialized = await stringifyJsonArrayAsync(sorted, signal);
+    throwIfCancelled(signal);
+    await this.writeAtomicFileAsync(indexPath, serialized);
+    GxUriParser.clearMirrorIndex();
+    let sliceStartedAt = Date.now();
+    for (let i = 0; i < sorted.length; i++) {
+      GxUriParser.registerMirrorEntry(sorted[i]);
+      if ((i & 255) === 255 && Date.now() - sliceStartedAt >= EVENT_LOOP_YIELD_BUDGET_MS) {
+        await yieldToEventLoop();
+        sliceStartedAt = Date.now();
+      }
+    }
+  }
+
+  private async writeContainerIndexAsync(
+    entries: ContainerIndexEntry[],
+    signal?: AbortSignal,
+  ): Promise<void> {
     const indexPath = this.getContainerIndexPath();
-    const sorted = entries
-      .slice()
-      .sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: "base" }));
-    this.writeTrackedFile(indexPath, JSON.stringify(sorted, null, 2));
+    const sorted = await sortByPathAsync(entries, signal);
+    const serialized = await stringifyJsonArrayAsync(sorted, signal);
+    throwIfCancelled(signal);
+    await this.writeAtomicFileAsync(indexPath, serialized);
   }
 
   private hasContainerIndex(): boolean {
@@ -324,6 +517,103 @@ export class GxShadowService {
         }
 
         fs.unlinkSync(legacyPath);
+      }
+    }
+
+    return canonicalPath;
+  }
+
+  private async listExistingDirEntries(dirPath: string): Promise<Set<string>> {
+    try {
+      const names = await fs.promises.readdir(dirPath);
+      return new Set(names.map((name) => name.toLowerCase()));
+    } catch {
+      return new Set<string>();
+    }
+  }
+
+  private async resolveCanonicalShadowPathAsync(
+    targetDir: string,
+    obj: { name: string; type: string },
+    part = "Source",
+    existingDirEntries: Set<string> | null = null,
+  ): Promise<string | null> {
+    const relativeDir = path.relative(this._shadowRoot, targetDir);
+    const canonicalName = this.getObjectFileName(obj, part);
+    const canonicalPath = GxUriParser.resolveWithinRoot(
+      this._shadowRoot,
+      relativeDir,
+      canonicalName,
+    );
+    if (!canonicalPath) {
+      Logger.warn(
+        `[GxShadow] Rejected unsafe canonical shadow path for ${obj.type}:${obj.name} (part=${part}).`,
+      );
+      return null;
+    }
+
+    if (!existingDirEntries || existingDirEntries.size === 0) {
+      return canonicalPath;
+    }
+
+    const legacyName = this.getLegacyObjectFileName(obj, part);
+    if (!legacyName || !existingDirEntries.has(legacyName.toLowerCase())) {
+      return canonicalPath;
+    }
+
+    const legacyPath = GxUriParser.resolveWithinRoot(
+      this._shadowRoot,
+      relativeDir,
+      legacyName,
+    );
+    if (!legacyPath) {
+      return canonicalPath;
+    }
+
+    const canonicalExists = existingDirEntries.has(canonicalName.toLowerCase());
+    if (!canonicalExists) {
+      try {
+        await fs.promises.rename(legacyPath, canonicalPath);
+        existingDirEntries.delete(legacyName.toLowerCase());
+        existingDirEntries.add(canonicalName.toLowerCase());
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw error;
+        }
+      }
+      return canonicalPath;
+    }
+
+    try {
+      const [canonicalContent, legacyContent] = await Promise.all([
+        fs.promises.readFile(canonicalPath, "utf8"),
+        fs.promises.readFile(legacyPath, "utf8"),
+      ]);
+      const canonicalIsPlaceholder = canonicalContent.startsWith(PLACEHOLDER_PREFIX);
+      const legacyIsPlaceholder = legacyContent.startsWith(PLACEHOLDER_PREFIX);
+
+      let preferredContent = canonicalContent;
+      if (canonicalIsPlaceholder && !legacyIsPlaceholder) {
+        preferredContent = legacyContent;
+      } else if (!legacyIsPlaceholder) {
+        const [canonicalStat, legacyStat] = await Promise.all([
+          fs.promises.stat(canonicalPath),
+          fs.promises.stat(legacyPath),
+        ]);
+        if (legacyStat.mtimeMs > canonicalStat.mtimeMs) {
+          preferredContent = legacyContent;
+        }
+      }
+
+      if (preferredContent !== canonicalContent) {
+        await this.writeTrackedFileAsync(canonicalPath, preferredContent);
+      }
+
+      await fs.promises.unlink(legacyPath);
+      existingDirEntries.delete(legacyName.toLowerCase());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw error;
       }
     }
 
@@ -654,8 +944,9 @@ export class GxShadowService {
         }
 
         let pageAdded = 0;
-        for (const rawEntry of results) {
-          const entry = this.normalizeCatalogEntry(rawEntry);
+        let normalizeSliceStart = Date.now();
+        for (let i = 0; i < results.length; i++) {
+          const entry = this.normalizeCatalogEntry(results[i]);
           if (!entry) {
             continue;
           }
@@ -666,6 +957,11 @@ export class GxShadowService {
           seenKeys.add(key);
           collected.push(entry);
           pageAdded++;
+          if ((i & 255) === 255 && Date.now() - normalizeSliceStart >= EVENT_LOOP_YIELD_BUDGET_MS) {
+            throwIfCancelled(signal);
+            await yieldToEventLoop();
+            normalizeSliceStart = Date.now();
+          }
         }
 
         Logger.info(
@@ -724,15 +1020,16 @@ export class GxShadowService {
     return collected;
   }
 
-  private materializeFromCatalog(
+  private async materializeFromCatalog(
     catalogEntries: CatalogEntry[],
     indexEntries: MirrorIndexEntry[],
     containerEntries: ContainerIndexEntry[],
     onDirectoryCreated: (label: string) => void,
     onFilePrepared: (label: string) => void,
     reportProgress: (currentParent: string) => void,
+    rootWasCreated: boolean,
     signal?: AbortSignal,
-  ): void {
+  ): Promise<void> {
     const childrenByParent = new Map<string, CatalogEntry[]>();
     const knownContainerPaths = new Set<string>([""]);
 
@@ -746,16 +1043,29 @@ export class GxShadowService {
       bucket.push(entry);
     };
 
-    for (const entry of catalogEntries) {
+    let sliceStartedAt = Date.now();
+    for (let i = 0; i < catalogEntries.length; i++) {
+      const entry = catalogEntries[i];
       if (entry.type === "Folder" || entry.type === "Module") {
         knownContainerPaths.add(entry.path.toLowerCase());
       }
       addChild(entry);
+      if ((i & 511) === 511 && Date.now() - sliceStartedAt >= EVENT_LOOP_YIELD_BUDGET_MS) {
+        throwIfCancelled(signal);
+        await yieldToEventLoop();
+        sliceStartedAt = Date.now();
+      }
     }
 
     // Ensure every referenced parentPath has an ancestor chain from root so no
     // leaf objects are silently orphaned if the catalog omits an intermediate Folder.
-    for (const entry of catalogEntries) {
+    for (let i = 0; i < catalogEntries.length; i++) {
+      const entry = catalogEntries[i];
+      if ((i & 511) === 511 && Date.now() - sliceStartedAt >= EVENT_LOOP_YIELD_BUDGET_MS) {
+        throwIfCancelled(signal);
+        await yieldToEventLoop();
+        sliceStartedAt = Date.now();
+      }
       if (!entry.parentPath) {
         continue;
       }
@@ -777,13 +1087,34 @@ export class GxShadowService {
       }
     }
 
+    type ContainerTask = {
+      dirPath: string;
+      label: string;
+    };
+
+    type FileTask = {
+      parentDir: string;
+      child: CatalogEntry;
+      progressLabel: string;
+    };
+
     const visitedChildGroups = new Set<string>();
+    const containerLevels: ContainerTask[][] = [];
+    const fileTasks: FileTask[] = [];
 
-    const walkCatalog = (parentPath: string, parentDir: string) => {
+    const planCatalog = async (
+      parentPath: string,
+      parentDir: string,
+      depth: number,
+    ): Promise<void> => {
       throwIfCancelled(signal);
-      const progressLabel = parentPath || ROOT_PARENT_NAME;
-      reportProgress(progressLabel);
+      if (Date.now() - sliceStartedAt >= EVENT_LOOP_YIELD_BUDGET_MS) {
+        await yieldToEventLoop();
+        throwIfCancelled(signal);
+        sliceStartedAt = Date.now();
+      }
 
+      const progressLabel = parentPath || ROOT_PARENT_NAME;
       const parentKey = parentPath.toLowerCase();
       if (visitedChildGroups.has(parentKey)) {
         return;
@@ -795,8 +1126,6 @@ export class GxShadowService {
       const siblingNames = new Set<string>();
 
       for (const child of children) {
-        throwIfCancelled(signal);
-
         if (child.type === "Folder" || child.type === "Module") {
           const displayName = this.getContainerDisplayName(
             child.name,
@@ -816,30 +1145,103 @@ export class GxShadowService {
             path: this.toRelativeShadowPath(nextDir),
             parentPath: child.parentPath,
           });
-          if (!fs.existsSync(nextDir)) {
-            fs.mkdirSync(nextDir, { recursive: true });
-            onDirectoryCreated(child.path || child.name);
+          let levelBucket = containerLevels[depth];
+          if (!levelBucket) {
+            levelBucket = [];
+            containerLevels[depth] = levelBucket;
           }
-          walkCatalog(child.path || child.name, nextDir);
+          levelBucket.push({
+            dirPath: nextDir,
+            label: child.path || child.name,
+          });
+          await planCatalog(child.path || child.name, nextDir, depth + 1);
           continue;
         }
 
-        const filePath = this.resolveCanonicalShadowPath(parentDir, child);
-        if (!filePath) {
-          Logger.warn(
-            `[GxShadow] Rejected unsafe shadow path for ${child.type}:${child.name} during materialization; skipping.`,
-          );
-          continue;
-        }
-        if (!fs.existsSync(filePath)) {
-          this.writeTrackedFile(filePath, this.buildPlaceholder(child));
-        }
-        indexEntries.push(this.buildIndexEntry(filePath, child));
-        onFilePrepared(progressLabel);
+        fileTasks.push({
+          parentDir,
+          child,
+          progressLabel,
+        });
       }
     };
 
-    walkCatalog("", this._shadowRoot);
+    reportProgress(ROOT_PARENT_NAME);
+    await planCatalog("", this._shadowRoot, 0);
+
+    // Track whether each directory was newly created (guaranteed empty -> no legacy files)
+    // or pre-existing (needs a single async readdir if it receives file writes).
+    const newlyCreatedDirs = new Set<string>();
+    if (rootWasCreated) {
+      newlyCreatedDirs.add(this._shadowRoot);
+    }
+
+    for (const level of containerLevels) {
+      if (!level || level.length === 0) {
+        continue;
+      }
+      await runBoundedTasks(
+        level,
+        this._materializationConcurrency,
+        async (task) => {
+          throwIfCancelled(signal);
+          const created = await fs.promises.mkdir(task.dirPath, { recursive: true });
+          if (created !== undefined) {
+            newlyCreatedDirs.add(task.dirPath);
+            onDirectoryCreated(task.label);
+          }
+        },
+        signal,
+      );
+    }
+
+    const existingDirsWithFiles = new Set<string>();
+    for (const task of fileTasks) {
+      if (!newlyCreatedDirs.has(task.parentDir)) {
+        existingDirsWithFiles.add(task.parentDir);
+      }
+    }
+
+    const existingDirEntriesByDir = new Map<string, Set<string>>();
+    if (existingDirsWithFiles.size > 0) {
+      await runBoundedTasks(
+        Array.from(existingDirsWithFiles),
+        this._materializationConcurrency,
+        async (dirPath) => {
+          throwIfCancelled(signal);
+          existingDirEntriesByDir.set(dirPath, await this.listExistingDirEntries(dirPath));
+        },
+        signal,
+      );
+    }
+
+    await runBoundedTasks(
+      fileTasks,
+      this._materializationConcurrency,
+      async (task) => {
+        throwIfCancelled(signal);
+        const existingEntries = newlyCreatedDirs.has(task.parentDir)
+          ? null
+          : (existingDirEntriesByDir.get(task.parentDir) ?? null);
+        const filePath = await this.resolveCanonicalShadowPathAsync(
+          task.parentDir,
+          task.child,
+          "Source",
+          existingEntries,
+        );
+        if (!filePath) {
+          Logger.warn(
+            `[GxShadow] Rejected unsafe shadow path for ${task.child.type}:${task.child.name} during materialization; skipping.`,
+          );
+          return;
+        }
+        throwIfCancelled(signal);
+        await this.writePlaceholderFile(filePath, this.buildPlaceholder(task.child));
+        indexEntries.push(this.buildIndexEntry(filePath, task.child));
+        onFilePrepared(task.progressLabel);
+      },
+      signal,
+    );
   }
 
   public async materializeWorkspaceWithProgress(
@@ -876,7 +1278,11 @@ export class GxShadowService {
         }
       };
 
-      const walk = async (parentPath: string, parentDir: string) => {
+      const walk = async (
+        parentPath: string,
+        parentDir: string,
+        dirWasCreated: boolean,
+      ) => {
         throwIfCancelled(signal);
         const progressLabel = parentPath || ROOT_PARENT_NAME;
         reportProgress(progressLabel);
@@ -893,6 +1299,16 @@ export class GxShadowService {
           );
         }
         const siblingNames = new Set<string>();
+        const containerChildren: Array<{
+          childPath: string;
+          nextDir: string;
+        }> = [];
+        const fileChildren: Array<{
+          name: string;
+          type: string;
+          parentPath?: string;
+          path?: string;
+        }> = [];
 
         for (const child of children) {
           throwIfCancelled(signal);
@@ -917,48 +1333,77 @@ export class GxShadowService {
               path: this.toRelativeShadowPath(nextDir),
               parentPath: child.parentPath,
             });
-            if (!fs.existsSync(nextDir)) {
-              fs.mkdirSync(nextDir, { recursive: true });
-              onDirectoryCreated(child.path || child.name);
-            }
-            await walk(child.path || child.name, nextDir);
+            containerChildren.push({
+              childPath: child.path || child.name,
+              nextDir,
+            });
             continue;
           }
 
-          const filePath = this.resolveCanonicalShadowPath(parentDir, child);
-          if (!filePath) {
-            Logger.warn(
-              `[GxShadow] Rejected unsafe shadow path for ${child.type}:${child.name} during materialization; skipping.`,
-            );
-            continue;
+          fileChildren.push(child);
+        }
+
+        if (fileChildren.length > 0) {
+          const existingEntries = dirWasCreated
+            ? null
+            : await this.listExistingDirEntries(parentDir);
+
+          await runBoundedTasks(
+            fileChildren,
+            this._materializationConcurrency,
+            async (child) => {
+              throwIfCancelled(signal);
+              const filePath = await this.resolveCanonicalShadowPathAsync(
+                parentDir,
+                child,
+                "Source",
+                existingEntries,
+              );
+              if (!filePath) {
+                Logger.warn(
+                  `[GxShadow] Rejected unsafe shadow path for ${child.type}:${child.name} during materialization; skipping.`,
+                );
+                return;
+              }
+              throwIfCancelled(signal);
+              await this.writePlaceholderFile(filePath, this.buildPlaceholder(child));
+              indexEntries.push(this.buildIndexEntry(filePath, child));
+              onFilePrepared(progressLabel);
+            },
+            signal,
+          );
+        }
+
+        for (const container of containerChildren) {
+          throwIfCancelled(signal);
+          const created = await fs.promises.mkdir(container.nextDir, { recursive: true });
+          const nextWasCreated = created !== undefined;
+          if (nextWasCreated) {
+            onDirectoryCreated(container.childPath);
           }
-          if (!fs.existsSync(filePath)) {
-            this.writeTrackedFile(filePath, this.buildPlaceholder(child));
-          }
-          indexEntries.push(this.buildIndexEntry(filePath, child));
-          onFilePrepared(progressLabel);
+          await walk(container.childPath, container.nextDir, nextWasCreated);
         }
       };
 
-      if (!fs.existsSync(this._shadowRoot)) {
-        fs.mkdirSync(this._shadowRoot, { recursive: true });
-      }
+      const createdRoot = await fs.promises.mkdir(this._shadowRoot, { recursive: true });
+      const rootWasCreated = createdRoot !== undefined;
 
       const catalogEntries = await this.tryFetchFullCatalog(provider, reportProgress, signal);
       throwIfCancelled(signal);
 
       if (catalogEntries) {
-        this.materializeFromCatalog(
+        await this.materializeFromCatalog(
           catalogEntries,
           indexEntries,
           containerEntries,
           onDirectoryCreated,
           onFilePrepared,
           reportProgress,
+          rootWasCreated,
           signal,
         );
       } else {
-        await walk("", this._shadowRoot);
+        await walk("", this._shadowRoot, rootWasCreated);
       }
 
       throwIfCancelled(signal);
@@ -967,8 +1412,8 @@ export class GxShadowService {
           "Materialization produced 0 entries. Mirror index was not written to avoid a false-ready state.",
         );
       }
-      this.writeMirrorIndex(indexEntries);
-      this.writeContainerIndex(containerEntries);
+      await this.writeMirrorIndexAsync(indexEntries, signal);
+      await this.writeContainerIndexAsync(containerEntries, signal);
       reportProgress("Complete");
     } finally {
       dispose();
