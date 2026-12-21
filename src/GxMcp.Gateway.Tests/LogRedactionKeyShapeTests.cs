@@ -1,3 +1,4 @@
+using GxMcp.Common;
 using Xunit;
 
 namespace GxMcp.Gateway.Tests

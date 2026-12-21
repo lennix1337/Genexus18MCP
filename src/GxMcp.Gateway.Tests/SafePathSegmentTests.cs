@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using GxMcp.Common;
 using GxMcp.Gateway;
 using Xunit;
 

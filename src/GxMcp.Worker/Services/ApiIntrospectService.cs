@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using GxMcp.Common;
 using GxMcp.Worker.Models;
 using GxMcp.Worker.Helpers;
 using GeneXusApi = Artech.Architecture.Common.Objects.KBObject;
