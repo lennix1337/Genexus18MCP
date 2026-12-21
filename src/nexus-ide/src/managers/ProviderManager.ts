@@ -97,6 +97,11 @@ export class ProviderManager {
         AUTO_FIX_PREVIEW_SCHEME,
         this.autoFixPreviewProvider,
       ),
+      vscode.workspace.onDidCloseTextDocument((doc) => {
+        if (doc.uri.scheme === AUTO_FIX_PREVIEW_SCHEME) {
+          this.autoFixPreviewProvider.delete(doc.uri);
+        }
+      }),
     );
   }
 
