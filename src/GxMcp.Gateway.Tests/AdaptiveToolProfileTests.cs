@@ -10,11 +10,7 @@ using Xunit;
 
 namespace GxMcp.Gateway.Tests
 {
-    // GXMCP_PROFILE is process-wide, so the end-to-end tests run alone.
-    [CollectionDefinition("AdaptiveProfileEnvironment", DisableParallelization = true)]
-    public sealed class AdaptiveProfileEnvironmentDefinition { }
-
-    [Collection("AdaptiveProfileEnvironment")]
+    [Collection("Gateway route state")]
     public class AdaptiveToolProfileTests
     {
         private static JArray Tools()
@@ -79,10 +75,76 @@ namespace GxMcp.Gateway.Tests
         }
 
         [Fact]
-        public async Task ToolsList_DefaultAndOtherProfiles_DoNotContainTheMetaTool()
+        public async Task ToolsList_DefaultProfile_IsAdaptiveWithCorePlusMetaTool()
         {
-            var response = await Rpc("tools/list", "adaptive-default-" + Guid.NewGuid().ToString("N"));
-            Assert.DoesNotContain(AdaptiveTools.MetaToolName, ListedNames(response));
+            string? previous = Environment.GetEnvironmentVariable("GXMCP_PROFILE");
+            Environment.SetEnvironmentVariable("GXMCP_PROFILE", null);
+            try
+            {
+                Assert.Equal(AdaptiveTools.ProfileName, new ServerConfig().ToolProfile);
+                Assert.Equal(AdaptiveTools.ProfileName, ToolProfileFilter.ResolveActiveProfile(null));
+                Assert.Equal(AdaptiveTools.ProfileName, ToolProfileFilter.ResolveActiveProfile(string.Empty));
+
+                var response = await Rpc("tools/list", "adaptive-default-" + Guid.NewGuid().ToString("N"));
+                var result = Assert.IsType<JObject>(response?["result"]);
+                var tools = Assert.IsType<JArray>(result["tools"]);
+                var core = Names(ToolProfileFilter.Filter(Tools(), "core")).OrderBy(n => n, StringComparer.Ordinal);
+
+                Assert.Equal(17, tools.Count);
+                Assert.Equal(core.Append(AdaptiveTools.MetaToolName), ListedNames(response));
+                Assert.Equal(AdaptiveTools.ProfileName, result["profile"]?.ToString());
+
+                // Verify compact default payload size (26,321 wire bytes / 24,050 model-visible bytes).
+                int wireBytes = System.Text.Encoding.UTF8.GetByteCount(tools.ToString(Formatting.None));
+                var modelVisible = new JArray(tools.OfType<JObject>().Select(t =>
+                {
+                    var v = new JObject { ["name"] = t["name"], ["description"] = t["description"] };
+                    if (t["inputSchema"] != null) v["inputSchema"] = t["inputSchema"];
+                    return v;
+                }));
+                int modelVisibleBytes = System.Text.Encoding.UTF8.GetByteCount(modelVisible.ToString(Formatting.None));
+                Assert.True(wireBytes < 35_000, $"Default adaptive tools/list wire bytes grew unexpectedly: {wireBytes}");
+                Assert.True(modelVisibleBytes < 30_000, $"Default adaptive tools/list model-visible bytes grew unexpectedly: {modelVisibleBytes}");
+
+                // Non-core published tools remain directly callable without ToolNotInProfile errors.
+                string defaultProfile = ToolProfileFilter.ResolveActiveProfile(null);
+                Assert.Null(ToolProfileFilter.GetToolNotInProfileError(defaultProfile, "genexus_wwp"));
+                Assert.Null(ToolProfileFilter.GetToolNotInProfileError(defaultProfile, "genexus_db"));
+                Assert.Null(ToolProfileFilter.GetToolNotInProfileError(defaultProfile, "genexus_transfer"));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("GXMCP_PROFILE", previous);
+            }
+        }
+
+        [Theory]
+        [InlineData("all")]
+        [InlineData("core")]
+        [InlineData("standard")]
+        public async Task ToolsList_NonAdaptiveProfiles_DoNotContainTheMetaTool(string profile)
+        {
+            string? previous = Environment.GetEnvironmentVariable("GXMCP_PROFILE");
+            Environment.SetEnvironmentVariable("GXMCP_PROFILE", profile);
+            try
+            {
+                var response = await Rpc("tools/list", "non-adaptive-" + profile + "-" + Guid.NewGuid().ToString("N"));
+                var tools = Assert.IsType<JArray>(response?["result"]?["tools"]);
+                Assert.DoesNotContain(AdaptiveTools.MetaToolName, ListedNames(response));
+
+                if (profile == "all")
+                {
+                    Assert.Equal(60, tools.Count);
+                    var edit = Assert.Single(tools.OfType<JObject>(), t => t["name"]?.ToString() == "genexus_edit");
+                    Assert.True(((JObject)edit["inputSchema"]!["properties"]!).ContainsKey("forceWrite"));
+                    var lifecycle = Assert.Single(tools.OfType<JObject>(), t => t["name"]?.ToString() == "genexus_lifecycle");
+                    Assert.NotNull(lifecycle["_meta"]?["gxmcp/actionEffects"]);
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("GXMCP_PROFILE", previous);
+            }
         }
 
         [Fact]

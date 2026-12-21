@@ -758,9 +758,9 @@ namespace GxMcp.Gateway
         public int MaxOpenKbs { get; set; } = 3;
         /// <summary>
         /// Active tool profile to gate tool surface (all, core, adaptive, authoring, devops, ui, db).
-        /// Can be overridden via GXMCP_PROFILE environment variable. Default: all.
+        /// Can be overridden via GXMCP_PROFILE environment variable. Default: adaptive.
         /// </summary>
-        public string ToolProfile { get; set; } = "all";
+        public string ToolProfile { get; set; } = "adaptive";
         /// <summary>
         /// Emit the MCP-standard `structuredContent` field on tool results. It duplicates
         /// the entire JSON payload already serialized in `content[0].text`, roughly

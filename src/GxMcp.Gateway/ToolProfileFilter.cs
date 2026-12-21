@@ -159,7 +159,7 @@ namespace GxMcp.Gateway
                 return configuredProfile.Trim().ToLowerInvariant();
             }
 
-            return "all";
+            return AdaptiveTools.ProfileName;
         }
 
         public static JArray Filter(JArray tools, string? profile)

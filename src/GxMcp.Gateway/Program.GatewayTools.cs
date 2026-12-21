@@ -32,11 +32,17 @@ namespace GxMcp.Gateway
 
         private static void ValidateKbOpenOverrides(string? driver, string? installationPath, string? major)
         {
+            ValidateKbOpenOverrides(driver, installationPath, major, _activeConfig);
+        }
+
+        internal static string? ValidateKbOpenOverrides(string? driver, string? installationPath, string? major, Configuration? config)
+        {
             if (!string.IsNullOrWhiteSpace(driver) && !KbDriverProfiles.Contains(driver.Trim()))
                 throw new ArgumentException($"Unsupported KB driver '{driver}'. Use native-sdk, dotnet-reflection, or com-gxpublic.");
 
-            if (!string.IsNullOrWhiteSpace(installationPath) && !Directory.Exists(installationPath.Trim()))
-                throw new ArgumentException($"KB installationPath does not exist: {installationPath}");
+            string? canonicalInstallationPath = null;
+            if (!string.IsNullOrWhiteSpace(installationPath))
+                canonicalInstallationPath = InstallationRootPolicy.ValidateOverride(installationPath, config);
 
             if (!string.IsNullOrWhiteSpace(major) && !GeneXusVersionCatalog.IsSupportedOrLegacy(major.Trim()))
                 throw new ArgumentException($"KB major '{major}' is outside the compatibility catalog.");
@@ -48,28 +54,35 @@ namespace GxMcp.Gateway
             {
                 throw new ArgumentException($"KB driver '{driver}' does not match catalog major '{major}' (expected '{expectedDriver}').");
             }
+
+            return canonicalInstallationPath;
         }
 
         private static KbHandle ApplyKbOpenOverrides(KbHandle handle, JObject? args)
         {
+            return ApplyKbOpenOverrides(handle, args, _activeConfig);
+        }
+
+        internal static KbHandle ApplyKbOpenOverrides(KbHandle handle, JObject? args, Configuration? config)
+        {
             string? driver = args?["driver"]?.ToString();
             string? installationPath = args?["installationPath"]?.ToString();
             string? major = args?["major"]?.ToString();
-            ValidateKbOpenOverrides(driver, installationPath, major);
+            string? canonicalInstallationPath = ValidateKbOpenOverrides(driver, installationPath, major, config);
             if (!string.IsNullOrWhiteSpace(driver)
                 && !string.Equals(driver, "native-sdk", StringComparison.OrdinalIgnoreCase)
-                && string.IsNullOrWhiteSpace(installationPath)
+                && string.IsNullOrWhiteSpace(canonicalInstallationPath)
                 && string.IsNullOrWhiteSpace(handle.InstallationPath))
             {
                 throw new ArgumentException($"KB driver '{driver}' requires installationPath so this KB does not inherit the global GeneXus installation.");
             }
-            if (string.IsNullOrWhiteSpace(driver) && string.IsNullOrWhiteSpace(installationPath) && string.IsNullOrWhiteSpace(major))
+            if (string.IsNullOrWhiteSpace(driver) && string.IsNullOrWhiteSpace(canonicalInstallationPath) && string.IsNullOrWhiteSpace(major))
                 return handle;
 
             return new KbHandle(
                 handle.Alias,
                 handle.Path,
-                installationPath ?? handle.InstallationPath,
+                canonicalInstallationPath ?? handle.InstallationPath,
                 driver ?? handle.Driver,
                 major ?? handle.Major);
         }
@@ -679,6 +692,17 @@ namespace GxMcp.Gateway
                         }
                         case "create":
                         {
+                            if (ReadOnlyMode.FromEnvironment().Refuses("genexus_kb", args))
+                            {
+                                return BuildToolTextResponse(
+                                    idToken,
+                                    ReadOnlyMode.BuildRefusal("genexus_kb"),
+                                    isError: true,
+                                    "genexus_kb",
+                                    args,
+                                    payloadOwned: true);
+                            }
+
                             var options = new KbCreateHelper.CreateOptions
                             {
                                 Path = args?["path"]?.ToString() ?? string.Empty,
@@ -695,6 +719,48 @@ namespace GxMcp.Gateway
                                 Persist = args?["persist"]?.Value<bool?>() ?? false,
                                 DryRun = args?["dryRun"]?.Value<bool?>() ?? false
                             };
+
+                            if (_activeConfig?.Server?.OpenOnlyConfiguredKbs == true)
+                            {
+                                return BuildToolTextResponse(
+                                    idToken,
+                                    KbAccessPolicy.BuildOpenOnlyConfiguredKbsError(
+                                        _activeConfig,
+                                        requestedPath: string.IsNullOrWhiteSpace(options.Path) ? null : options.Path,
+                                        requestedAlias: options.Alias),
+                                    isError: true,
+                                    "genexus_kb",
+                                    args,
+                                    payloadOwned: true);
+                            }
+
+                            if (!options.DryRun)
+                            {
+                                var writeAllowlist = WriteKbAllowlist.FromEnvironment();
+                                if (writeAllowlist.IsConfigured)
+                                {
+                                    string targetPathForPolicy = options.Path?.Trim() ?? string.Empty;
+                                    if (!string.IsNullOrWhiteSpace(targetPathForPolicy) && Path.IsPathFullyQualified(targetPathForPolicy))
+                                    {
+                                        try { targetPathForPolicy = Path.GetFullPath(targetPathForPolicy); }
+                                        catch { }
+                                    }
+
+                                    if (!writeAllowlist.Allows(targetPathForPolicy))
+                                    {
+                                        return BuildToolTextResponse(
+                                            idToken,
+                                            WriteKbAllowlist.BuildRefusal(
+                                                "genexus_kb",
+                                                string.IsNullOrWhiteSpace(targetPathForPolicy) ? "(no path specified)" : targetPathForPolicy,
+                                                writeAllowlist.Raw),
+                                            isError: true,
+                                            "genexus_kb",
+                                            args,
+                                            payloadOwned: true);
+                                    }
+                                }
+                            }
 
                             payload = await KbCreateHelper.CreateKbAsync(
                                 options,

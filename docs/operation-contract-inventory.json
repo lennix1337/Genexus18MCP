@@ -1809,7 +1809,7 @@
             "dependents",
             "collections"
           ],
-          "previewSupported": false
+          "previewSupported": true
         }
       ],
       "inputExamples": 0,

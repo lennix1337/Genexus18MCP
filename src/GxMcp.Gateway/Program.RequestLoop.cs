@@ -136,7 +136,8 @@ namespace GxMcp.Gateway
                 && AdaptiveTools.IsAdaptive(ToolProfileFilter.ResolveActiveProfile(_activeConfig?.Server?.ToolProfile)))
             {
                 var adaptiveList = McpRouter.BuildAdaptiveToolsList(
-                    sessionContextEnabled ? AdaptiveToolSessions.EnabledGroups(sessionId) : Array.Empty<string>());
+                    sessionContextEnabled ? AdaptiveToolSessions.EnabledGroups(sessionId) : Array.Empty<string>(),
+                    sessionScoped: sessionContextEnabled);
                 return new JObject { ["jsonrpc"] = "2.0", ["id"] = idToken?.DeepClone(),
                     ["result"] = McpFileUploadsProtocol.ProjectToolsList(request, adaptiveList) };
             }

@@ -11,15 +11,16 @@ export const CONFIG_INSTALL_PATH = "installationPath";
 export const DEFAULT_MCP_PORT = 5000;
 export const DEFAULT_STATUS_BAR_TIMEOUT = 5000;
 export const DEFAULT_GATEWAY_TIMEOUT = 600000; // 10 minutes
-export const DISCOVERY_DELAY = 5000;
 export const HEALTH_CHECK_INTERVAL = 10000;
 export const HEALTH_CHECK_TIMEOUT = 5000;
 export const HEALTH_CHECK_TIMEOUT_INDEXING = 15000;
 
-// Command and View IDs
+// Command, View, and MCP Provider IDs
 export const COMMAND_PREFIX = "nexus-ide";
 export const VIEW_EXPLORER = "genexusExplorer";
 export const VIEW_ACTIONS = "genexusActions";
+export const MCP_SERVER_PROVIDER_ID = "genexus-mcp";
+export const MCP_SERVER_LABEL = "GeneXus MCP";
 
 // State keys
 export const STATE_KEY_FOLDER_ADDED = "genexus.kbFolderAdded_V6";

@@ -296,7 +296,8 @@ namespace GxMcp.Gateway
             "genexus_workwith:add_filter_attribute",
             "genexus_workwith:remove_filter_attribute",
             "genexus_generator_reference:add",
-            "genexus_generator_reference:remove"
+            "genexus_generator_reference:remove",
+            "genexus_kb:create"
         };
 
         internal static IReadOnlyCollection<string> ActionTools => ActionContracts.Keys;
@@ -627,8 +628,13 @@ namespace GxMcp.Gateway
             string? action = args["action"]?.ToString();
             if (string.IsNullOrWhiteSpace(action)) return false;
 
-            bool dryRun = args["dryRun"]?.ToObject<bool?>() == true
-                || (args["dryRun"] == null && IsDefaultDryRunRecordAction(toolName, action));
+            JToken? dryRunToken = args["dryRun"];
+            bool dryRun = dryRunToken != null
+                ? (dryRunToken.Type == JTokenType.Boolean
+                    ? dryRunToken.Value<bool>()
+                    : dryRunToken.Type == JTokenType.String
+                        && bool.TryParse(dryRunToken.ToString(), out bool parsed) && parsed)
+                : IsDefaultDryRunRecordAction(toolName, action);
             return ClassifyAction(toolName, action) == OperationKind.Mutating
                 && dryRun
                 && DryRunCapableActions.Contains(toolName + ":" + action);

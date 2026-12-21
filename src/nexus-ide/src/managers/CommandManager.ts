@@ -1,4 +1,3 @@
-import * as path from "path";
 import * as vscode from "vscode";
 import { GxFileSystemProvider, TYPE_SUFFIX } from "../gxFileSystem";
 import { GxTreeProvider, GxTreeItem } from "../gxTreeProvider";
@@ -10,14 +9,31 @@ import { LayoutView } from "../webviews/LayoutView";
 import { HistoryView } from "../webviews/HistoryView";
 import { DiagramView } from "../webviews/DiagramView";
 import { PropertiesView } from "../webviews/PropertiesView";
-import { 
-  GX_SCHEME, 
+import {
+  CONFIG_SECTION,
+  GX_SCHEME,
   DEFAULT_STATUS_BAR_TIMEOUT,
   STATE_KEY_MCP_DISCOVERY,
 } from "../constants";
 
+import { resolveGatewayHttpPort } from "../utils/GatewayConfig";
 import { GxUriParser } from "../utils/GxUriParser";
 import { Logger } from "../utils/Logger";
+
+export function buildCopyMcpConfigSnippet(port: number): string {
+  return JSON.stringify(
+    {
+      servers: {
+        genexus: {
+          type: "http",
+          url: `http://127.0.0.1:${port}/mcp`,
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
 
 type DiscoverySnapshot = {
   tools: any[];
@@ -770,25 +786,14 @@ export class CommandManager {
       ),
 
       vscode.commands.registerCommand("nexus-ide.copyMcpConfig", async () => {
-        const rootPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-        const defaultPath = rootPath
-          ? path.join(rootPath, "publish", "start_mcp.bat")
-          : path.join(this.context.extensionPath, "backend", "start_mcp.bat");
-        const snippet = JSON.stringify(
-          {
-            mcpServers: {
-              genexus18: {
-                command: defaultPath.replace(/\\/g, "\\\\"),
-                args: [],
-              },
-            },
-          },
-          null,
-          2,
+        const port = resolveGatewayHttpPort(
+          this.context.extensionPath,
+          vscode.workspace.getConfiguration(CONFIG_SECTION),
         );
+        const snippet = buildCopyMcpConfigSnippet(port);
         await vscode.env.clipboard.writeText(snippet);
         vscode.window.showInformationMessage(
-          "MCP Configuration snippet for Claude/Cursor copied to clipboard (Local StdIO mode)!",
+          `GeneXus MCP configuration snippet (http://127.0.0.1:${port}/mcp) copied to clipboard!`,
         );
       }),
 

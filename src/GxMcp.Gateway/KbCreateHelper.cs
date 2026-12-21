@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -7,6 +8,8 @@ using System.Text.RegularExpressions;
 using System.Text.Unicode;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml;
+using System.Xml.Linq;
 using GxMcp.Common;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -94,13 +97,43 @@ namespace GxMcp.Gateway
                 ? name.ToLowerInvariant()
                 : options.Alias.Trim().ToLowerInvariant();
 
-            // Resolve SDK path
-            string? sdkPath = ResolveSdkPath(options.SdkPath, options.Major, activeConfig);
+            // Resolve SDK path (rejects untrusted, UNC, or traversal explicit sdkPath even on dryRun)
+            if (!TryResolveSdkPath(
+                options.SdkPath,
+                options.Major,
+                activeConfig,
+                out string? sdkPath,
+                out string? sdkErrorCode,
+                out string? sdkErrorMessage,
+                out string? sdkErrorHint))
+            {
+                return Error(sdkErrorCode!, sdkErrorMessage!, hint: sdkErrorHint);
+            }
+
+            // Validate template path (rejects UNC, relative traversal, or paths outside SDK Templates even on dryRun)
+            string? resolvedTemplatePath = null;
+            if (!string.IsNullOrWhiteSpace(sdkPath))
+            {
+                if (!TryResolveTemplatePath(
+                    sdkPath,
+                    options.Template,
+                    out resolvedTemplatePath,
+                    out string? templateErrorCode,
+                    out string? templateErrorMessage))
+                {
+                    return Error(templateErrorCode!, templateErrorMessage!);
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(options.Template))
+            {
+                if (!ValidateTemplateInputSyntax(options.Template, out string? templateErrorCode, out string? templateErrorMessage))
+                {
+                    return Error(templateErrorCode!, templateErrorMessage!);
+                }
+            }
+
             if (options.DryRun)
             {
-                string? dryRunTemplatePath = string.IsNullOrWhiteSpace(sdkPath)
-                    ? null
-                    : ResolveTemplatePath(sdkPath, options.Template);
                 string? dryRunMsBuildPath = LocateNetFrameworkMsBuild();
                 return new JObject
                 {
@@ -114,7 +147,7 @@ namespace GxMcp.Gateway
                     ["dbName"] = string.IsNullOrWhiteSpace(options.DbName)
                         ? $"gx_kb_{name}"
                         : options.DbName.Trim(),
-                    ["template"] = dryRunTemplatePath,
+                    ["template"] = resolvedTemplatePath,
                     ["sdkPath"] = sdkPath,
                     ["plan"] = new JObject
                     {
@@ -128,7 +161,7 @@ namespace GxMcp.Gateway
                             ? $"gx_kb_{name}"
                             : options.DbName.Trim(),
                         ["dbUser"] = options.DbUser,
-                        ["template"] = dryRunTemplatePath,
+                        ["template"] = resolvedTemplatePath,
                         ["sdkPath"] = sdkPath,
                         ["msbuildPath"] = dryRunMsBuildPath,
                         ["openAfterCreate"] = options.OpenAfterCreate,
@@ -141,7 +174,7 @@ namespace GxMcp.Gateway
             {
                 return Error("SdkNotFound",
                     $"Could not locate a valid GeneXus SDK installation. Tried: '{sdkPath}'.",
-                    hint: "Specify 'sdkPath' (e.g. 'C:\\Program Files (x86)\\GeneXus\\GeneXus18') or 'major' ('16', '17', '18'), or configure GeneXus.InstallationPath in config.json.");
+                    hint: "Specify 'sdkPath' (matching a configured or cataloged GeneXus installation) or 'major' ('16', '17', '18'), or configure GeneXus.InstallationPath in config.json.");
             }
 
             string tasksDll = Path.Combine(sdkPath, "Genexus.MsBuild.Tasks.dll");
@@ -153,7 +186,7 @@ namespace GxMcp.Gateway
             }
 
             // Resolve template
-            string? templatePath = ResolveTemplatePath(sdkPath, options.Template);
+            string? templatePath = resolvedTemplatePath;
             if (string.IsNullOrWhiteSpace(templatePath) || !File.Exists(templatePath))
             {
                 return Error("TemplateNotFound",
@@ -211,20 +244,7 @@ namespace GxMcp.Gateway
             string tempRsp = Path.Combine(Path.GetTempPath(), $"gxmcp_create_kb_{Guid.NewGuid():N}.rsp");
             try
             {
-                string projXml = $@"<Project DefaultTargets=""Create"" xmlns=""http://schemas.microsoft.com/developer/msbuild/2003"">
-  <Import Project=""{targetsFile}"" />
-  <UsingTask AssemblyFile=""{tasksDll}"" TaskName=""Genexus.MsBuild.Tasks.CreateKnowledgeBase"" />
-  <Target Name=""Create"">
-    <CreateKnowledgeBase
-        Directory=""$(KBDirectory)""
-        Template=""$(KBTemplate)""
-        ServerInstance=""$(KBDbServer)""
-        DBName=""$(KBDbName)""
-        UserId=""$(KBDbUser)""
-        Password=""$(KBDbPassword)""
-        IntegratedSecurity=""$(KBIntegratedSecurity)"" />
-  </Target>
-</Project>";
+                string projXml = BuildCreateProjectXml(targetsFile, tasksDll);
                 File.WriteAllText(tempProj, projXml);
 
                 bool integrated = string.IsNullOrWhiteSpace(options.DbUser);
@@ -547,11 +567,232 @@ namespace GxMcp.Gateway
         /// </summary>
         private static readonly Encoding ResponseFileEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
 
-        private static string? ResolveSdkPath(string? explicitPath, string? explicitMajor, Configuration? activeConfig)
+        /// <summary>
+        /// Builds the temporary MSBuild project XML using <see cref="XDocument"/> and
+        /// <see cref="XmlWriter"/> so special XML characters in <paramref name="targetsFile"/>
+        /// or <paramref name="tasksDll"/> are properly escaped and cannot inject elements or attributes.
+        /// </summary>
+        internal static string BuildCreateProjectXml(string targetsFile, string tasksDll)
         {
-            if (!string.IsNullOrWhiteSpace(explicitPath) && Directory.Exists(explicitPath.Trim()))
+            XNamespace msbuildNs = "http://schemas.microsoft.com/developer/msbuild/2003";
+            var document = new XDocument(
+                new XElement(msbuildNs + "Project",
+                    new XAttribute("DefaultTargets", "Create"),
+                    new XElement(msbuildNs + "Import",
+                        new XAttribute("Project", targetsFile ?? string.Empty)),
+                    new XElement(msbuildNs + "UsingTask",
+                        new XAttribute("AssemblyFile", tasksDll ?? string.Empty),
+                        new XAttribute("TaskName", "Genexus.MsBuild.Tasks.CreateKnowledgeBase")),
+                    new XElement(msbuildNs + "Target",
+                        new XAttribute("Name", "Create"),
+                        new XElement(msbuildNs + "CreateKnowledgeBase",
+                            new XAttribute("Directory", "$(KBDirectory)"),
+                            new XAttribute("Template", "$(KBTemplate)"),
+                            new XAttribute("ServerInstance", "$(KBDbServer)"),
+                            new XAttribute("DBName", "$(KBDbName)"),
+                            new XAttribute("UserId", "$(KBDbUser)"),
+                            new XAttribute("Password", "$(KBDbPassword)"),
+                            new XAttribute("IntegratedSecurity", "$(KBIntegratedSecurity)")))));
+
+            var settings = new XmlWriterSettings
             {
-                return Path.GetFullPath(explicitPath.Trim());
+                Indent = true,
+                OmitXmlDeclaration = true
+            };
+
+            using var sw = new StringWriter();
+            using (var writer = XmlWriter.Create(sw, settings))
+            {
+                document.Save(writer);
+            }
+            return sw.ToString();
+        }
+
+        internal static bool IsUncOrDevicePath(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            string trimmed = path.Trim();
+            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) ||
+                trimmed.StartsWith("//", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && uri.IsUnc)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        internal static bool HasRelativeTraversal(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            string[] segments = path.Trim().Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            return segments.Any(segment => string.Equals(segment, "..", StringComparison.Ordinal));
+        }
+
+        private static string NormalizePathForComparison(string path)
+        {
+            string full = Path.GetFullPath(path.Trim());
+            string root = Path.GetPathRoot(full) ?? string.Empty;
+            if (full.Length > root.Length)
+            {
+                full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            return full;
+        }
+
+        private static bool IsPathInsideDirectory(string candidatePath, string rootDirectory)
+        {
+            string fullCandidate = NormalizePathForComparison(candidatePath);
+            string fullRoot = NormalizePathForComparison(rootDirectory);
+            if (string.IsNullOrEmpty(fullCandidate) || string.IsNullOrEmpty(fullRoot))
+                return false;
+
+            StringComparison comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+
+            if (string.Equals(fullCandidate, fullRoot, comparison))
+                return false;
+
+            string rootPrefix = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+                ? fullRoot
+                : fullRoot + Path.DirectorySeparatorChar;
+
+            return fullCandidate.StartsWith(rootPrefix, comparison);
+        }
+
+        private static IReadOnlyList<string> GetAllowedSdkRoots(Configuration? activeConfig)
+        {
+            var roots = new List<string>();
+            var seen = new HashSet<string>(
+                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+            void AddCandidate(string? candidate)
+            {
+                if (string.IsNullOrWhiteSpace(candidate)) return;
+                string trimmed = candidate.Trim();
+                if (IsUncOrDevicePath(trimmed) || HasRelativeTraversal(trimmed)) return;
+                if (!Path.IsPathFullyQualified(trimmed)) return;
+
+                try
+                {
+                    string normalized = NormalizePathForComparison(trimmed);
+                    if (!IsUncOrDevicePath(normalized) && seen.Add(normalized))
+                    {
+                        roots.Add(normalized);
+                    }
+                }
+                catch
+                {
+                    // Ignore malformed configured paths
+                }
+            }
+
+            AddCandidate(activeConfig?.GeneXus?.InstallationPath);
+            if (activeConfig?.Environment?.KBs != null)
+            {
+                foreach (var kb in activeConfig.Environment.KBs)
+                {
+                    AddCandidate(kb?.InstallationPath);
+                }
+            }
+
+            foreach (string catalogPath in GeneXusVersionCatalog.GetCatalogInstallPaths())
+            {
+                AddCandidate(catalogPath);
+            }
+
+            return roots;
+        }
+
+        internal static bool TryResolveSdkPath(
+            string? explicitPath,
+            string? explicitMajor,
+            Configuration? activeConfig,
+            out string? resolvedPath,
+            out string? errorCode,
+            out string? errorMessage,
+            out string? errorHint)
+        {
+            resolvedPath = null;
+            errorCode = null;
+            errorMessage = null;
+            errorHint = null;
+
+            if (!string.IsNullOrWhiteSpace(explicitPath))
+            {
+                string trimmed = explicitPath.Trim();
+                if (IsUncOrDevicePath(trimmed))
+                {
+                    errorCode = "InvalidSdkPath";
+                    errorMessage = $"UNC or device paths are not allowed for 'sdkPath': '{trimmed}'.";
+                    errorHint = "Specify a local GeneXus installation directory configured in config.json or listed in the GeneXus version catalog.";
+                    return false;
+                }
+
+                if (HasRelativeTraversal(trimmed))
+                {
+                    errorCode = "InvalidSdkPath";
+                    errorMessage = $"Relative path traversal ('..') is not allowed in 'sdkPath': '{trimmed}'.";
+                    errorHint = "Specify an absolute local GeneXus installation directory without '..' segments.";
+                    return false;
+                }
+
+                if (!Path.IsPathFullyQualified(trimmed))
+                {
+                    errorCode = "InvalidSdkPath";
+                    errorMessage = $"The 'sdkPath' parameter must be a fully qualified local path: '{trimmed}'.";
+                    errorHint = "Specify an absolute local GeneXus installation directory configured in config.json or listed in the GeneXus version catalog.";
+                    return false;
+                }
+
+                string canonical;
+                try
+                {
+                    canonical = NormalizePathForComparison(trimmed);
+                }
+                catch (Exception ex)
+                {
+                    errorCode = "InvalidSdkPath";
+                    errorMessage = $"Invalid 'sdkPath' '{trimmed}': {ex.Message}";
+                    return false;
+                }
+
+                if (IsUncOrDevicePath(canonical))
+                {
+                    errorCode = "InvalidSdkPath";
+                    errorMessage = $"UNC or device paths are not allowed for 'sdkPath': '{trimmed}'.";
+                    return false;
+                }
+
+                var allowedRoots = GetAllowedSdkRoots(activeConfig);
+                StringComparison comparison = OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal;
+
+                bool isAllowed = allowedRoots.Any(root => string.Equals(root, canonical, comparison));
+                if (!isAllowed)
+                {
+                    errorCode = "SdkPathNotAllowed";
+                    errorMessage = $"The requested 'sdkPath' '{canonical}' is not a configured or cataloged GeneXus installation root.";
+                    errorHint = "Use a GeneXus installation configured in GeneXus.InstallationPath, Environment.KBs[*].InstallationPath, or config/gx-versions.json, or omit 'sdkPath'.";
+                    return false;
+                }
+
+                if (!Directory.Exists(canonical))
+                {
+                    errorCode = "SdkNotFound";
+                    errorMessage = $"Configured GeneXus SDK directory does not exist on disk: '{canonical}'.";
+                    errorHint = "Verify that the GeneXus installation exists locally.";
+                    return false;
+                }
+
+                resolvedPath = canonical;
+                return true;
             }
 
             if (!string.IsNullOrWhiteSpace(explicitMajor))
@@ -565,9 +806,13 @@ namespace GxMcp.Gateway
                             string.Equals(entryObj["major"]?.ToString(), explicitMajor.Trim(), StringComparison.OrdinalIgnoreCase))
                         {
                             string? defaultPath = entryObj["defaultInstallPath"]?.ToString();
-                            if (!string.IsNullOrWhiteSpace(defaultPath) && Directory.Exists(defaultPath))
+                            if (!string.IsNullOrWhiteSpace(defaultPath)
+                                && !IsUncOrDevicePath(defaultPath)
+                                && !HasRelativeTraversal(defaultPath)
+                                && Directory.Exists(defaultPath))
                             {
-                                return Path.GetFullPath(defaultPath);
+                                resolvedPath = NormalizePathForComparison(defaultPath);
+                                return true;
                             }
                         }
                     }
@@ -575,57 +820,167 @@ namespace GxMcp.Gateway
             }
 
             string? configPath = activeConfig?.GeneXus?.InstallationPath;
-            if (!string.IsNullOrWhiteSpace(configPath) && Directory.Exists(configPath))
+            if (!string.IsNullOrWhiteSpace(configPath)
+                && !IsUncOrDevicePath(configPath)
+                && !HasRelativeTraversal(configPath)
+                && Directory.Exists(configPath))
             {
-                return Path.GetFullPath(configPath);
+                resolvedPath = NormalizePathForComparison(configPath);
+                return true;
             }
 
             string primaryPath = GeneXusVersionCatalog.PrimaryInstallPath;
-            if (Directory.Exists(primaryPath))
+            if (!string.IsNullOrWhiteSpace(primaryPath)
+                && !IsUncOrDevicePath(primaryPath)
+                && !HasRelativeTraversal(primaryPath)
+                && Directory.Exists(primaryPath))
             {
-                return Path.GetFullPath(primaryPath);
+                resolvedPath = NormalizePathForComparison(primaryPath);
+                return true;
             }
 
-            return null;
+            return true;
         }
 
-        private static string? ResolveTemplatePath(string sdkPath, string? template)
+        private static bool ValidateTemplateInputSyntax(
+            string template,
+            out string? errorCode,
+            out string? errorMessage)
         {
-            string templatesDir = Path.Combine(sdkPath, "Templates");
+            errorCode = null;
+            errorMessage = null;
+
+            string trimmed = template.Trim();
+            if (IsUncOrDevicePath(trimmed))
+            {
+                errorCode = "InvalidTemplatePath";
+                errorMessage = $"UNC or device paths are not allowed for 'template': '{trimmed}'.";
+                return false;
+            }
+
+            if (HasRelativeTraversal(trimmed))
+            {
+                errorCode = "InvalidTemplatePath";
+                errorMessage = $"Relative path traversal ('..') is not allowed in 'template': '{trimmed}'.";
+                return false;
+            }
+
+            return true;
+        }
+
+        internal static bool TryResolveTemplatePath(
+            string sdkPath,
+            string? template,
+            out string? resolvedPath,
+            out string? errorCode,
+            out string? errorMessage)
+        {
+            resolvedPath = null;
+            errorCode = null;
+            errorMessage = null;
+
+            string templatesDir = NormalizePathForComparison(Path.Combine(sdkPath, "Templates"));
             if (string.IsNullOrWhiteSpace(template))
             {
                 string defaultNetCore = Path.Combine(templatesDir, "netcore.kbtemplate");
-                if (File.Exists(defaultNetCore)) return defaultNetCore;
+                if (File.Exists(defaultNetCore)) { resolvedPath = defaultNetCore; return true; }
                 string defaultCSharp = Path.Combine(templatesDir, "csharp.kbtemplate");
-                if (File.Exists(defaultCSharp)) return defaultCSharp;
+                if (File.Exists(defaultCSharp)) { resolvedPath = defaultCSharp; return true; }
                 string defaultNet = Path.Combine(templatesDir, "net.kbtemplate");
-                if (File.Exists(defaultNet)) return defaultNet;
+                if (File.Exists(defaultNet)) { resolvedPath = defaultNet; return true; }
 
                 if (Directory.Exists(templatesDir))
                 {
                     var any = Directory.GetFiles(templatesDir, "*.kbtemplate").FirstOrDefault();
-                    if (!string.IsNullOrWhiteSpace(any)) return any;
+                    if (!string.IsNullOrWhiteSpace(any)) { resolvedPath = any; return true; }
                 }
 
-                return defaultNetCore;
+                resolvedPath = defaultNetCore;
+                return true;
             }
 
             string trimmed = template.Trim();
-            if (Path.IsPathRooted(trimmed) && File.Exists(trimmed))
+            if (!ValidateTemplateInputSyntax(trimmed, out errorCode, out errorMessage))
             {
-                return Path.GetFullPath(trimmed);
+                return false;
             }
 
-            string direct = Path.Combine(templatesDir, trimmed);
-            if (File.Exists(direct)) return direct;
+            bool looksLikeRooted = Path.IsPathRooted(trimmed)
+                || (trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':');
 
-            if (!trimmed.EndsWith(".kbtemplate", StringComparison.OrdinalIgnoreCase))
+            if (looksLikeRooted)
             {
-                string withExt = Path.Combine(templatesDir, trimmed + ".kbtemplate");
-                if (File.Exists(withExt)) return withExt;
+                if (!Path.IsPathFullyQualified(trimmed))
+                {
+                    errorCode = "InvalidTemplatePath";
+                    errorMessage = $"Template path must be inside the validated GeneXus SDK Templates directory: '{trimmed}'.";
+                    return false;
+                }
+
+                string fullRooted;
+                try
+                {
+                    fullRooted = NormalizePathForComparison(trimmed);
+                }
+                catch (Exception ex)
+                {
+                    errorCode = "InvalidTemplatePath";
+                    errorMessage = $"Invalid 'template' path '{trimmed}': {ex.Message}";
+                    return false;
+                }
+
+                if (!IsPathInsideDirectory(fullRooted, templatesDir))
+                {
+                    errorCode = "InvalidTemplatePath";
+                    errorMessage = $"Template path '{fullRooted}' must stay inside the validated GeneXus SDK Templates directory '{templatesDir}'.";
+                    return false;
+                }
+
+                resolvedPath = fullRooted;
+                return true;
             }
 
-            return Path.Combine(templatesDir, trimmed);
+            string relativeNormalized = trimmed
+                .Replace('\\', Path.DirectorySeparatorChar)
+                .Replace('/', Path.DirectorySeparatorChar);
+
+            string direct;
+            try
+            {
+                direct = NormalizePathForComparison(Path.Combine(templatesDir, relativeNormalized));
+            }
+            catch (Exception ex)
+            {
+                errorCode = "InvalidTemplatePath";
+                errorMessage = $"Invalid 'template' path '{trimmed}': {ex.Message}";
+                return false;
+            }
+
+            if (!IsPathInsideDirectory(direct, templatesDir))
+            {
+                errorCode = "InvalidTemplatePath";
+                errorMessage = $"Template path '{trimmed}' escapes the validated GeneXus SDK Templates directory '{templatesDir}'.";
+                return false;
+            }
+
+            if (File.Exists(direct))
+            {
+                resolvedPath = direct;
+                return true;
+            }
+
+            if (!relativeNormalized.EndsWith(".kbtemplate", StringComparison.OrdinalIgnoreCase))
+            {
+                string withExt = NormalizePathForComparison(Path.Combine(templatesDir, relativeNormalized + ".kbtemplate"));
+                if (IsPathInsideDirectory(withExt, templatesDir) && File.Exists(withExt))
+                {
+                    resolvedPath = withExt;
+                    return true;
+                }
+            }
+
+            resolvedPath = direct;
+            return true;
         }
 
         private static string? LocateNetFrameworkMsBuild()
@@ -703,7 +1058,7 @@ namespace GxMcp.Gateway
 
             if (modified)
             {
-                AtomicJsonFileWriter.Write(configPath, root.ToString(Formatting.Indented));
+                AtomicJsonFileWriter.Write(configPath, root.ToString(Newtonsoft.Json.Formatting.Indented));
                 if (activeConfig?.Environment?.KBs != null)
                 {
                     var declared = activeConfig.Environment.KBs.FirstOrDefault(
