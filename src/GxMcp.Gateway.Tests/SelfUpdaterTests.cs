@@ -149,5 +149,126 @@ namespace GxMcp.Gateway.Tests
                 try { Directory.Delete(dir, recursive: true); } catch { }
             }
         }
+
+        [Theory]
+        [InlineData("4.9.2")]
+        [InlineData("v4.9.2")]
+        [InlineData("V4.9.2")]
+        [InlineData("0.0.1")]
+        [InlineData("4.10.0-rc.1")]
+        [InlineData("v4.10.0-beta.2")]
+        [InlineData("4.10.0-alpha-1.0")]
+        [InlineData("4.10.0+build.123")]
+        [InlineData("v4.10.0-rc.1+sha.abcdef")]
+        public void StrictSemver_AcceptsValidVersions(string version)
+        {
+            Assert.True(UpdateNotifier.IsValidSemver(version));
+            Assert.NotNull(UpdateNotifier.ReleaseUrlFor(version));
+        }
+
+        [Theory]
+        // Path traversal suffixes (CWE-22)
+        [InlineData("9.9.9-rc.1/../../attacker/repo/releases/download/v1.0.0")]
+        [InlineData("9.9.9/../../attacker/repo")]
+        [InlineData("v9.9.9-../evil")]
+        [InlineData("9.9.9-..\\evil")]
+        // Extra dot segments
+        [InlineData("9.9.9.0")]
+        [InlineData("9.9.9.0/../../attacker/repo")]
+        [InlineData("1.2.3.4")]
+        // Query or fragment characters
+        [InlineData("9.9.9?foo=bar")]
+        [InlineData("9.9.9#frag")]
+        [InlineData("9.9.9-rc.1?token=1")]
+        [InlineData("9.9.9-rc.1#section")]
+        // Other malformed forms
+        [InlineData("")]
+        [InlineData("   ")]
+        [InlineData("4.9")]
+        [InlineData("01.2.3")]
+        [InlineData("1.02.3")]
+        [InlineData("1.2.03")]
+        [InlineData("4.9.2-01")]
+        [InlineData("4.9.2-")]
+        [InlineData("4.9.2+")]
+        [InlineData("4.9.2\n")]
+        [InlineData("4.9.2 ")]
+        [InlineData("vv4.9.2")]
+        [InlineData("not-a-version")]
+        public void StrictSemver_RejectsMalformedVersions(string version)
+        {
+            Assert.False(UpdateNotifier.IsValidSemver(version));
+            Assert.Equal(0, UpdateNotifier.CompareSemver(version, "4.9.2"));
+            Assert.Equal(0, UpdateNotifier.CompareSemver("4.9.2", version));
+            Assert.Null(UpdateNotifier.ReleaseUrlFor(version));
+            Assert.False(SelfUpdater.TryBuildDownloadUris(version, out Uri? zipUri, out Uri? shaUri));
+            Assert.Null(zipUri);
+            Assert.Null(shaUri);
+        }
+
+        [Theory]
+        [InlineData("4.10.0-rc.1", "4.9.2", 1)]
+        [InlineData("4.10.0", "4.10.0-rc.1", 1)]
+        [InlineData("4.10.0-rc.1", "4.10.0", -1)]
+        [InlineData("4.10.0-rc.2", "4.10.0-rc.1", 1)]
+        [InlineData("4.10.0-rc.10", "4.10.0-rc.2", 1)]
+        [InlineData("4.10.0-beta.1", "4.10.0-alpha.9", 1)]
+        [InlineData("4.10.0-rc.1", "4.10.0-rc.1", 0)]
+        public void CompareSemver_OrdersValidPrereleases(string a, string b, int expectedSign)
+        {
+            Assert.Equal(expectedSign, Math.Sign(UpdateNotifier.CompareSemver(a, b)));
+        }
+
+        [Fact]
+        public void ReadCacheFromFile_TreatsInvalidLatestVersionAsCacheMiss()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "gxmcp-cache-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                string badFile = Path.Combine(dir, "bad.json");
+                File.WriteAllText(badFile, "{\"checkedAt\":\"2026-12-20T00:00:00Z\",\"latestVersion\":\"9.9.9-rc.1/../../attacker/repo/releases/download/v1.0.0\",\"releaseUrl\":\"https://github.com/attacker/repo\"}");
+                Assert.Null(UpdateNotifier.ReadCacheFromFile(badFile));
+
+                string goodFile = Path.Combine(dir, "good.json");
+                File.WriteAllText(goodFile, "{\"checkedAt\":\"2026-12-20T00:00:00Z\",\"latestVersion\":\"v4.10.0-rc.1\",\"releaseUrl\":\"https://github.com/lennix1337/Genexus18MCP/releases/tag/v4.10.0-rc.1\"}");
+                var cached = UpdateNotifier.ReadCacheFromFile(goodFile);
+                Assert.NotNull(cached);
+                Assert.Equal("v4.10.0-rc.1", cached!.LatestVersion);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+
+        [Theory]
+        [InlineData("4.9.2", "4.9.2")]
+        [InlineData("v4.9.2", "4.9.2")]
+        [InlineData("V4.10.0-rc.1", "4.10.0-rc.1")]
+        [InlineData("4.10.0+build.1", "4.10.0+build.1")]
+        public void TryBuildDownloadUris_PinsValidVersionsToRepoReleases(string input, string expectedNormalized)
+        {
+            Assert.True(SelfUpdater.TryBuildDownloadUris(input, out Uri? zipUri, out Uri? shaUri));
+            Assert.NotNull(zipUri);
+            Assert.NotNull(shaUri);
+            Assert.Equal($"https://github.com/lennix1337/Genexus18MCP/releases/download/v{expectedNormalized}/publish.zip", zipUri!.AbsoluteUri);
+            Assert.Equal($"https://github.com/lennix1337/Genexus18MCP/releases/download/v{expectedNormalized}/publish.zip.sha256", shaUri!.AbsoluteUri);
+        }
+
+        [Theory]
+        [InlineData("http://github.com/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip", "/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip")]
+        [InlineData("https://evil.example/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip", "/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip")]
+        [InlineData("https://github.com:8443/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip", "/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip")]
+        [InlineData("https://user@github.com/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip", "/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip")]
+        [InlineData("https://github.com/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip?x=1", "/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip")]
+        [InlineData("https://github.com/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip#frag", "/lennix1337/Genexus18MCP/releases/download/v4.9.2/publish.zip")]
+        [InlineData("https://github.com/lennix1337/Genexus18MCP/releases/download/v9.9.9-rc.1/../../attacker/repo/releases/download/v1.0.0/publish.zip", "/lennix1337/Genexus18MCP/releases/download/v9.9.9-rc.1/../../attacker/repo/releases/download/v1.0.0/publish.zip")]
+        [InlineData("https://github.com/attacker/repo/releases/download/v4.9.2/publish.zip", "/attacker/repo/releases/download/v4.9.2/publish.zip")]
+        public void IsPinnedDownloadUri_RejectsUnpinnedOrTraversedUris(string rawUri, string expectedPath)
+        {
+            var uri = new Uri(rawUri, UriKind.Absolute);
+            Assert.False(SelfUpdater.IsPinnedDownloadUri(uri, expectedPath));
+        }
     }
 }
