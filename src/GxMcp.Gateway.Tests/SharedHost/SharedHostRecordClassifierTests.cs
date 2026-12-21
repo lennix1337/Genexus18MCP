@@ -437,6 +437,7 @@ namespace GxMcp.Gateway.Tests.SharedHost
                 WorkerPid = 5012,
                 WorkerStartTimeUtcTicks = AlignedStartTicks + 100_000_000L,
                 PipeName = "GxMcpShared2_identity-key-a",
+                AttachToken = new string('d', 64),
                 Generation = 3,
                 State = "ready",
                 HeldSinceUtc = new DateTime(2026, 9, 25, 11, 59, 0, DateTimeKind.Utc),
@@ -470,6 +471,7 @@ namespace GxMcp.Gateway.Tests.SharedHost
             Assert.Equal(expected.WorkerPid, actual.WorkerPid);
             Assert.Equal(expected.WorkerStartTimeUtcTicks, actual.WorkerStartTimeUtcTicks);
             Assert.Equal(expected.PipeName, actual.PipeName);
+            Assert.Equal(expected.AttachToken, actual.AttachToken);
             Assert.Equal(expected.Generation, actual.Generation);
             Assert.Equal(expected.State, actual.State);
             Assert.Equal(ToUtc(expected.HeldSinceUtc), ToUtc(actual.HeldSinceUtc));

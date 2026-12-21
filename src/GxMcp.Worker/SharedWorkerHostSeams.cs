@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using GxMcp.Common.SharedHost;
@@ -315,7 +317,7 @@ namespace GxMcp.Worker
             string temp = _recordPath + ".tmp-" + Process.GetCurrentProcess().Id + "-" + Guid.NewGuid().ToString("N");
             try
             {
-                File.WriteAllText(temp, JsonConvert.SerializeObject(record, Formatting.None), new UTF8Encoding(false));
+                SharedHostFileRecordWriter.WriteOwnerOnlyUtf8File(temp, JsonConvert.SerializeObject(record, Formatting.None));
                 if (File.Exists(_recordPath)) File.Replace(temp, _recordPath, null);
                 else File.Move(temp, _recordPath);
             }
@@ -357,10 +359,35 @@ namespace GxMcp.Worker
                 temp = _recordPath + ".tmp-" + self.Id + "-" + Guid.NewGuid().ToString("N");
             try
             {
-                File.WriteAllText(temp, record.ToJson(), new UTF8Encoding(false));
+                WriteOwnerOnlyUtf8File(temp, record.ToJson());
                 ReplaceAtomically(temp, _recordPath);
             }
             finally { try { if (File.Exists(temp)) File.Delete(temp); } catch { } }
+        }
+
+        internal static FileSecurity CreateOwnerOnlyFileSecurity()
+        {
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                SecurityIdentifier owner = identity?.User;
+                if (owner == null)
+                    throw new InvalidOperationException("Could not resolve the current Windows user SID for registry record file ACL.");
+
+                var security = new FileSecurity();
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                security.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl, AccessControlType.Allow));
+                return security;
+            }
+        }
+
+        internal static void WriteOwnerOnlyUtf8File(string path, string content)
+        {
+            FileSecurity security = CreateOwnerOnlyFileSecurity();
+            using (var stream = File.Create(path, 4096, FileOptions.None, security))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(false), 4096, leaveOpen: false))
+            {
+                writer.Write(content);
+            }
         }
 
         public void Delete()

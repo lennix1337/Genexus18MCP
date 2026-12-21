@@ -172,7 +172,8 @@ namespace GxMcp.Worker.Tests
                     ["key"] = _options.IdentityKey,
                     ["gatewayPid"] = 4300 + _attachments.Count,
                     ["gatewayStartTimeUtcTicks"] = 638000000000000000L,
-                    ["attachNonce"] = Guid.NewGuid().ToString("N")
+                    ["attachNonce"] = Guid.NewGuid().ToString("N"),
+                    ["attachToken"] = _runtime.AttachToken
                 }.ToString(Formatting.None);
                 Assert.True(SharedWorkerHostProtocol.TryParseEnvelope(frame, out SharedWorkerEnvelope envelope, out string parseError), parseError);
                 Assert.True(_runtime.Attach(attachment, envelope, out string error), error);

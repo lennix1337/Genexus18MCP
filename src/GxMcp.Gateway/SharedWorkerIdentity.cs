@@ -5,7 +5,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using GxMcp.Common.SharedHost;
 using Newtonsoft.Json;
@@ -185,6 +187,7 @@ namespace GxMcp.Gateway
         public int WorkerPid { get; set; }
         public long WorkerStartTimeUtcTicks { get; set; }
         public string PipeName { get; set; } = string.Empty;
+        public string AttachToken { get; set; } = string.Empty;
         public long Generation { get; set; }
         public DateTime UpdatedUtc { get; set; }
     }
@@ -442,6 +445,8 @@ namespace GxMcp.Gateway
             try
             {
                 File.WriteAllText(temp, record.ToJson(), new UTF8Encoding(false));
+                if (OperatingSystem.IsWindows())
+                    ApplyOwnerOnlyFileAcl(temp);
                 // The rename fails with a sharing or access error while a reader has the record open (readers
                 // share delete, but a rename over an open file is still refused); retry for a bounded time.
                 var retrying = Stopwatch.StartNew();
@@ -468,6 +473,20 @@ namespace GxMcp.Gateway
             }
 
             return path;
+        }
+
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        private static void ApplyOwnerOnlyFileAcl(string filePath)
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            SecurityIdentifier? owner = identity.User;
+            if (owner == null)
+                throw new InvalidOperationException("Could not resolve the current Windows user SID for registry record file ACL.");
+
+            var security = new FileSecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl, AccessControlType.Allow));
+            new FileInfo(filePath).SetAccessControl(security);
         }
 
         private static bool TryPosixRename(string sourcePath, string destinationPath)
