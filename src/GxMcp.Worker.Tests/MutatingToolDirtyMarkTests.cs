@@ -149,7 +149,6 @@ namespace GxMcp.Worker.Tests
         [Theory]
         [InlineData("StructureService.cs", "private static void RestoreAuthoredTransactionParts(")]
         [InlineData("StructureService.cs", "private RestoreResult RestoreTransactionSnapshot(")]
-        [InlineData("PatternApplyService.cs", "internal bool TryDirectAttachPatternInstance(")]
         [InlineData("PatternApplyService.cs", "private void TryInvokeBuildProcessUpdateParent_Legacy(")]
         public void RollbackHelpersAndDeadCodeAreNeverMarked(string file, string declaration)
         {

@@ -12,6 +12,7 @@
 ### Changed
 
 - Replaced unfiltered `Objects.GetAll()` full-Knowledge-Base scans on the `SdkWorker` STA thread in `StructureService` (`CaptureSubtypeGroups`, `CaptureGlobalAttributeIds`, `RemoveOrphanedGlobalAttributes`), `ModuleService` (`CountModules`, `ListModules`), and `DesignSystemService` (`Run`) with type-filtered `Objects.GetAll(typeGuid)` / `Objects.Get(typeGuid, name)` SDK queries (preserving `GXMCP_SDK_EV3` compatibility when `DesignSystem` resolves to `Guid.Empty`), and deferred `CaptureTransactionSnapshot` in `UpdateVisualStructure` until after `expectedVersion` and `dryRun` checks.
+- **Nexus IDE bulk full-KB catalog materialization and bounded fallback.** `GxShadowService.materializeWorkspaceWithProgress` now paginates unfiltered `genexus_list_objects` sweeps sequentially (adapting page size downward on `ResponseSizeGuard` cap responses and falling back to `browseObjects` when unavailable, partial, `IndexNotReady`, empty, or failing) and reconstructs the local mirror in topological parent-before-child order, reducing startup and recovery round-trips from `O(C)` containers to `O(N / pageSize)` pages. `GxFileSystemProvider.browseObjects` now guards `loadRootFallback` to run at most once per invocation, runs typed fallback queries through a bounded-concurrency worker pool (cap 4), and propagates optional `AbortSignal` / `vscode.CancellationToken` cancellation across `materializeWorkspaceWithProgress`, `listObjects`, and `browseObjects`.
 
 ### Fixed
 
@@ -21,7 +22,9 @@
 
 ### Internal
 
+- Removed the zero-caller `PatternApplyService.TryDirectAttachPatternInstance` shim, its single-caller public `WriteService.ApplyPatternDataFromXml` forwarding wrapper, and the unused `WorkerProcess.SendCommandAsync(string)` compatibility shim along with unreachable `QueuedCommand.Json` fallback branches in `ProcessQueueAsync`.
 - Removed 17 unreferenced `GxMcp.Worker` source files (2,377 LOC), 9 dead-only worker test files, and dead test cases/references in 5 mixed test files and `scripts/coverage/worker.runsettings`, preserving all active worker services and their unit tests.
+- Consolidated the five duplicated DSL comment-stripping and statement-splitting scanners in `gx-engine` (`dataview`, `design_system`, `dataprovider`, `dataselector`, and `rules`) into a single crate-private `source_scan` module, preserving all public helper signatures and error messages while aligning `dataview::strip_comments` with `design_system::strip_comments` on unclosed block comments.
 
 ## v4.10.0 - 2026-12-19
 

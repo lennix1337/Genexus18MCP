@@ -224,104 +224,19 @@ impl DataProvider {
 /// Strips single-line (`//`) and multi-line (`/* */`) comments, preserving string literals
 /// and any comment delimiters or semicolons inside them.
 pub fn strip_comments(source: &str) -> Result<String, String> {
-    let chars: Vec<char> = source.chars().collect();
-    let len = chars.len();
-    let mut i = 0;
-    let mut result = String::with_capacity(source.len());
-
-    while i < len {
-        let ch = chars[i];
-
-        // Single-line comment //
-        if ch == '/' && i + 1 < len && chars[i + 1] == '/' {
-            i += 2;
-            while i < len && chars[i] != '\n' && chars[i] != '\r' {
-                i += 1;
-            }
-            continue;
-        }
-
-        // Multi-line comment /* */
-        if ch == '/' && i + 1 < len && chars[i + 1] == '*' {
-            i += 2;
-            let mut closed = false;
-            while i + 1 < len {
-                if chars[i] == '*' && chars[i + 1] == '/' {
-                    closed = true;
-                    i += 2;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err("unclosed block comment in DataProvider source".into());
-            }
-            result.push(' ');
-            continue;
-        }
-
-        // Single-quoted string literal '...'
-        if ch == '\'' {
-            result.push('\'');
-            i += 1;
-            let mut closed = false;
-            while i < len {
-                let c = chars[i];
-                if c == '\'' {
-                    // GeneXus escaped quote ''
-                    if i + 1 < len && chars[i + 1] == '\'' {
-                        result.push('\'');
-                        result.push('\'');
-                        i += 2;
-                        continue;
-                    }
-                    result.push('\'');
-                    closed = true;
-                    i += 1;
-                    break;
-                }
-                result.push(c);
-                i += 1;
-            }
-            if !closed {
-                return Err("unclosed single-quoted string literal in DataProvider source".into());
-            }
-            continue;
-        }
-
-        // Double-quoted string literal "..."
-        if ch == '"' {
-            result.push('"');
-            i += 1;
-            let mut closed = false;
-            while i < len {
-                let c = chars[i];
-                if c == '\\' && i + 1 < len {
-                    result.push('\\');
-                    result.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                if c == '"' {
-                    result.push('"');
-                    closed = true;
-                    i += 1;
-                    break;
-                }
-                result.push(c);
-                i += 1;
-            }
-            if !closed {
-                return Err("unclosed double-quoted string literal in DataProvider source".into());
-            }
-            continue;
-        }
-
-        result.push(ch);
-        i += 1;
-    }
-
-    Ok(result)
+    crate::source_scan::strip_comments_strict(
+        source,
+        &crate::source_scan::StrictScanOptions {
+            max_bytes: None,
+            line_comment: crate::source_scan::LineCommentReplacement::None,
+            errors: crate::source_scan::StrictScanErrorLabels {
+                size_limit: None,
+                unclosed_block_comment: "unclosed block comment in DataProvider source",
+                unclosed_single_quote: "unclosed single-quoted string literal in DataProvider source",
+                unclosed_double_quote: "unclosed double-quoted string literal in DataProvider source",
+            },
+        },
+    )
 }
 
 fn parse_parm_arguments(
