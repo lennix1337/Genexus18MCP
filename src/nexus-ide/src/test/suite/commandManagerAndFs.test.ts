@@ -604,7 +604,7 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
       };
 
       const successMessages: Array<[string, string]> = [
-        ["nexus-ide.buildObject", "Build de MyProc concluído!"],
+        ["nexus-ide.buildObject", "Build for MyProc completed!"],
         ["nexus-ide.rebuildAll", "Rebuild All completed!"],
         ["nexus-ide.runReorg", "Reorganization successful."],
       ];
