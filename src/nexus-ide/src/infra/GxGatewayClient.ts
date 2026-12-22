@@ -52,7 +52,9 @@ export class GxJsonRpcError extends Error {
 // treated as a possible mutation, even when its name sounds read-only.
 const SAFE_RETRY_TOOL_NAMES = new Set([
   "genexus_analyze",
+  "genexus_impact",
   "genexus_list_objects",
+  "genexus_object_context",
   "genexus_query",
   "genexus_read",
   "genexus_whoami",
