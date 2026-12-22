@@ -130,6 +130,7 @@ export class LayoutView {
           panel.webview.html = retryableErrorPage({
             title: "Layout Load Error",
             message: formatMcpErrorMessage("Layout Error:", result || "Erro ao carregar Layout"),
+            messageLang: result ? undefined : "pt-BR",
             cspSource: panel.webview.cspSource,
           });
         }
