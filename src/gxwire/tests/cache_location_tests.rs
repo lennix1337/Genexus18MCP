@@ -181,3 +181,19 @@ fn failed_save_leaves_the_previous_index_untouched() {
     assert!(save_index_to(&graph, &parses, &cache).is_err());
     assert_eq!(fs::read(&cache).unwrap(), before);
 }
+
+#[test]
+fn index_with_overflowing_section_lengths_is_rejected_without_allocating() {
+    let (tree, cache) = indexed_tree("overflow_sections");
+    let expected = build_index(&tree).unwrap().0.nodes.len();
+    // Keep the valid v5 version and manifest_len, but forge graph_len and
+    // parses_len to u64::MAX so checked_add must reject before any allocation.
+    let mut bytes = fs::read(&cache).unwrap();
+    for b in bytes.iter_mut().skip(12).take(16) {
+        *b = 0xFF;
+    }
+    fs::write(&cache, &bytes).unwrap();
+
+    let graph = load_cache_from(&cache, &tree).unwrap();
+    assert_eq!(graph.nodes.len(), expected);
+}
