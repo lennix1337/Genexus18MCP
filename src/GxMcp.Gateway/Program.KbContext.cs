@@ -159,6 +159,7 @@ namespace GxMcp.Gateway
             private readonly WorkerPool? _pool;
             private readonly string? _configPath;
             private readonly string _resolvedFrom;
+            private readonly HashSet<string> _requestsBefore = new(_pendingRequests.Keys);
             private bool _restored;
 
             internal RouteStateRestore(
@@ -179,6 +180,12 @@ namespace GxMcp.Gateway
             {
                 if (_restored) return;
                 _restored = true;
+                // The pool of this route state goes away: end the waits on the requests made under it.
+                foreach (var id in _pendingRequests.Keys)
+                {
+                    if (!_requestsBefore.Contains(id) && _pendingRequests.TryRemove(id, out var pending))
+                        pending.CompletionSource.TrySetCanceled();
+                }
                 _activeConfig = _config;
                 _kbResolver = _resolver;
                 _workerPool = _pool;
