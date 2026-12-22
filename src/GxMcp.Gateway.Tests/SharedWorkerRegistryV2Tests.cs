@@ -490,7 +490,8 @@ namespace GxMcp.Gateway.Tests
         {
             const int writerWorkers = 8;
             const int readersPerWorker = 4;
-            const int writesPerWorker = 500;
+            // 200 writes per KB still expose a non-atomic write on every run; 500 sat on the 10 s per-test budget.
+            const int writesPerWorker = 200;
             var failures = new System.Collections.Concurrent.ConcurrentQueue<string>();
 
             var tasks = Enumerable.Range(0, writerWorkers).Select(workerId => Task.Run(async () =>

@@ -2827,6 +2827,8 @@ namespace GxMcp.Worker
 
     internal sealed class SharedWorkerHostAttachment : ISharedHostAttachment
     {
+        private const int RejectFlushTimeoutMs = 2000;
+
         private readonly SharedWorkerHostRuntime _host;
         private readonly NamedPipeServerStream _pipe;
         private readonly int _attachTimeoutMs;
@@ -2857,12 +2859,17 @@ namespace GxMcp.Worker
             try
             {
                 string first = await ReadLineWithTimeoutAsync().ConfigureAwait(false);
-                if (first == null) return;
+                if (first == null)
+                {
+                    FinishOutput(writer);
+                    return;
+                }
                 if (!SharedWorkerHostProtocol.TryParseEnvelope(first, out SharedWorkerEnvelope envelope, out string error)
                     || !string.Equals(envelope.Type, "attach", StringComparison.Ordinal)
                     || !_host.Attach(this, envelope, out error))
                 {
                     EnqueueError(error);
+                    FinishOutput(writer);
                     return;
                 }
                 string line;
@@ -2883,7 +2890,6 @@ namespace GxMcp.Worker
             if (completed != read)
             {
                 EnqueueError("attachment handshake timed out after " + _attachTimeoutMs + "ms");
-                Stop();
                 return null;
             }
             return await read.ConfigureAwait(false);
@@ -2906,6 +2912,17 @@ namespace GxMcp.Worker
             if (Interlocked.Exchange(ref _stopped, 1) != 0) return;
             try { _output.CompleteAdding(); } catch { }
             try { _pipe.Dispose(); } catch { }
+        }
+
+        /// <summary>
+        /// Lets the writer thread send what is already queued before the caller closes the pipe. Stop
+        /// disposes the pipe at once, so a rejected client would otherwise read end-of-stream instead of
+        /// the host_error that says why. Bounded: a client that never reads cannot hold the attachment.
+        /// </summary>
+        private void FinishOutput(Thread writer)
+        {
+            try { _output.CompleteAdding(); } catch (ObjectDisposedException) { }
+            writer.Join(RejectFlushTimeoutMs);
         }
 
         private void EnqueueError(string message)

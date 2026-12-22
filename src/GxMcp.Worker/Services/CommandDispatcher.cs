@@ -1995,7 +1995,7 @@ namespace GxMcp.Worker.Services
                 // has been removed so Worker IPC cannot overwrite or relaunch arbitrary binaries.
                 if (args?["sourceDir"] is JToken srcDirToken && srcDirToken.Type != JTokenType.Null)
                 {
-                    return McpResponse.Err(
+                    return Models.McpResponse.Err(
                         code: "ReloadSourceUnsupported",
                         message: "WorkerReload does not accept sourceDir; IPC-driven binary replacement is disabled.",
                         hint: "Update Worker binaries outside MCP (via SelfUpdater or local build scripts), then use mode=soft.");
@@ -2031,7 +2031,7 @@ namespace GxMcp.Worker.Services
                     }
                     catch { return softResp; }
                 }
-                return McpResponse.Err(
+                return Models.McpResponse.Err(
                     code: "UnsupportedReloadMode",
                     message: $"WorkerReload supports only mode=soft or mode=warm (received '{mode}').",
                     hint: "Use mode=soft for a graceful restart, or mode=warm to capture an index snapshot before restarting.");
