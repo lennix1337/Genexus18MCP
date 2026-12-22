@@ -1,0 +1,584 @@
+import * as assert from "assert";
+import * as vscode from "vscode";
+import { GxFileSystemProvider } from "../../gxFileSystem";
+import { CommandManager } from "../../managers/CommandManager";
+import { GxReferenceProvider } from "../../referenceProvider";
+import { GxUriParser } from "../../utils/GxUriParser";
+
+interface FakeOutputChannel extends vscode.OutputChannel {
+  lines: string[];
+  cleared: number;
+  shown: number;
+}
+
+function createFakeOutputChannel(name: string): FakeOutputChannel {
+  const lines: string[] = [];
+  const channel: FakeOutputChannel = {
+    name,
+    lines,
+    cleared: 0,
+    shown: 0,
+    append(value: string) {
+      lines.push(value);
+    },
+    appendLine(value: string) {
+      lines.push(value);
+    },
+    replace(value: string) {
+      lines.length = 0;
+      lines.push(value);
+    },
+    clear() {
+      channel.cleared += 1;
+      lines.length = 0;
+    },
+    show() {
+      channel.shown += 1;
+    },
+    hide() {},
+    dispose() {},
+  };
+  return channel;
+}
+
+interface CommandHarness {
+  commands: Map<string, (...args: any[]) => any>;
+  subscriptions: vscode.Disposable[];
+  fsProvider: GxFileSystemProvider;
+  diagnosticProvider: { refreshAll: () => Promise<void> };
+  referenceProvider: GxReferenceProvider;
+  infoMessages: string[];
+  warnMessages: string[];
+  errorMessages: string[];
+  executedCommands: Array<{ command: string; args: any[] }>;
+  createdChannels: FakeOutputChannel[];
+  restore: () => void;
+}
+
+function createCommandHarness(options?: {
+  activeTextEditor?: vscode.TextEditor;
+  visibleTextEditors?: vscode.TextEditor[];
+  inputBoxResult?: string;
+}): CommandHarness {
+  const commands = new Map<string, (...args: any[]) => any>();
+  const subscriptions: vscode.Disposable[] = [];
+  const infoMessages: string[] = [];
+  const warnMessages: string[] = [];
+  const errorMessages: string[] = [];
+  const executedCommands: Array<{ command: string; args: any[] }> = [];
+  const createdChannels: FakeOutputChannel[] = [];
+
+  const origRegisterCommand = vscode.commands.registerCommand;
+  const origExecuteCommand = vscode.commands.executeCommand;
+  const origCreateOutputChannel = vscode.window.createOutputChannel;
+  const origWithProgress = vscode.window.withProgress;
+  const origShowInfo = vscode.window.showInformationMessage;
+  const origShowWarn = vscode.window.showWarningMessage;
+  const origShowError = vscode.window.showErrorMessage;
+  const origShowInputBox = vscode.window.showInputBox;
+  const origActiveEditorDesc = Object.getOwnPropertyDescriptor(
+    vscode.window,
+    "activeTextEditor",
+  );
+  const origVisibleEditorsDesc = Object.getOwnPropertyDescriptor(
+    vscode.window,
+    "visibleTextEditors",
+  );
+
+  (vscode.commands as any).registerCommand = (
+    id: string,
+    callback: (...args: any[]) => any,
+  ) => {
+    commands.set(id, callback);
+    return { dispose: () => {} };
+  };
+
+  (vscode.commands as any).executeCommand = async (
+    command: string,
+    ...args: any[]
+  ) => {
+    executedCommands.push({ command, args });
+    return undefined;
+  };
+
+  (vscode.window as any).createOutputChannel = (name: string) => {
+    const channel = createFakeOutputChannel(name);
+    createdChannels.push(channel);
+    return channel;
+  };
+
+  (vscode.window as any).withProgress = async (
+    _opts: unknown,
+    task: (progress: any, token: any) => Promise<any>,
+  ) => {
+    return task(
+      { report: () => {} },
+      { isCancellationRequested: false, onCancellationRequested: () => ({ dispose: () => {} }) },
+    );
+  };
+
+  (vscode.window as any).showInformationMessage = async (msg: string) => {
+    infoMessages.push(msg);
+    return undefined;
+  };
+  (vscode.window as any).showWarningMessage = async (msg: string) => {
+    warnMessages.push(msg);
+    return undefined;
+  };
+  (vscode.window as any).showErrorMessage = async (msg: string) => {
+    errorMessages.push(msg);
+    return undefined;
+  };
+  (vscode.window as any).showInputBox = async () => options?.inputBoxResult;
+
+  if (options && "activeTextEditor" in options) {
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      configurable: true,
+      get: () => options.activeTextEditor,
+    });
+  }
+  if (options && "visibleTextEditors" in options) {
+    Object.defineProperty(vscode.window, "visibleTextEditors", {
+      configurable: true,
+      get: () => options.visibleTextEditors ?? [],
+    });
+  }
+
+  const fsProvider = new GxFileSystemProvider();
+  const referenceProvider = new GxReferenceProvider(fsProvider);
+  const diagnosticProvider = {
+    refreshAll: async () => {},
+  };
+  const fakeContext = {
+    subscriptions,
+    extensionPath: "",
+    extensionUri: vscode.Uri.file("/"),
+    globalState: { get: () => undefined, update: async () => {} },
+  } as unknown as vscode.ExtensionContext;
+
+  const manager = new CommandManager(
+    fakeContext,
+    fsProvider,
+    {} as any,
+    diagnosticProvider as any,
+    { setStatusBarMessage: () => {}, updateActiveContext: () => {} } as any,
+    {} as any,
+    undefined,
+    referenceProvider,
+  );
+  manager.register();
+
+  return {
+    commands,
+    subscriptions,
+    fsProvider,
+    diagnosticProvider,
+    referenceProvider,
+    infoMessages,
+    warnMessages,
+    errorMessages,
+    executedCommands,
+    createdChannels,
+    restore: () => {
+      (vscode.commands as any).registerCommand = origRegisterCommand;
+      (vscode.commands as any).executeCommand = origExecuteCommand;
+      (vscode.window as any).createOutputChannel = origCreateOutputChannel;
+      (vscode.window as any).withProgress = origWithProgress;
+      (vscode.window as any).showInformationMessage = origShowInfo;
+      (vscode.window as any).showWarningMessage = origShowWarn;
+      (vscode.window as any).showErrorMessage = origShowError;
+      (vscode.window as any).showInputBox = origShowInputBox;
+      if (origActiveEditorDesc) {
+        Object.defineProperty(
+          vscode.window,
+          "activeTextEditor",
+          origActiveEditorDesc,
+        );
+      }
+      if (origVisibleEditorsDesc) {
+        Object.defineProperty(
+          vscode.window,
+          "visibleTextEditors",
+          origVisibleEditorsDesc,
+        );
+      }
+    },
+  };
+}
+
+suite("GxFileSystemProvider.readFile - active MCP migration & cache hygiene", () => {
+  test("prefetches multiple parts via genexus_read with parts[] and caches returned parts", async () => {
+    const provider = new GxFileSystemProvider();
+    const calls: Array<{ name: string; args: any }> = [];
+    (provider as any).callMcpTool = async (name: string, args: any) => {
+      calls.push({ name, args });
+      return {
+        name: "MyProc",
+        type: "Procedure",
+        parts: {
+          Source: "msg('hello')",
+          Rules: "parm(in:&a);",
+        },
+      };
+    };
+
+    const uri = vscode.Uri.parse("gxkb18:/Procedure/MyProc.gx");
+    const sourceBytes = await provider.readFile(uri);
+    assert.strictEqual(Buffer.from(sourceBytes).toString("utf8"), "msg('hello')");
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].name, "genexus_read");
+    assert.strictEqual(calls[0].args.name, "Procedure:MyProc");
+    assert.ok(Array.isArray(calls[0].args.parts));
+    assert.ok(calls[0].args.parts.includes("Source"));
+    assert.ok(calls[0].args.parts.includes("Rules"));
+
+    // Prefetched parts should be populated in partsCache without another MCP call
+    const cachedParts = (provider as any)._cache.partsCache.get(uri.toString());
+    assert.ok(cachedParts, "expected partsCache entry for URI");
+    assert.strictEqual(
+      Buffer.from(cachedParts.get("Rules")).toString("utf8"),
+      "parm(in:&a);",
+    );
+    const secondSourceRead = await provider.readFile(uri);
+    assert.strictEqual(
+      Buffer.from(secondSourceRead).toString("utf8"),
+      "msg('hello')",
+    );
+    assert.strictEqual(calls.length, 1);
+  });
+
+  test("falls back to single-part genexus_read when multi-part prefetch throws", async () => {
+    const provider = new GxFileSystemProvider();
+    const calls: Array<{ name: string; args: any }> = [];
+    (provider as any).callMcpTool = async (name: string, args: any) => {
+      calls.push({ name, args });
+      if (Array.isArray(args?.parts)) {
+        throw new Error("Prefetch unsupported");
+      }
+      return { source: "FallbackSource()" };
+    };
+
+    const uri = vscode.Uri.parse("gxkb18:/Procedure/FallbackProc.gx");
+    const bytes = await provider.readFile(uri);
+    assert.strictEqual(Buffer.from(bytes).toString("utf8"), "FallbackSource()");
+    assert.strictEqual(calls.length, 2);
+    assert.strictEqual(calls[0].name, "genexus_read");
+    assert.ok(Array.isArray(calls[0].args.parts));
+    assert.strictEqual(calls[1].name, "genexus_read");
+    assert.strictEqual(calls[1].args.part, "Source");
+  });
+
+  test("does NOT cache error comments in contentCache or readCache on failure", async () => {
+    const provider = new GxFileSystemProvider();
+    let shouldFail = true;
+    (provider as any).callMcpTool = async (_name: string, args: any) => {
+      if (shouldFail) {
+        if (Array.isArray(args?.parts)) {
+          throw new Error("Prefetch boom");
+        }
+        return { error: "Temporary gateway error" };
+      }
+      return { source: "RecoveredSource()" };
+    };
+
+    const uri = vscode.Uri.parse("gxkb18:/Procedure/RetryProc.gx");
+    const first = await provider.readFile(uri);
+    assert.ok(
+      Buffer.from(first).toString("utf8").startsWith("// Error reading part:"),
+    );
+
+    const cache = (provider as any)._cache;
+    assert.strictEqual(cache.contentCache.has(uri.toString()), false);
+    assert.strictEqual(
+      cache.readCache.has(cache.getCacheKey(uri, "Source")),
+      false,
+    );
+
+    // Retry should succeed and now return real source
+    shouldFail = false;
+    const second = await provider.readFile(uri);
+    assert.strictEqual(Buffer.from(second).toString("utf8"), "RecoveredSource()");
+    assert.strictEqual(cache.contentCache.has(uri.toString()), true);
+  });
+
+  test("does NOT cache error comments when single-part read throws", async () => {
+    const provider = new GxFileSystemProvider();
+    let shouldThrow = true;
+    (provider as any).callMcpTool = async () => {
+      if (shouldThrow) {
+        throw new Error("Network disconnected");
+      }
+      return { source: "BackOnline()" };
+    };
+
+    const uri = vscode.Uri.parse("gxkb18:/Procedure/ThrowProc.gx");
+    const first = await provider.readFile(uri);
+    assert.ok(
+      Buffer.from(first).toString("utf8").includes("Network disconnected"),
+    );
+
+    const cache = (provider as any)._cache;
+    assert.strictEqual(cache.contentCache.has(uri.toString()), false);
+    assert.strictEqual(
+      cache.readCache.has(cache.getCacheKey(uri, "Source")),
+      false,
+    );
+
+    shouldThrow = false;
+    const second = await provider.readFile(uri);
+    assert.strictEqual(Buffer.from(second).toString("utf8"), "BackOnline()");
+  });
+});
+
+suite("CommandManager - migrated tools, references, error handling, and channel reuse", () => {
+  test("nexus-ide.getSQL invokes genexus_db(action=sql_ddl), renders ddl/dbms/source, and reuses GeneXus SQL channel", async () => {
+    const harness = createCommandHarness();
+    try {
+      const mcpCalls: Array<{ name: string; args: any }> = [];
+      (harness.fsProvider as any).callMcpTool = async (name: string, args: any) => {
+        mcpCalls.push({ name, args });
+        return {
+          ddl: "CREATE TABLE Customer (CustomerId NUMBER);",
+          dbms: "Oracle",
+          source: "Native (reorg.sql)",
+        };
+      };
+
+      const handler = harness.commands.get("nexus-ide.getSQL")!;
+      await handler({ gxName: "Customer" });
+      await handler({ gxName: "Customer" });
+
+      assert.strictEqual(mcpCalls.length, 2);
+      assert.strictEqual(mcpCalls[0].name, "genexus_db");
+      assert.deepStrictEqual(mcpCalls[0].args, {
+        action: "sql_ddl",
+        name: "Customer",
+      });
+
+      const sqlChannels = harness.createdChannels.filter(
+        (c) => c.name === "GeneXus SQL",
+      );
+      assert.strictEqual(sqlChannels.length, 1, "GeneXus SQL channel must be reused");
+      assert.ok(harness.subscriptions.includes(sqlChannels[0]));
+
+      const joined = sqlChannels[0].lines.join("\n");
+      assert.ok(joined.includes("CREATE TABLE Customer"));
+      assert.ok(joined.includes("Oracle"));
+      assert.ok(joined.includes("Native (reorg.sql)"));
+      assert.strictEqual(harness.infoMessages.length, 2);
+      assert.strictEqual(harness.errorMessages.length, 0);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("gx.showReferences resolves real vscode.Location[] via GxReferenceProvider", async () => {
+    const activeUri = vscode.Uri.parse("gxkb18:/Transaction/Customer.trn.gx");
+    const harness = createCommandHarness({
+      activeTextEditor: {
+        document: { uri: activeUri },
+      } as unknown as vscode.TextEditor,
+    });
+    try {
+      (harness.fsProvider as any).queryObjects = async () => ({
+        results: [{ type: "Procedure", name: "PrintCustomer" }],
+      });
+      (harness.fsProvider as any).callMcpTool = async (_name: string, args: any) => ({
+        results: (args.targets as string[]).map((target) => ({
+          object: target,
+          source: "For Each Customer\n  msg(CustomerName)\nEndFor",
+        })),
+      });
+
+      const handler = harness.commands.get("gx.showReferences")!;
+      await handler("Customer");
+
+      const showRefCall = harness.executedCommands.find(
+        (c) => c.command === "editor.action.showReferences",
+      );
+      assert.ok(showRefCall, "expected editor.action.showReferences to be executed");
+      const locations = showRefCall!.args[2] as vscode.Location[];
+      assert.ok(Array.isArray(locations) && locations.length === 1);
+      assert.ok(locations[0].uri.toString().includes("PrintCustomer"));
+      assert.strictEqual(locations[0].range.start.line, 0);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.rebuildAll reports errors on failure payloads and completion only on success", async () => {
+    const harness = createCommandHarness();
+    try {
+      const handler = harness.commands.get("nexus-ide.rebuildAll")!;
+
+      const failurePayloads = [
+        { isError: true, error: "SDK busy" },
+        { error: "License expired" },
+        { status: "Failed", output: "Compilation errors" },
+        null,
+      ];
+
+      for (const payload of failurePayloads) {
+        harness.infoMessages.length = 0;
+        harness.errorMessages.length = 0;
+        (harness.fsProvider as any).callMcpTool = async () => payload;
+        await handler();
+        assert.strictEqual(
+          harness.infoMessages.length,
+          0,
+          `must not report completion for payload ${JSON.stringify(payload)}`,
+        );
+        assert.strictEqual(
+          harness.errorMessages.length,
+          1,
+          `must show error message for payload ${JSON.stringify(payload)}`,
+        );
+      }
+
+      harness.infoMessages.length = 0;
+      harness.errorMessages.length = 0;
+      (harness.fsProvider as any).callMcpTool = async () => ({ status: "Success" });
+      await handler();
+      assert.strictEqual(harness.errorMessages.length, 0);
+      assert.deepStrictEqual(harness.infoMessages, ["Rebuild All completed!"]);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.runTest warns when no GeneXus object is active, catches rejections, and reuses GeneXus Test channel", async () => {
+    const harness = createCommandHarness({
+      activeTextEditor: undefined,
+      visibleTextEditors: [],
+    });
+    try {
+      const origGetActive = GxUriParser.getActiveGxUri;
+      GxUriParser.getActiveGxUri = () => null;
+      try {
+        const handler = harness.commands.get("nexus-ide.runTest")!;
+        await handler();
+        assert.strictEqual(harness.warnMessages.length, 1);
+        assert.strictEqual(harness.createdChannels.length, 0);
+
+        (harness.fsProvider as any).callMcpTool = async () => {
+          throw new Error("Gateway crashed");
+        };
+        await handler({ gxName: "MyUnitTest" });
+        assert.strictEqual(harness.errorMessages.length, 1);
+        assert.ok(harness.errorMessages[0].includes("Gateway crashed"));
+
+        (harness.fsProvider as any).callMcpTool = async () => ({
+          status: "Success",
+          output: "All assertions passed",
+        });
+        await handler({ gxName: "MyUnitTest" });
+        assert.strictEqual(harness.infoMessages.length, 1);
+
+        const testChannels = harness.createdChannels.filter(
+          (c) => c.name === "GeneXus Test",
+        );
+        assert.strictEqual(testChannels.length, 1, "GeneXus Test channel must be reused");
+        assert.ok(harness.subscriptions.includes(testChannels[0]));
+      } finally {
+        GxUriParser.getActiveGxUri = origGetActive;
+      }
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.runLinter warns when no GeneXus object is active and catches refreshAll rejections", async () => {
+    const harness = createCommandHarness({
+      activeTextEditor: undefined,
+      visibleTextEditors: [],
+    });
+    try {
+      const origGetActive = GxUriParser.getActiveGxUri;
+      GxUriParser.getActiveGxUri = () => null;
+      try {
+        const handler = harness.commands.get("nexus-ide.runLinter")!;
+        await handler();
+        assert.strictEqual(harness.warnMessages.length, 1);
+
+        harness.diagnosticProvider.refreshAll = async () => {
+          throw new Error("Linter backend error");
+        };
+        await handler({ gxName: "MyProc" });
+        assert.strictEqual(harness.errorMessages.length, 1);
+        assert.ok(harness.errorMessages[0].includes("Linter backend error"));
+      } finally {
+        GxUriParser.getActiveGxUri = origGetActive;
+      }
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.extractProcedure reads selection from the GeneXus editor owning activeDoc and catches MCP errors", async () => {
+    const unrelatedEditor = {
+      document: {
+        uri: vscode.Uri.parse("untitled:Notes.txt"),
+        getText: () => "UNRELATED",
+      },
+      selection: new vscode.Selection(0, 0, 0, 9),
+    } as unknown as vscode.TextEditor;
+
+    const gxSelection = new vscode.Selection(1, 0, 1, 14);
+    const gxEditor = {
+      document: {
+        uri: vscode.Uri.parse("gxkb18:/Procedure/InvoiceCalc.gx"),
+        getText: (sel: vscode.Selection) =>
+          sel === gxSelection ? "&Total = &Qty * &Price" : "WRONG_SELECTION",
+      },
+      selection: gxSelection,
+    } as unknown as vscode.TextEditor;
+
+    const harness = createCommandHarness({
+      activeTextEditor: unrelatedEditor,
+      visibleTextEditors: [unrelatedEditor, gxEditor],
+      inputBoxResult: "CalculateTotal",
+    });
+    try {
+      const refactorCalls: any[] = [];
+      (harness.fsProvider as any).callMcpTool = async (name: string, args: any) => {
+        refactorCalls.push({ name, args });
+        throw new Error("Refactor failed");
+      };
+
+      const handler = harness.commands.get("nexus-ide.extractProcedure")!;
+      await handler();
+
+      assert.strictEqual(refactorCalls.length, 1);
+      assert.strictEqual(refactorCalls[0].name, "genexus_refactor");
+      assert.strictEqual(refactorCalls[0].args.objectName, "InvoiceCalc");
+      assert.strictEqual(refactorCalls[0].args.code, "&Total = &Qty * &Price");
+      assert.strictEqual(refactorCalls[0].args.procedureName, "CalculateTotal");
+      assert.strictEqual(harness.errorMessages.length, 1);
+      assert.ok(harness.errorMessages[0].includes("Refactor failed"));
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.buildObject reuses a single GeneXus Build output channel registered in subscriptions", async () => {
+    const harness = createCommandHarness();
+    try {
+      (harness.fsProvider as any).callMcpTool = async () => ({
+        status: "Success",
+        output: "Build OK",
+      });
+
+      const handler = harness.commands.get("nexus-ide.buildObject")!;
+      await handler({ gxName: "MyProc" });
+      await handler({ gxName: "MyProc" });
+
+      const buildChannels = harness.createdChannels.filter(
+        (c) => c.name === "GeneXus Build",
+      );
+      assert.strictEqual(buildChannels.length, 1, "GeneXus Build channel must be reused");
+      assert.ok(harness.subscriptions.includes(buildChannels[0]));
+    } finally {
+      harness.restore();
+    }
+  });
+});

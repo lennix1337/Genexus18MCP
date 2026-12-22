@@ -90,6 +90,14 @@ You do **not** need to clone this repo or install anything globally — `npx` ha
 
 ## Quickstart (3 steps, ~5 minutes)
 
+### One-click install (VS Code & Cursor)
+
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect/mcp/install?name=genexus18mcp&config=%7B%22command%22%3A%22npx.cmd%22%2C%22args%22%3A%5B%22-y%22%2C%22genexus-mcp%40latest%22%5D%7D)
+[![Install in VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Install_Server-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=genexus18mcp&config=%7B%22command%22%3A%22npx.cmd%22%2C%22args%22%3A%5B%22-y%22%2C%22genexus-mcp%40latest%22%5D%7D)
+[![Install in Cursor](https://img.shields.io/badge/Cursor-Install_Server-000000?style=flat-square&logo=cursor&logoColor=white)](https://cursor.com/en/install-mcp?name=genexus18mcp&config=eyJjb21tYW5kIjoibnB4LmNtZCIsImFyZ3MiOlsiLXkiLCJnZW5leHVzLW1jcEBsYXRlc3QiXX0%3D)
+
+> After clicking an install button, run `npx genexus-mcp@latest init --kb "<YourKB>" --gx "<YourGeneXus>"` (or `npx genexus-mcp@latest init --interactive`) once so `genexus-mcp` knows your Knowledge Base and GeneXus installation paths.
+
 ### Find your two paths first
 
 Before running the installer, note these down:
@@ -134,7 +142,7 @@ The trade-off is that a pinned install is not updated by restarting the client: 
 
 ### Step 2 — Check the client registration
 
-Step 1 auto-registers every supported client it detects, including Claude Desktop, Claude Code, Cursor, Antigravity, Gemini CLI, OpenCode, Codex CLI, and VS Code. Run `npx genexus-mcp clients` to confirm. If yours wasn't detected, register it manually — see the [client setup guide](TROUBLESHOOTING.md#client-setup).
+Step 1 auto-registers every supported client it detects, including Claude Desktop, Claude Code, Cursor, Antigravity, Gemini CLI, OpenCode, Codex CLI, VS Code, Windsurf, Cline, and GitHub Copilot CLI. Run `npx genexus-mcp clients` to confirm. If yours wasn't detected, register it manually — see the [client setup guide](TROUBLESHOOTING.md#client-setup).
 
 ### Step 3 — Restart your AI client, then test
 
@@ -268,6 +276,9 @@ Auto-detected and auto-configured by the installer:
 | Codex CLI | ✅ | Writes `~/.codex/config.toml` |
 | VS Code / VS Code Insiders | ✅ | Native MCP (`User/mcp.json`); restart required |
 | OpenCode Desktop | ✅ | Shares `opencode.jsonc` with OpenCode CLI; restart required |
+| Windsurf | ✅ | Writes `~/.codeium/windsurf/mcp_config.json`; restart required |
+| Cline | ✅ | Writes VS Code Cline `cline_mcp_settings.json`; reload window |
+| GitHub Copilot CLI | ✅ | Writes `~/.copilot/mcp-config.json` (`type: "local"`, `tools: ["*"]`) |
 | Any MCP client | Manual | See the [client setup guide](TROUBLESHOOTING.md#client-setup) |
 
 Run **`npx genexus-mcp clients`** at any time to see which agents are installed, which have `genexus` registered, and whether any point at a stale gateway exe. To (re)register specific ones: `npx genexus-mcp clients add --clients antigravity,vscode`.

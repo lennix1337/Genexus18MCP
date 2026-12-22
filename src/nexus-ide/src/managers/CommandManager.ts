@@ -20,9 +20,14 @@ import {
 import { resolveGatewayHttpPort } from "../utils/GatewayConfig";
 import { GxUriParser } from "../utils/GxUriParser";
 import { Logger } from "../utils/Logger";
+import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
+import { GxReferenceProvider } from "../referenceProvider";
 import {
+  AUTO_FIX_PREVIEW_SCHEME,
   AiAutoFixPreviewProvider,
   AiAutoFixService,
+  applyPendingAutoFix,
+  dismissPendingAutoFix,
   presentAutoFixResult,
 } from "../aiAutoFixService";
 
@@ -57,6 +62,8 @@ type DiscoveryResourceItem = vscode.QuickPickItem & {
 export class CommandManager {
   private readonly autoFixService: AiAutoFixService;
   private readonly autoFixPreviewProvider: AiAutoFixPreviewProvider;
+  private readonly referenceProvider: GxReferenceProvider;
+  private readonly outputChannels = new Map<string, vscode.OutputChannel>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -66,13 +73,81 @@ export class CommandManager {
     private readonly contextManager: ContextManager,
     private readonly historyProvider: any,
     autoFixPreviewProvider?: AiAutoFixPreviewProvider,
+    referenceProvider?: GxReferenceProvider,
   ) {
     this.autoFixPreviewProvider =
       autoFixPreviewProvider ?? new AiAutoFixPreviewProvider();
+    this.referenceProvider =
+      referenceProvider ?? new GxReferenceProvider(this.provider);
     this.autoFixService = new AiAutoFixService({
       callMcpTool: (name, args, customTimeout, signal) =>
         this.provider.callMcpTool(name, args, customTimeout, signal),
     });
+  }
+
+  private getOutputChannel(name: string): vscode.OutputChannel {
+    let channel = this.outputChannels.get(name);
+    if (!channel) {
+      channel = vscode.window.createOutputChannel(name);
+      this.outputChannels.set(name, channel);
+      this.context.subscriptions.push(channel);
+    }
+    return channel;
+  }
+
+  private getGatewayFailureMessage(
+    prefix: string,
+    result: unknown,
+  ): string | undefined {
+    if (result === null || result === undefined) {
+      return `${prefix}: Empty response from Gateway.`;
+    }
+    if (typeof result !== "object") {
+      return undefined;
+    }
+
+    const payload = result as Record<string, unknown>;
+    const status =
+      typeof payload.status === "string"
+        ? payload.status.trim().toLowerCase()
+        : "";
+    const statusIndicatesFailure =
+      status === "error" ||
+      status === "failed" ||
+      status === "failure" ||
+      status === "aborted" ||
+      status === "cancelled" ||
+      status === "canceled" ||
+      status === "timeout" ||
+      status.startsWith("fail") ||
+      status.startsWith("err");
+
+    const hasErrorField =
+      typeof payload.error === "string"
+        ? payload.error.trim().length > 0
+        : payload.error !== undefined &&
+          payload.error !== null &&
+          payload.error !== false;
+
+    if (
+      payload.isError === true ||
+      payload.success === false ||
+      payload.ok === false ||
+      hasErrorField ||
+      statusIndicatesFailure
+    ) {
+      if (typeof payload.error === "string" && payload.error.trim().length > 0) {
+        return formatMcpErrorMessage(prefix, payload);
+      }
+      const detail =
+        (typeof payload.message === "string" && payload.message.trim()) ||
+        (typeof payload.output === "string" && payload.output.trim()) ||
+        (typeof payload.details === "string" && payload.details.trim()) ||
+        (status ? `Status: ${String(payload.status)}` : "Unknown failure");
+      return `${prefix}: ${detail}`;
+    }
+
+    return undefined;
   }
 
   register() {
@@ -248,8 +323,7 @@ export class CommandManager {
             return;
           }
 
-          const outputChannel =
-            vscode.window.createOutputChannel("GeneXus Build");
+          const outputChannel = this.getOutputChannel("GeneXus Build");
           outputChannel.show();
           outputChannel.appendLine(
             `[Build] Iniciando 'Build with this only' para: ${objName}...`,
@@ -311,14 +385,26 @@ export class CommandManager {
           },
           async () => {
             try {
-              await this.provider.callMcpTool(
+              const result = await this.provider.callMcpTool(
                 "genexus_lifecycle",
                 { action: "rebuild" },
                 600000,
               );
+              const failureMessage = this.getGatewayFailureMessage(
+                "Rebuild All failed",
+                result,
+              );
+              if (failureMessage) {
+                Logger.error(`[Nexus IDE] ${failureMessage}`);
+                vscode.window.showErrorMessage(failureMessage);
+                return;
+              }
               vscode.window.showInformationMessage("Rebuild All completed!");
             } catch (e) {
-              vscode.window.showErrorMessage(`Rebuild All failed: ${e}`);
+              Logger.error(`[Nexus IDE] Rebuild All failed: ${e}`);
+              vscode.window.showErrorMessage(
+                formatMcpErrorMessage("Rebuild All failed", e),
+              );
             }
           },
         );
@@ -341,7 +427,7 @@ export class CommandManager {
             return;
           }
 
-          const outputChannel = vscode.window.createOutputChannel("GeneXus SQL");
+          const outputChannel = this.getOutputChannel("GeneXus SQL");
           outputChannel.show();
           outputChannel.appendLine(`[SQL] Extraindo DDL para: ${objName}...`);
 
@@ -354,26 +440,48 @@ export class CommandManager {
             async () => {
               try {
                 const result = await this.provider.callMcpTool(
-                  "genexus_get_sql",
-                  { name: objName },
+                  "genexus_db",
+                  { action: "sql_ddl", name: objName },
                   30000,
                 );
 
-                if (result && result.ddl) {
+                if (
+                  result &&
+                  !result.isError &&
+                  !result.error &&
+                  typeof result.ddl === "string" &&
+                  result.ddl.length > 0
+                ) {
                   outputChannel.clear();
-                  outputChannel.appendLine(`-- SQL DDL para ${objName} (${result.dbms || "Oracle"})`);
-                  outputChannel.appendLine(`-- Fonte: ${result.source}`);
+                  outputChannel.appendLine(
+                    `-- SQL DDL para ${objName} (${result.dbms || "Oracle"})`,
+                  );
+                  outputChannel.appendLine(
+                    `-- Fonte: ${result.source || "Unknown"}`,
+                  );
                   outputChannel.appendLine("");
                   outputChannel.appendLine(result.ddl);
-                  vscode.window.showInformationMessage(`SQL de ${objName} extraído com sucesso!`);
+                  vscode.window.showInformationMessage(
+                    `SQL de ${objName} extraído com sucesso!`,
+                  );
                 } else {
-                  const errorMsg = result?.error || "Não foi possível extrair o SQL.";
+                  const errorMsg =
+                    this.getGatewayFailureMessage(
+                      `Falha ao obter SQL de ${objName}`,
+                      result,
+                    ) || `Falha ao obter SQL de ${objName}: Não foi possível extrair o SQL.`;
+                  Logger.error(`[Nexus IDE] ${errorMsg}`);
                   outputChannel.appendLine(`ERRO: ${errorMsg}`);
-                  vscode.window.showErrorMessage(`Falha ao obter SQL de ${objName}.`);
+                  vscode.window.showErrorMessage(errorMsg);
                 }
               } catch (e) {
-                outputChannel.appendLine(`ERRO CRÍTICO: ${e}`);
-                vscode.window.showErrorMessage(`Erro ao chamar MCP: ${e}`);
+                Logger.error(`[Nexus IDE] getSQL failed for ${objName}: ${e}`);
+                const errorMsg = formatMcpErrorMessage(
+                  `Falha ao obter SQL de ${objName}`,
+                  e,
+                );
+                outputChannel.appendLine(`ERRO CRÍTICO: ${errorMsg}`);
+                vscode.window.showErrorMessage(errorMsg);
               }
             },
           );
@@ -770,14 +878,19 @@ export class CommandManager {
 
       vscode.commands.registerCommand(
         "gx.showReferences",
-        async (_objName: string) => {
+        async (objName?: string) => {
           const activeEditor = vscode.window.activeTextEditor;
           if (!activeEditor) return;
+          const targetName =
+            objName || GxUriParser.getObjectName(activeEditor.document.uri);
+          const locations = targetName
+            ? await this.referenceProvider.findReferencesByName(targetName)
+            : [];
           await vscode.commands.executeCommand(
             "editor.action.showReferences",
             activeEditor.document.uri,
             new vscode.Position(0, 0),
-            [],
+            locations,
           );
         },
       ),
@@ -819,15 +932,19 @@ export class CommandManager {
         async (item?: GxTreeItem) => {
           let objName = item?.gxName;
           if (!objName) {
-            const editor = vscode.window.activeTextEditor;
-            if (editor && GxUriParser.isGeneXusUri(editor.document.uri)) {
-              objName = GxUriParser.getObjectName(editor.document.uri);
+            const targetUri = GxUriParser.getActiveGxUri();
+            if (targetUri) {
+              objName = GxUriParser.getObjectName(targetUri);
             }
           }
-          if (!objName) return;
+          if (!objName) {
+            vscode.window.showWarningMessage(
+              "Open or select a GeneXus object to run unit tests.",
+            );
+            return;
+          }
 
-          const outputChannel =
-            vscode.window.createOutputChannel("GeneXus Test");
+          const outputChannel = this.getOutputChannel("GeneXus Test");
           outputChannel.show();
           outputChannel.appendLine(`[GXtest] Running tests for: ${objName}...`);
 
@@ -838,23 +955,45 @@ export class CommandManager {
               cancellable: false,
             },
             async () => {
-              const result = await this.provider.callMcpTool(
-                "genexus_test",
-                {
-                  name: objName,
-                },
-                300000,
-              );
-              if (result && result.status === "Success") {
-                outputChannel.appendLine(result.output || "Test passed!");
-                vscode.window.showInformationMessage(`Test ${objName} PASSED!`);
-              } else {
-                outputChannel.appendLine(
-                  result?.output || result?.error || "Test failed.",
+              try {
+                const result = await this.provider.callMcpTool(
+                  "genexus_test",
+                  {
+                    name: objName,
+                  },
+                  300000,
                 );
-                vscode.window.showErrorMessage(
-                  `Test ${objName} FAILED. Check output.`,
+                if (
+                  result &&
+                  !result.isError &&
+                  !result.error &&
+                  result.status === "Success"
+                ) {
+                  outputChannel.appendLine(
+                    this.stringifyGatewayResult(result.output || result.message) ||
+                      "Test passed!",
+                  );
+                  vscode.window.showInformationMessage(`Test ${objName} PASSED!`);
+                } else {
+                  const detail = result
+                    ? this.stringifyGatewayResult(
+                        result.output || result.error || result,
+                      )
+                    : "Empty response from Gateway.";
+                  Logger.error(`[Nexus IDE] Test ${objName} failed: ${detail}`);
+                  outputChannel.appendLine(detail || "Test failed.");
+                  vscode.window.showErrorMessage(
+                    `Test ${objName} FAILED. Check output.`,
+                  );
+                }
+              } catch (e) {
+                Logger.error(`[Nexus IDE] runTest failed for ${objName}: ${e}`);
+                const errorMsg = formatMcpErrorMessage(
+                  `Test ${objName} failed`,
+                  e,
                 );
+                outputChannel.appendLine(`ERROR: ${errorMsg}`);
+                vscode.window.showErrorMessage(errorMsg);
               }
             },
           );
@@ -871,7 +1010,12 @@ export class CommandManager {
               objName = GxUriParser.getObjectName(targetUri);
             }
           }
-          if (!objName) return;
+          if (!objName) {
+            vscode.window.showWarningMessage(
+              "Open or select a GeneXus object to run the Performance Linter.",
+            );
+            return;
+          }
 
           await vscode.window.withProgress(
             {
@@ -880,10 +1024,20 @@ export class CommandManager {
               cancellable: false,
             },
             async () => {
-              await this.diagnosticProvider.refreshAll();
-              vscode.window.showInformationMessage(
-                `Linter completed for ${objName}. Check Problems tab.`,
-              );
+              try {
+                await this.diagnosticProvider.refreshAll();
+                vscode.window.showInformationMessage(
+                  `Linter completed for ${objName}. Check Problems tab.`,
+                );
+              } catch (e) {
+                Logger.error(`[Nexus IDE] runLinter failed for ${objName}: ${e}`);
+                vscode.window.showErrorMessage(
+                  formatMcpErrorMessage(
+                    `Performance Linter failed for ${objName}`,
+                    e,
+                  ),
+                );
+              }
             },
           );
         },
@@ -892,19 +1046,23 @@ export class CommandManager {
       vscode.commands.registerCommand(
         "nexus-ide.extractProcedure",
         async () => {
-          const editor = vscode.window.activeTextEditor;
-          let activeDoc = editor?.document;
-          
-          if (!activeDoc || !GxUriParser.isGeneXusUri(activeDoc.uri)) {
-            const visibleEditor = vscode.window.visibleTextEditors.find((e) =>
-              GxUriParser.isGeneXusUri(e.document.uri),
-            );
-            activeDoc = visibleEditor?.document;
-          }
-          
-          if (!activeDoc || !editor) return;
+          const activeEditor = vscode.window.activeTextEditor;
+          const targetEditor =
+            activeEditor && GxUriParser.isGeneXusUri(activeEditor.document.uri)
+              ? activeEditor
+              : vscode.window.visibleTextEditors.find((e) =>
+                  GxUriParser.isGeneXusUri(e.document.uri),
+                );
 
-          const selection = editor.selection;
+          if (!targetEditor) {
+            vscode.window.showWarningMessage(
+              "Open a GeneXus object editor to extract code to a Procedure.",
+            );
+            return;
+          }
+
+          const activeDoc = targetEditor.document;
+          const selection = targetEditor.selection;
           const code = activeDoc.getText(selection);
           if (!code) {
             vscode.window.showErrorMessage(
@@ -926,29 +1084,45 @@ export class CommandManager {
               cancellable: false,
             },
             async () => {
-              const sourceName = GxUriParser.getObjectName(activeDoc!.uri);
-              const result = await this.provider.callMcpTool(
-                "genexus_refactor",
-                {
-                  action: "ExtractProcedure",
-                  objectName: sourceName,
-                  code,
-                  procedureName: procName,
-                },
-                300000,
-              );
+              try {
+                const sourceName = GxUriParser.getObjectName(activeDoc.uri);
+                const result = await this.provider.callMcpTool(
+                  "genexus_refactor",
+                  {
+                    action: "ExtractProcedure",
+                    objectName: sourceName,
+                    code,
+                    procedureName: procName,
+                  },
+                  300000,
+                );
 
-              if (result && result.status === "Success") {
-                vscode.window.showInformationMessage(
-                  `Procedure '${procName}' created and call injected!`,
+                if (
+                  result &&
+                  !result.isError &&
+                  !result.error &&
+                  result.status === "Success"
+                ) {
+                  vscode.window.showInformationMessage(
+                    `Procedure '${procName}' created and call injected!`,
+                  );
+                  await vscode.commands.executeCommand("nexus-ide.refreshTree");
+                  await vscode.commands.executeCommand(
+                    "workbench.action.files.save",
+                  );
+                } else {
+                  const errorMsg =
+                    this.getGatewayFailureMessage("Extraction failed", result) ||
+                    "Extraction failed: Unknown error";
+                  Logger.error(`[Nexus IDE] ${errorMsg}`);
+                  vscode.window.showErrorMessage(errorMsg);
+                }
+              } catch (e) {
+                Logger.error(
+                  `[Nexus IDE] extractProcedure failed for ${procName}: ${e}`,
                 );
-                await vscode.commands.executeCommand("nexus-ide.refreshTree");
-                await vscode.commands.executeCommand(
-                  "workbench.action.files.save",
-                );
-              } else {
                 vscode.window.showErrorMessage(
-                  `Extraction failed: ${result?.error || "Unknown error"}`,
+                  formatMcpErrorMessage("Extraction failed", e),
                 );
               }
             },
@@ -1053,7 +1227,89 @@ export class CommandManager {
           );
         },
       ),
+      vscode.commands.registerCommand(
+        "nexus-ide.autoFix.apply",
+        async (uri?: vscode.Uri) => {
+          const previewUri = this.resolveAutoFixPreviewUri(uri);
+          if (!previewUri) {
+            vscode.window.showWarningMessage(
+              "No active AI Auto-Fix preview found.",
+            );
+            return;
+          }
+
+          const outcome = await applyPendingAutoFix(
+            previewUri,
+            this.autoFixPreviewProvider,
+          );
+          if (outcome === "applied" || outcome === "stale") {
+            await this.closeAutoFixPreviewTab(previewUri);
+          }
+        },
+      ),
+      vscode.commands.registerCommand(
+        "nexus-ide.autoFix.dismiss",
+        async (uri?: vscode.Uri) => {
+          const previewUri = this.resolveAutoFixPreviewUri(uri);
+          if (!previewUri) {
+            return;
+          }
+
+          dismissPendingAutoFix(previewUri, this.autoFixPreviewProvider);
+          await this.closeAutoFixPreviewTab(previewUri);
+        },
+      ),
     );
+  }
+
+  private resolveAutoFixPreviewUri(uri?: vscode.Uri): vscode.Uri | undefined {
+    if (uri && uri.scheme === AUTO_FIX_PREVIEW_SCHEME) {
+      return uri;
+    }
+
+    const activeUri = vscode.window.activeTextEditor?.document.uri;
+    if (activeUri && activeUri.scheme === AUTO_FIX_PREVIEW_SCHEME) {
+      return activeUri;
+    }
+
+    const activeTabInput = vscode.window.tabGroups.activeTabGroup?.activeTab?.input;
+    if (
+      activeTabInput instanceof vscode.TabInputTextDiff &&
+      activeTabInput.modified.scheme === AUTO_FIX_PREVIEW_SCHEME
+    ) {
+      return activeTabInput.modified;
+    }
+
+    for (const editor of vscode.window.visibleTextEditors) {
+      if (editor.document.uri.scheme === AUTO_FIX_PREVIEW_SCHEME) {
+        return editor.document.uri;
+      }
+    }
+
+    return undefined;
+  }
+
+  private async closeAutoFixPreviewTab(previewUri: vscode.Uri): Promise<void> {
+    const target = previewUri.toString();
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        const input = tab.input;
+        const matchesDiff =
+          input instanceof vscode.TabInputTextDiff &&
+          input.modified.toString() === target;
+        const matchesText =
+          input instanceof vscode.TabInputText &&
+          input.uri.toString() === target;
+        if (matchesDiff || matchesText) {
+          try {
+            await vscode.window.tabGroups.close(tab);
+          } catch (err) {
+            Logger.debug(`[AiAutoFix] Could not close preview tab: ${err}`);
+          }
+          return;
+        }
+      }
+    }
   }
 
   private async resolveResourceTemplate(template: string): Promise<string | undefined> {
