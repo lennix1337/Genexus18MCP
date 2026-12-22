@@ -143,6 +143,7 @@ export class CommandManager {
         (typeof payload.message === "string" && payload.message.trim()) ||
         (typeof payload.output === "string" && payload.output.trim()) ||
         (typeof payload.details === "string" && payload.details.trim()) ||
+        (typeof payload.summary === "string" && payload.summary.trim()) ||
         (status ? `Status: ${String(payload.status)}` : "Unknown failure");
       return `${prefix}: ${detail}`;
     }
@@ -277,6 +278,22 @@ export class CommandManager {
     );
   }
 
+  /**
+   * The Gateway answers build, rebuild and reorg at once with a running job, and holds
+   * each poll for at most 50 s, so the outcome is only known by polling until it ends.
+   */
+  private async runLifecycleJob(args: Record<string, unknown>): Promise<any> {
+    let result = await this.provider.callMcpTool("genexus_lifecycle", args, 600000);
+    while (result?.job_id && /^(running|queued)$/i.test(result.status)) {
+      result = await this.provider.callMcpTool(
+        "genexus_lifecycle",
+        { action: "status", job_id: result.job_id, wait_until_done: true },
+        120000,
+      );
+    }
+    return result;
+  }
+
   private registerBuildCommands() {
     this.context.subscriptions.push(
       vscode.commands.registerCommand("nexus-ide.runReorg", async () => {
@@ -287,19 +304,15 @@ export class CommandManager {
             cancellable: false,
           },
           async () => {
-            const result = await this.provider.callMcpTool(
-              "genexus_lifecycle",
-              { action: "reorg" },
-              600000,
-            );
-            if (result && result.status === "Success") {
+            const result = await this.runLifecycleJob({ action: "reorg" });
+            if (/^succe(ss|eded)$/i.test(result?.status)) {
               vscode.window.showInformationMessage(
                 "Reorganization successful.",
               );
             } else {
               vscode.window.showErrorMessage(
                 "Reorganization failed: " +
-                  (result?.output || result?.error || "Unknown error"),
+                  (result?.output || result?.error || result?.summary || "Unknown error"),
               );
             }
           },
@@ -337,18 +350,14 @@ export class CommandManager {
             },
             async (_progress) => {
               try {
-                const result = await this.provider.callMcpTool(
-                  "genexus_lifecycle",
-                  {
-                    action: "build",
-                    target: objName,
-                  },
-                  600000,
-                );
+                const result = await this.runLifecycleJob({
+                  action: "build",
+                  target: objName,
+                });
 
-                if (result && result.status === "Success") {
+                if (/^succe(ss|eded)$/i.test(result?.status)) {
                   outputChannel.appendLine(
-                    this.stringifyGatewayResult(result.output || result.message) ||
+                    this.stringifyGatewayResult(result.output || result.message || result.summary) ||
                       "Build finalizado com sucesso.",
                   );
                   vscode.window.showInformationMessage(
@@ -385,11 +394,7 @@ export class CommandManager {
           },
           async () => {
             try {
-              const result = await this.provider.callMcpTool(
-                "genexus_lifecycle",
-                { action: "rebuild" },
-                600000,
-              );
+              const result = await this.runLifecycleJob({ action: "rebuild" });
               const failureMessage = this.getGatewayFailureMessage(
                 "Rebuild All failed",
                 result,
