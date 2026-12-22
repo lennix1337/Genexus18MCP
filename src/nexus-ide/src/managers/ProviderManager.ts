@@ -13,6 +13,7 @@ import { GxFormatProvider } from "../formatProvider";
 import { GxWorkspaceSymbolProvider } from "../workspaceSymbolProvider";
 import { GxCodeLensProvider } from "../codeLensProvider";
 import { GxReferenceProvider } from "../referenceProvider";
+import { GxCallHierarchyProvider } from "../callHierarchyProvider";
 import {
   AUTO_FIX_PREVIEW_SCHEME,
   AiAutoFixPreviewProvider,
@@ -22,6 +23,7 @@ export class ProviderManager {
   public historyProvider: any;
   public autoFixPreviewProvider: AiAutoFixPreviewProvider;
   public referenceProvider: GxReferenceProvider;
+  public callHierarchyProvider: GxCallHierarchyProvider;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -30,6 +32,7 @@ export class ProviderManager {
   ) {
     this.autoFixPreviewProvider = new AiAutoFixPreviewProvider();
     this.referenceProvider = new GxReferenceProvider(this.provider);
+    this.callHierarchyProvider = new GxCallHierarchyProvider(this.provider);
   }
 
   register() {
@@ -90,6 +93,10 @@ export class ProviderManager {
       vscode.languages.registerReferenceProvider(
         "genexus",
         this.referenceProvider,
+      ),
+      vscode.languages.registerCallHierarchyProvider(
+        "genexus",
+        this.callHierarchyProvider,
       ),
     );
 

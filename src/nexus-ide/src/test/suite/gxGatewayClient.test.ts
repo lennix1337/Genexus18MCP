@@ -77,44 +77,46 @@ suite("GxGatewayClient", () => {
     }
   }
 
-  test("retries a dropped response for an explicitly safe read tool", async () => {
-    let calls = 0;
-    const server = http.createServer((req, res) => {
-      let body = "";
-      req.on("data", (chunk) => body += chunk);
-      req.on("end", () => {
-        const command = JSON.parse(body);
-        if (command.method === "initialize") {
-          res.setHeader("mcp-session-id", "read-retry-session");
-          res.end(JSON.stringify({ result: {} }));
-          return;
-        }
-        if (command.method === "notifications/initialized") {
-          res.writeHead(202).end();
-          return;
-        }
-        calls++;
-        if (calls === 1) {
-          req.socket.destroy();
-          return;
-        }
-        res.end(JSON.stringify({ result: { ok: true } }));
+  for (const safeTool of ["genexus_read", "genexus_impact", "genexus_object_context"]) {
+    test(`retries a dropped response for an explicitly safe read tool (${safeTool})`, async () => {
+      let calls = 0;
+      const server = http.createServer((req, res) => {
+        let body = "";
+        req.on("data", (chunk) => body += chunk);
+        req.on("end", () => {
+          const command = JSON.parse(body);
+          if (command.method === "initialize") {
+            res.setHeader("mcp-session-id", "read-retry-session");
+            res.end(JSON.stringify({ result: {} }));
+            return;
+          }
+          if (command.method === "notifications/initialized") {
+            res.writeHead(202).end();
+            return;
+          }
+          calls++;
+          if (calls === 1) {
+            req.socket.destroy();
+            return;
+          }
+          res.end(JSON.stringify({ result: { ok: true } }));
+        });
       });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      try {
+        const address = server.address() as import("net").AddressInfo;
+        const client = new GxGatewayClient(`http://127.0.0.1:${address.port}/mcp`);
+        assert.deepStrictEqual(
+          await client.callMcpTool(safeTool, { name: "ProcedureA" }, 2000),
+          { ok: true },
+        );
+        assert.strictEqual(calls, 2);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    try {
-      const address = server.address() as import("net").AddressInfo;
-      const client = new GxGatewayClient(`http://127.0.0.1:${address.port}/mcp`);
-      assert.deepStrictEqual(
-        await client.callMcpTool("genexus_read", { name: "ProcedureA" }, 2000),
-        { ok: true },
-      );
-      assert.strictEqual(calls, 2);
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  });
+  }
 
   test("retries an expired session for an explicitly safe read tool", async () => {
     let calls = 0;
