@@ -326,6 +326,16 @@
         "category": "GeneXus"
       },
       {
+        "command": "nexus-ide.registerMcpGlobally",
+        "title": "Register MCP in Claude Desktop",
+        "category": "GeneXus"
+      },
+      {
+        "command": "nexus-ide.refreshMcpDiscovery",
+        "title": "Refresh MCP Discovery Snapshot",
+        "category": "GeneXus"
+      },
+      {
         "command": "nexus-ide.showMcpDiscovery",
         "title": "Show MCP Discovery Snapshot",
         "category": "GeneXus"

@@ -30,6 +30,12 @@ import {
   dismissPendingAutoFix,
   presentAutoFixResult,
 } from "../aiAutoFixService";
+import {
+  DEFAULT_CLAUDE_MCP_SERVER_NAME,
+  DiscoverySnapshot as McpDiscoverySnapshot,
+  RefreshDiscoveryOptions,
+  buildClaudeDesktopMcpEntry,
+} from "./McpDiscoveryManager";
 
 export function buildCopyMcpConfigSnippet(port: number): string {
   return JSON.stringify(
@@ -46,12 +52,26 @@ export function buildCopyMcpConfigSnippet(port: number): string {
   );
 }
 
-type DiscoverySnapshot = {
-  tools: any[];
-  resources: any[];
+export function buildCopyClaudeMcpConfigSnippet(
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        [DEFAULT_CLAUDE_MCP_SERVER_NAME]: buildClaudeDesktopMcpEntry(platform),
+      },
+    },
+    null,
+    2,
+  );
+}
+
+type DiscoverySnapshot = Omit<McpDiscoverySnapshot, "resourceTemplates"> & {
   resourceTemplates?: any[];
-  prompts: any[];
-  fetchedAt: string;
+};
+
+type CopyMcpTargetItem = vscode.QuickPickItem & {
+  target: "vscode" | "claude";
 };
 
 type DiscoveryResourceItem = vscode.QuickPickItem & {
@@ -74,6 +94,9 @@ export class CommandManager {
     private readonly historyProvider: any,
     autoFixPreviewProvider?: AiAutoFixPreviewProvider,
     referenceProvider?: GxReferenceProvider,
+    private readonly refreshDiscoverySnapshot?: (
+      options?: RefreshDiscoveryOptions,
+    ) => Promise<DiscoverySnapshot | null>,
   ) {
     this.autoFixPreviewProvider =
       autoFixPreviewProvider ?? new AiAutoFixPreviewProvider();
@@ -706,16 +729,77 @@ export class CommandManager {
     );
   }
 
+  private async loadDiscoverySnapshot(
+    forceRefresh = false,
+  ): Promise<DiscoverySnapshot | null> {
+    if (!forceRefresh) {
+      const cached = this.context.globalState.get<DiscoverySnapshot>(
+        STATE_KEY_MCP_DISCOVERY,
+      );
+      if (cached) {
+        return cached;
+      }
+    }
+
+    while (true) {
+      const snapshot = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: "GeneXus: Refreshing MCP discovery snapshot...",
+          cancellable: false,
+        },
+        async () => {
+          if (!this.refreshDiscoverySnapshot) {
+            Logger.warn(
+              "[CommandManager] Discovery refresh callback is not configured.",
+            );
+            return null;
+          }
+          try {
+            return await this.refreshDiscoverySnapshot({
+              fallbackToCache: !forceRefresh,
+            });
+          } catch (e) {
+            Logger.warn(`[CommandManager] On-demand MCP discovery failed: ${e}`);
+            return null;
+          }
+        },
+      );
+
+      if (snapshot) {
+        return snapshot;
+      }
+
+      const action = await vscode.window.showErrorMessage(
+        "Could not load the MCP discovery snapshot. Ensure the GeneXus MCP gateway is running.",
+        "Retry Discovery",
+        "Open Output Log",
+      );
+      if (action === "Retry Discovery") {
+        continue;
+      }
+      if (action === "Open Output Log") {
+        Logger.show();
+      }
+      return null;
+    }
+  }
+
   private registerMiscCommands() {
     this.context.subscriptions.push(
-      vscode.commands.registerCommand("nexus-ide.showMcpDiscovery", async () => {
-        const snapshot = this.context.globalState.get<DiscoverySnapshot>(
-          STATE_KEY_MCP_DISCOVERY,
-        );
+      vscode.commands.registerCommand("nexus-ide.refreshMcpDiscovery", async () => {
+        const snapshot = await this.loadDiscoverySnapshot(true);
         if (!snapshot) {
-          vscode.window.showWarningMessage(
-            "No MCP snapshot found. Wait for discovery to finish or reload the extension.",
-          );
+          return;
+        }
+        vscode.window.showInformationMessage(
+          `MCP discovery refreshed: ${(snapshot.tools ?? []).length} tools, ${(snapshot.resources ?? []).length} resources, ${(snapshot.prompts ?? []).length} prompts.`,
+        );
+      }),
+
+      vscode.commands.registerCommand("nexus-ide.showMcpDiscovery", async () => {
+        const snapshot = await this.loadDiscoverySnapshot();
+        if (!snapshot) {
           return;
         }
 
@@ -727,13 +811,8 @@ export class CommandManager {
       }),
 
       vscode.commands.registerCommand("nexus-ide.openMcpResource", async () => {
-        const snapshot = this.context.globalState.get<DiscoverySnapshot>(
-          STATE_KEY_MCP_DISCOVERY,
-        );
+        const snapshot = await this.loadDiscoverySnapshot();
         if (!snapshot) {
-          vscode.window.showWarningMessage(
-            "No MCP snapshot found. Wait for discovery to finish or reload the extension.",
-          );
           return;
         }
 
@@ -779,13 +858,8 @@ export class CommandManager {
       }),
 
       vscode.commands.registerCommand("nexus-ide.runMcpPrompt", async () => {
-        const snapshot = this.context.globalState.get<DiscoverySnapshot>(
-          STATE_KEY_MCP_DISCOVERY,
-        );
+        const snapshot = await this.loadDiscoverySnapshot();
         if (!snapshot) {
-          vscode.window.showWarningMessage(
-            "No MCP snapshot found. Wait for discovery to finish or reload the extension.",
-          );
           return;
         }
 
@@ -925,10 +999,43 @@ export class CommandManager {
           this.context.extensionPath,
           vscode.workspace.getConfiguration(CONFIG_SECTION),
         );
+        const claudeEntry = buildClaudeDesktopMcpEntry();
+        const selected = await vscode.window.showQuickPick<CopyMcpTargetItem>(
+          [
+            {
+              label: "VS Code / GitHub Copilot",
+              description: "HTTP (servers.genexus)",
+              detail: `http://127.0.0.1:${port}/mcp`,
+              target: "vscode",
+            },
+            {
+              label: "Claude Desktop",
+              description: `stdio via npx (mcpServers.${DEFAULT_CLAUDE_MCP_SERVER_NAME})`,
+              detail: `${claudeEntry.command} ${claudeEntry.args.join(" ")}`,
+              target: "claude",
+            },
+          ],
+          {
+            placeHolder: "Select the MCP client configuration format to copy",
+          },
+        );
+        if (!selected) {
+          return;
+        }
+
+        if (selected.target === "claude") {
+          const snippet = buildCopyClaudeMcpConfigSnippet();
+          await vscode.env.clipboard.writeText(snippet);
+          vscode.window.showInformationMessage(
+            `GeneXus MCP configuration snippet for Claude Desktop (mcpServers.${DEFAULT_CLAUDE_MCP_SERVER_NAME}) copied to clipboard!`,
+          );
+          return;
+        }
+
         const snippet = buildCopyMcpConfigSnippet(port);
         await vscode.env.clipboard.writeText(snippet);
         vscode.window.showInformationMessage(
-          `GeneXus MCP configuration snippet (http://127.0.0.1:${port}/mcp) copied to clipboard!`,
+          `GeneXus MCP configuration snippet for VS Code / GitHub Copilot (http://127.0.0.1:${port}/mcp) copied to clipboard!`,
         );
       }),
 
