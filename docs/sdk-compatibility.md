@@ -10,9 +10,16 @@ Both build and startup require a major declared in the version catalog and all a
 
 Provide the SDK through a self-hosted Windows build image or an installed developer workstation:
 
-Additional explicit locks are available for the inspected U11, U12 and U16
-installations in `config/sdk-compatibility-u11.json`,
-`config/sdk-compatibility-u12.json` and `config/sdk-compatibility-u16.json`.
+Additional explicit locks are available for these inspected installations:
+
+| Upgrade | Build | Manifest |
+| --- | --- | --- |
+| U11 | `18.0.11.185416` | `config/sdk-compatibility-u11.json` |
+| U12 | `18.0.12.186073` | `config/sdk-compatibility-u12.json` |
+| U16 | `18.0.16.189550` | `config/sdk-compatibility-u16.json` |
+| U16 | `18.0.16.189647` | `config/sdk-compatibility-u16-189647.json` |
+| U17 | `18.0.17.189980` | `config/sdk-compatibility-u17.json` |
+
 The original U10 reference remains the default. Select one manifest for each build;
 the resulting Worker carries that reference under `sdk-compatibility.json` and the
 version catalog under `config/gx-versions.json`. Both build and startup require a
