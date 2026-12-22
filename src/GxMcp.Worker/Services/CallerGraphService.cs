@@ -12,6 +12,15 @@ namespace GxMcp.Worker.Services
     // AnalyzeService.Inspect (via obj.GetReferencesTo()). This service is the
     // single source of truth for index-based graph queries; AnalyzeService and
     // BuildService delegate into it in later tasks (1.4, 5.1).
+    internal enum CallerLookupStatus
+    {
+        Found,
+        EmptyEnriched,
+        EmptyUnenriched,
+        Ambiguous,
+        Unindexed
+    }
+
     public class TransitiveResult
     {
         public List<string> Nodes { get; set; } = new List<string>();
@@ -60,17 +69,38 @@ namespace GxMcp.Worker.Services
         // SDK reference walker missed the callsite — see FR#3 in IndexCacheService).
         public List<string> GetCallers(string targetName)
         {
-            if (string.IsNullOrEmpty(targetName) || _index == null) return new List<string>();
+            TryGetCallers(targetName, out var callers);
+            return callers;
+        }
+
+        internal CallerLookupStatus TryGetCallers(string targetName, out List<string> callers)
+        {
+            callers = new List<string>();
+            if (string.IsNullOrEmpty(targetName) || _index == null)
+                return CallerLookupStatus.Unindexed;
+
             var idx = _index.GetIndex();
-            if (idx == null) return new List<string>();
+            if (idx == null)
+                return CallerLookupStatus.Unindexed;
+
             // A bare name is not a graph identity. If multiple typed entities
             // share it, fail closed instead of merging unrelated caller sets.
-            if (FindEntriesByName(idx, targetName).Count != 1) return new List<string>();
+            var matches = FindEntriesByName(idx, targetName);
+            if (matches.Count == 0)
+                return CallerLookupStatus.Unindexed;
+            if (matches.Count > 1)
+                return CallerLookupStatus.Ambiguous;
 
             var adjacency = GetAdjacency(idx);
-            if (!adjacency.Callers.TryGetValue(targetName, out var callers))
-                return new List<string>();
-            return new List<string>(callers);
+            if (adjacency.Callers.TryGetValue(targetName, out var found) && found != null && found.Count > 0)
+            {
+                callers = new List<string>(found);
+                return CallerLookupStatus.Found;
+            }
+
+            return matches[0]?.IsEnriched == true
+                ? CallerLookupStatus.EmptyEnriched
+                : CallerLookupStatus.EmptyUnenriched;
         }
 
         // Direct callees of objectName. Uses the entry's Calls list (the unified

@@ -31,16 +31,21 @@ namespace GxMcp.Worker.Services
         internal static ImpactResult Analyze(string root, string direction, int maxDepth, int maxNodes,
             Func<string, IReadOnlyList<string>> callers, Func<string, IReadOnlyList<string>> callees,
             Func<string, string> typeOf, string typeFilter = null)
+            => Analyze(root, direction, maxDepth, maxNodes, (node, _) => callers(node), callees, typeOf, typeFilter);
+
+        internal static ImpactResult Analyze(string root, string direction, int maxDepth, int maxNodes,
+            Func<string, bool, IReadOnlyList<string>> callers, Func<string, IReadOnlyList<string>> callees,
+            Func<string, string> typeOf, string typeFilter = null)
         {
             var result = new ImpactResult();
             var depth = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { [root] = 0 };
             var queue = new Queue<string>();
             queue.Enqueue(root);
 
-            IEnumerable<string> Neighbours(string node)
+            IEnumerable<string> Neighbours(string node, bool isDepthBoundary)
             {
                 var all = new List<string>();
-                if (direction != Down) all.AddRange(callers(node) ?? new string[0]);
+                if (direction != Down) all.AddRange(callers(node, isDepthBoundary) ?? new string[0]);
                 if (direction != Up) all.AddRange(callees(node) ?? new string[0]);
                 return all.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase);
             }
@@ -49,14 +54,28 @@ namespace GxMcp.Worker.Services
             {
                 string current = queue.Dequeue();
                 int currentDepth = depth[current];
-                foreach (string next in Neighbours(current))
+                bool atMaxDepth = currentDepth >= maxDepth;
+                if (atMaxDepth && result.TruncatedByDepth) break;
+
+                foreach (string next in Neighbours(current, atMaxDepth))
                 {
                     if (depth.ContainsKey(next)) continue;
-                    if (currentDepth >= maxDepth) { result.TruncatedByDepth = true; continue; }
-                    if (depth.Count - 1 >= maxNodes) { result.TruncatedByNodes = true; continue; }
+                    if (atMaxDepth)
+                    {
+                        result.TruncatedByDepth = true;
+                        break;
+                    }
+                    if (depth.Count - 1 >= maxNodes)
+                    {
+                        result.TruncatedByNodes = true;
+                        break;
+                    }
                     depth[next] = currentDepth + 1;
                     queue.Enqueue(next);
                 }
+
+                if (result.TruncatedByNodes || (atMaxDepth && result.TruncatedByDepth))
+                    break;
             }
 
             var affected = depth.Keys.ToList();
