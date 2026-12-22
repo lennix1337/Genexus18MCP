@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import { DiagramView } from "../../webviews/DiagramView";
 import { HistoryView, parseViewDiffMessage } from "../../webviews/HistoryView";
 import { IndexView } from "../../webviews/IndexView";
+import { LayoutView } from "../../webviews/LayoutView";
 import { PropertiesView, parseSetPropertyMessage } from "../../webviews/PropertiesView";
 import { StructureView, parseSaveMessage } from "../../webviews/StructureView";
 import { messagePage, renderWebviewShell, webviewBaseStyles } from "../../utils/webviewHtml";
@@ -214,10 +215,12 @@ suite("Webviews - script CSP, escaping and message validation", () => {
       "--vscode-input-border",
       "--vscode-errorForeground",
       "--vscode-testing-iconPassed",
+      "--vscode-editorWarning-foreground",
       "--vscode-symbolIcon-keyForeground",
       "--vscode-focusBorder",
       "--vscode-contrastBorder",
       "--vscode-contrastActiveBorder",
+      "body.vscode-light:not(.vscode-high-contrast-light)",
       "body.vscode-high-contrast",
       "body.vscode-high-contrast-light",
     ];
@@ -249,6 +252,32 @@ suite("Webviews - script CSP, escaping and message validation", () => {
       }
     });
   }
+
+  test("LayoutView: uses shared VS Code theme tokens with no hardcoded hex colors or low opacity", () => {
+    const panel = vscode.window.createWebviewPanel(
+      "gxLayoutThemeSecTest",
+      "Layout Theme Security Test",
+      vscode.ViewColumn.Beside,
+      { enableScripts: true },
+    );
+    try {
+      const html = LayoutView.buildHtml(panel.webview, "<html><body>Layout</body></html>", "Customer");
+      assert.ok(html.includes("--vscode-editor-background"), "LayoutView: missing shared --vscode-editor-background");
+      assert.ok(html.includes("--vscode-editor-foreground"), "LayoutView: missing shared --vscode-editor-foreground");
+      assert.ok(html.includes("body.vscode-light:not(.vscode-high-contrast-light)"), "LayoutView: missing light-theme override");
+      assert.ok(html.includes("body.vscode-high-contrast"), "LayoutView: missing high-contrast dark override");
+      assert.ok(html.includes("body.vscode-high-contrast-light"), "LayoutView: missing high-contrast light override");
+
+      const styleBlocks = html.match(/<style\b[^>]*>[\s\S]*?<\/style>/gi) ?? [];
+      assert.ok(styleBlocks.length > 0, "LayoutView: expected a <style> block");
+      for (const block of styleBlocks) {
+        assert.ok(!/#[0-9a-f]{3,8}\b/i.test(block), "LayoutView: hardcoded hex color found in <style>");
+        assert.ok(!/opacity\s*:\s*0?\.[0-9]+/i.test(block), "LayoutView: low opacity found in <style>");
+      }
+    } finally {
+      panel.dispose();
+    }
+  });
 
   test("parseViewDiffMessage accepts only a viewDiff for the panel's object with an integer version", () => {
     assert.strictEqual(parseViewDiffMessage({ command: "viewDiff", versionId: 4, objName: "A" }, "A"), 4);
@@ -314,6 +343,14 @@ suite("Webviews - script CSP, escaping and message validation", () => {
     assert.ok(/\.btn-del:focus-visible\s*\{[^}]*opacity:\s*1/.test(html), ".btn-del:focus-visible must set opacity: 1");
     assert.ok(/button\.icon\s*\{[^}]*min-width:\s*24px[^}]*min-height:\s*24px/.test(html), "button.icon must enforce 24x24px minimum size");
     assert.ok(/\.btn-del\s*\{[^}]*min-width:\s*24px[^}]*min-height:\s*24px/.test(html), ".btn-del must enforce 24x24px minimum size");
+    assert.ok(
+      /\[contenteditable="true"\]\s*\{[^}]*min-height:\s*24px[^}]*min-width:\s*24px/.test(html),
+      "[contenteditable=\"true\"] must enforce 24x24px minimum target size",
+    );
+    assert.ok(
+      !/<td\b[^>]*\b(contenteditable|role="textbox"|data-field=)/.test(html),
+      "StructureView must not place contenteditable, role=\"textbox\", or data-field directly on <td>",
+    );
     assert.ok(/\.actions-cell\s*\{[^}]*width:\s*36px/.test(html), ".actions-cell must be widened to 36px");
     assert.ok(
       html.includes('<button type="button" class="btn-del" data-action="delete-row" aria-label="Delete ${esc(item.name)}"><span aria-hidden="true">×</span></button>'),

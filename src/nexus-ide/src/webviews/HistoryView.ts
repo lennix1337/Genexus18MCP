@@ -93,16 +93,24 @@ export class HistoryView {
           panel.webview.html = this.getHtml(objName, rows, panel.webview.cspSource);
         } else {
           panel.webview.html = retryableErrorPage({
-            title: "History Load Error",
+            lang: "pt-BR",
+            title: "Erro ao carregar historico",
             message: formatMcpErrorMessage("Historico:", result || "Historico nao encontrado."),
+            retryLabel: "Tentar novamente",
+            retryAriaLabel: "Tentar novamente carregar o historico",
+            retryingLabel: "Tentando novamente...",
             cspSource: panel.webview.cspSource,
           });
         }
       } catch (e) {
         if (!disposed) {
           panel.webview.html = retryableErrorPage({
-            title: "History Load Error",
+            lang: "pt-BR",
+            title: "Erro ao carregar historico",
             message: formatMcpErrorMessage("Erro critico:", e),
+            retryLabel: "Tentar novamente",
+            retryAriaLabel: "Tentar novamente carregar o historico",
+            retryingLabel: "Tentando novamente...",
             cspSource: panel.webview.cspSource,
           });
         }

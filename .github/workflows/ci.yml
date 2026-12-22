@@ -365,6 +365,10 @@ jobs:
         shell: pwsh
         run: cargo test --doc --manifest-path src/gx-engine/Cargo.toml --locked
 
+      - name: Test gx-engine Python scripts
+        shell: pwsh
+        run: python -m unittest discover -s src/gx-engine/scripts -v
+
       # Advisory audit of the locked dependency graph (RustSec); the install is checksum-pinned.
       - name: Install cargo-audit
         uses: ./.github/actions/install-cargo-audit
@@ -432,22 +436,16 @@ jobs:
           python scripts/verify-release-metadata.py --root . --version $version
           if ($LASTEXITCODE -ne 0) { throw 'Release-facing metadata is out of sync. Run python scripts/sync-release-metadata.py --version <package-version> --write.' }
 
-      # Python unit tests for the metadata, manifest and contract tooling. They read
-      # docs/ and *.md, so the docs_only shortcut must not skip them.
-      - name: Python contract and metadata unit tests
+      # Discover all Python unit tests under scripts/tests/. Many suites read docs/
+      # and *.md (including contract inventory and agent-eval invariants), and the
+      # full suite finishes in a few seconds, so the docs_only shortcut must not skip it.
+      - name: Python script unit tests
         shell: pwsh
         run: |
-          foreach ($test in @(
-            'test_merge_tool_definitions',
-            'test_events_audit_manifests',
-            'test_release_metadata',
-            'test_sync_release_metadata',
-            'test_validate_agent_replay',
-            'test_validate_typed_visual_authoring'
-          )) {
-            python -m unittest discover -s scripts/tests -p "$test.py" -v
-            if ($LASTEXITCODE -ne 0) { throw "$test failed." }
-          }
+          python --version
+          if ($LASTEXITCODE -ne 0) { throw 'Python from the Windows runner image is required.' }
+          python -m unittest discover -s scripts/tests -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { throw 'Python script unit tests failed.' }
 
       - name: Validate quality gate manifests and scripts
         shell: pwsh
@@ -488,6 +486,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'v3 execution plan validation failed.' }
           python scripts/validate-tool-contracts.py
           if ($LASTEXITCODE -ne 0) { throw 'tool contract validation failed.' }
+          python scripts/generate-operation-contract-inventory.py --check
+          if ($LASTEXITCODE -ne 0) { throw 'operation contract inventory validation failed.' }
 
       # Includes test-ci-workflow-policy, install-contract, test-live-matrix and
       # test-integration-preflight, which the step above used to run a second time.
@@ -496,23 +496,6 @@ jobs:
         if: ${{ steps.scope.outputs.docs_only != 'true' }}
         shell: pwsh
         run: ./scripts/tests/run-release-script-tests.ps1
-
-      - name: Benchmark gate regression tests
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
-        shell: pwsh
-        run: |
-          python --version
-          if ($LASTEXITCODE -ne 0) { throw 'Python from the Windows runner image is required.' }
-          python -m unittest discover -s scripts/tests -p "test_bench_live_http.py" -v
-          if ($LASTEXITCODE -ne 0) { throw 'Benchmark gate regression tests failed.' }
-          python -m unittest discover -s scripts/tests -p "test_validate_v3_evaluation.py" -v
-          if ($LASTEXITCODE -ne 0) { throw 'v3 evaluation corpus tests failed.' }
-          python -m unittest discover -s scripts/tests -p "test_validate_v3_plan.py" -v
-          if ($LASTEXITCODE -ne 0) { throw 'v3 execution plan tests failed.' }
-          python -m unittest discover -s scripts/tests -p "test_validate_tool_contracts.py" -v
-          if ($LASTEXITCODE -ne 0) { throw 'tool contract tests failed.' }
-          python -m unittest discover -s scripts/tests -p "test_verify_release_manifest.py" -v
-          if ($LASTEXITCODE -ne 0) { throw 'release manifest verifier tests failed.' }
 
       - name: LLM contract smoke
         if: ${{ steps.scope.outputs.docs_only != 'true' }}

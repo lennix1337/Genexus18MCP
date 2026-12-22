@@ -158,6 +158,63 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
     }
   });
 
+  test("retryableErrorPage supports messageLang, retryingLabel, escaping, and Label in Name defaults", () => {
+    const defaultHtml = retryableErrorPage({
+      message: "Something failed",
+      cspSource: CSP_SOURCE,
+      nonce: NONCE,
+    });
+    assert.ok(defaultHtml.includes('<html lang="en">'), "default document lang should be en");
+    assert.ok(
+      defaultHtml.includes('<p id="error-message" class="error-message">Something failed</p>'),
+      "default #error-message should not emit redundant lang attribute",
+    );
+    assert.ok(
+      defaultHtml.includes('id="btn-retry" class="nexus-btn nexus-btn-primary retry-btn" aria-label="Retry loading">Retry</button>'),
+      "default retry button should use Retry label and Retry loading aria-label",
+    );
+    assert.ok(defaultHtml.includes('const retryingText = "Retrying...";'), "default retryingText should be Retrying...");
+
+    const customLabelHtml = retryableErrorPage({
+      lang: "pt-BR",
+      messageLang: "pt-br",
+      title: "Erro",
+      message: "Falha",
+      retryLabel: "Tentar novamente",
+      retryingLabel: "Tentando novamente...",
+      cspSource: CSP_SOURCE,
+      nonce: NONCE,
+    });
+    assert.ok(customLabelHtml.includes('<html lang="pt-BR">'), "expected pt-BR document lang");
+    assert.ok(
+      customLabelHtml.includes('<p id="error-message" class="error-message">Falha</p>'),
+      "messageLang matching document lang case-insensitively must not emit redundant lang attribute",
+    );
+    assert.ok(
+      customLabelHtml.includes('id="btn-retry" class="nexus-btn nexus-btn-primary retry-btn">Tentar novamente</button>'),
+      "custom retryLabel without retryAriaLabel must omit aria-label to preserve Label in Name",
+    );
+    assert.ok(
+      customLabelHtml.includes('const retryingText = "Tentando novamente...";'),
+      "expected custom retryingLabel in click handler",
+    );
+
+    const mixedLangHtml = retryableErrorPage({
+      lang: `en${XSS_PAYLOAD}`,
+      messageLang: `pt-BR${XSS_PAYLOAD}`,
+      message: "Erro ao carregar",
+      retryingLabel: `Retrying ${XSS_PAYLOAD}`,
+      cspSource: CSP_SOURCE,
+      nonce: NONCE,
+    });
+    assert.ok(!mixedLangHtml.includes("<img src=x"), "lang, messageLang, and retryingLabel must escape XSS payloads");
+    assert.strictEqual((mixedLangHtml.match(/<\/script>/g) ?? []).length, 1, "retryingLabel must not close script tag");
+    assert.ok(
+      /<p id="error-message" class="error-message" lang="pt-BR&lt;\/script&gt;/.test(mixedLangHtml),
+      "expected escaped messageLang attribute on #error-message",
+    );
+  });
+
   test("isRetryMessage accepts only { command: 'retry' }", () => {
     assert.strictEqual(isRetryMessage({ command: "retry" }), true);
     assert.strictEqual(isRetryMessage({ command: "save" }), false);
@@ -282,6 +339,10 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
       const buildHtml = DiagramView.buildHtml(handle.panel.webview, extensionUri, "graph TD; A-->B;", "Customer");
       assert.ok(buildHtml.includes('id="diagram-render-error"'), "expected inline render error banner in DiagramView");
       assert.ok(buildHtml.includes('id="btn-retry-render"'), "expected Retry Render button in DiagramView");
+      assert.ok(
+        buildHtml.includes('id="btn-retry-render" class="nexus-btn nexus-btn-primary" aria-label="Retry Render for diagram">Retry Render</button>'),
+        "expected #btn-retry-render accessible name to start with visible Retry Render label",
+      );
       assert.ok(/catch\s*\(err\)\s*\{\s*showRenderError\(err\);/.test(buildHtml), "expected catch block around mermaid.run()");
       assert.ok(buildHtml.includes("summaryEl.open = true"), "expected render error to auto-expand #diagram-text-summary");
       assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(buildHtml), "DiagramView must not emit inline event handlers");
@@ -414,7 +475,16 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
 
       await HistoryView.show(uri, provider, historyProvider);
       assert.strictEqual(calls, 1);
-      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retry button on HistoryView failure");
+      assert.ok(handle.panel.webview.html.includes('<html lang="pt-BR">'), "expected HistoryView error page to declare lang=pt-BR");
+      assert.ok(handle.panel.webview.html.includes("Erro ao carregar historico"), "expected Portuguese error heading in HistoryView");
+      assert.ok(
+        handle.panel.webview.html.includes('id="btn-retry" class="nexus-btn nexus-btn-primary retry-btn" aria-label="Tentar novamente carregar o historico">Tentar novamente</button>'),
+        "expected Portuguese retry button with matching accessible name in HistoryView",
+      );
+      assert.ok(
+        handle.panel.webview.html.includes('const retryingText = "Tentando novamente...";'),
+        "expected Portuguese retrying status text in HistoryView",
+      );
       assert.ok(
         handle.panel.webview.html.includes("Historico: | History unavailable | Object: MyProc"),
         "expected formatted MCP error in HistoryView",
@@ -428,6 +498,41 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
       await Promise.all([retry1, retry2]);
 
       assert.ok(handle.panel.webview.html.includes("Historico de revisoes: MyProc"), "expected HistoryView table after retry");
+    });
+  });
+
+  test("DiagramView and LayoutView mark Portuguese fallback error messages with lang=pt-BR", async () => {
+    const extensionUri = vscode.Uri.joinPath(vscode.Uri.file(__dirname), "..", "..", "..");
+
+    await withMockWebviewPanel(async (handle) => {
+      const provider = {
+        callMcpTool: async () => null,
+      } as unknown as GxFileSystemProvider;
+
+      await DiagramView.show({ gxName: "Customer" } as GxTreeItem, provider, extensionUri);
+      assert.ok(handle.panel.webview.html.includes('<html lang="en">'), "expected English error card shell in DiagramView");
+      assert.ok(
+        handle.panel.webview.html.includes(
+          '<p id="error-message" class="error-message" lang="pt-BR">Diagram Error: | Não foi possível gerar o diagrama para este objeto.</p>',
+        ),
+        "expected lang=pt-BR on Portuguese fallback error message in DiagramView",
+      );
+    });
+
+    await withMockWebviewPanel(async (handle) => {
+      const uri = vscode.Uri.parse("gxkb18:/WebPanel/Home.wp.gx");
+      const provider = {
+        readMcpResource: async () => null,
+      } as unknown as GxFileSystemProvider;
+
+      await LayoutView.show(uri, provider);
+      assert.ok(handle.panel.webview.html.includes('<html lang="en">'), "expected English error card shell in LayoutView");
+      assert.ok(
+        handle.panel.webview.html.includes(
+          '<p id="error-message" class="error-message" lang="pt-BR">Layout Error: | Erro ao carregar Layout</p>',
+        ),
+        "expected lang=pt-BR on Portuguese fallback error message in LayoutView",
+      );
     });
   });
 });

@@ -1,13 +1,18 @@
 import * as assert from "assert";
 import * as vm from "vm";
+import * as vscode from "vscode";
 import {
   accessibleButton,
   accessibleControlsCss,
   ariaLabelAttr,
+  retryableErrorPage,
   visuallyHiddenLabel,
   webviewA11yClientScript,
+  webviewBaseStyles,
 } from "../../utils/webviewHtml";
+import { DiagramView } from "../../webviews/DiagramView";
 import { HistoryView } from "../../webviews/HistoryView";
+import { LayoutView } from "../../webviews/LayoutView";
 import { PropertiesView } from "../../webviews/PropertiesView";
 import { StructureView } from "../../webviews/StructureView";
 
@@ -51,6 +56,10 @@ suite("Webviews - shared accessibility helpers and markup", () => {
     assert.ok(css.includes(".sr-only"), "expected .sr-only rule");
     assert.ok(/min-height:\s*24px/.test(css), "expected min-height: 24px rule");
     assert.ok(/min-width:\s*24px/.test(css), "expected min-width: 24px rule for icon buttons");
+    assert.ok(
+      /\[contenteditable="true"\]\s*\{[^}]*min-height:\s*24px[^}]*min-width:\s*24px[^}]*box-sizing:\s*border-box/.test(css),
+      "expected [contenteditable=\"true\"] to enforce 24x24px minimum target size with border-box sizing",
+    );
   });
 
   test("ariaLabelAttr escapes HTML and attribute-breakout characters", () => {
@@ -142,6 +151,26 @@ suite("Webviews - shared accessibility helpers and markup", () => {
     assert.ok(html.includes(`gxA11y.editableCellAttrs(!isReadOnly, 'Name for ' + itemLabel)`));
     assert.ok(html.includes(`gxA11y.editableCellAttrs(descEditable, 'Description for ' + itemLabel)`));
     assert.ok(html.includes(`gxA11y.editableCellAttrs(formulaEditable, 'Formula for ' + itemLabel)`));
+    assert.ok(
+      html.includes(`<td><span class="editable" data-field="description"' + (descEditableAttrs ? ' ' + descEditableAttrs : '') + '>'`),
+      "Description cell must wrap an inner editable span inside a plain <td>",
+    );
+    assert.ok(
+      html.includes(`<td><span class="editable formula-text" data-field="formula"' + (formulaEditableAttrs ? ' ' + formulaEditableAttrs : '') + '>'`),
+      "Formula cell must wrap an inner editable span inside a plain <td>",
+    );
+    assert.ok(
+      !/<td\b[^>]*\b(contenteditable|role="textbox"|data-field=)/.test(html),
+      "StructureView must never place contenteditable, role=\"textbox\", or data-field directly on <td>",
+    );
+    assert.ok(
+      /\.editable\s*\{[^}]*display:\s*block[^}]*min-width:\s*24px[^}]*min-height:\s*24px/.test(html),
+      "StructureView .editable spans must use block layout with 24x24px minimum target sizing",
+    );
+    assert.ok(
+      /\.item-name-cell\s+\.editable\s*\{[^}]*flex:\s*1\s+1\s+auto/.test(html),
+      "StructureView .item-name-cell .editable must expand with flex: 1 1 auto",
+    );
     assert.ok(html.includes(`gxA11y.ariaLabelAttr('Type for ' + itemLabel)`));
     assert.ok(html.includes(`gxA11y.ariaLabelAttr('Nullable for ' + itemLabel)`));
     assert.ok(html.includes(`aria-label="Delete \${esc(item.name)}"`));
@@ -184,5 +213,125 @@ suite("Webviews - shared accessibility helpers and markup", () => {
     const html = HistoryView.getHtml("Customer", rows, CSP_SOURCE, NONCE);
     assert.ok(/min-height:\s*24px/.test(html));
     assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(html), "HistoryView must not emit inline handlers");
+  });
+
+  test("webviewBaseStyles defines --nexus-status-warning and light-theme color-mix contrast overrides", () => {
+    const css = webviewBaseStyles();
+    assert.ok(
+      css.includes("--nexus-status-warning: var(--vscode-editorWarning-foreground, var(--vscode-editor-foreground));"),
+      "expected :root to define --nexus-status-warning",
+    );
+
+    const lightBlock = /body\.vscode-light:not\(\.vscode-high-contrast-light\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    assert.ok(lightBlock.length > 0, "expected body.vscode-light:not(.vscode-high-contrast-light) override block");
+    assert.ok(
+      lightBlock.includes(
+        "--nexus-status-success: color-mix(in srgb, var(--vscode-testing-iconPassed, var(--vscode-editor-foreground)) 65%, var(--vscode-editor-foreground));",
+      ),
+      "expected light-theme --nexus-status-success color-mix override",
+    );
+    assert.ok(
+      lightBlock.includes(
+        "--nexus-status-error: color-mix(in srgb, var(--vscode-errorForeground) 75%, var(--vscode-editor-foreground));",
+      ),
+      "expected light-theme --nexus-status-error color-mix override",
+    );
+    assert.ok(
+      lightBlock.includes(
+        "--nexus-status-warning: color-mix(in srgb, var(--vscode-editorWarning-foreground, var(--vscode-editor-foreground)) 50%, var(--vscode-editor-foreground));",
+      ),
+      "expected light-theme --nexus-status-warning color-mix override",
+    );
+    assert.ok(
+      lightBlock.includes(
+        "--nexus-muted-fg: color-mix(in srgb, var(--vscode-descriptionForeground, var(--vscode-editor-foreground)) 75%, var(--vscode-editor-foreground));",
+      ),
+      "expected light-theme --nexus-muted-fg color-mix override",
+    );
+  });
+
+  test("StructureView styles #status.dirty with shared --nexus-status-warning token", () => {
+    const html = StructureView.getHtml("Customer", false, CSP_SOURCE, NONCE);
+    assert.ok(
+      /#status\.dirty\s*\{[^}]*color:\s*var\(--nexus-status-warning\)/.test(html),
+      "expected #status.dirty to reference var(--nexus-status-warning)",
+    );
+    assert.ok(
+      !/#status\.dirty\s*\{[^}]*--vscode-editorWarning-foreground/.test(html),
+      "#status.dirty must not reference --vscode-editorWarning-foreground directly",
+    );
+  });
+
+  test("LayoutView includes webviewBaseStyles and styles .readonly-banner with shared tokens", () => {
+    const panel = vscode.window.createWebviewPanel(
+      "gxLayoutA11yTokensTest",
+      "Layout Tokens Test",
+      vscode.ViewColumn.Beside,
+      { enableScripts: true },
+    );
+    try {
+      const html = LayoutView.buildHtml(panel.webview, "<html><body>Preview</body></html>", "Customer");
+      assert.ok(
+        html.includes("body.vscode-light:not(.vscode-high-contrast-light)"),
+        "expected LayoutView to include webviewBaseStyles() light-theme overrides",
+      );
+      const bannerRule = /\.readonly-banner\s*\{([^}]*)\}/.exec(html)?.[1] ?? "";
+      assert.ok(bannerRule.length > 0, "expected .readonly-banner rule");
+      assert.ok(bannerRule.includes("background: var(--nexus-surface);"), "expected .readonly-banner background to use --nexus-surface");
+      assert.ok(bannerRule.includes("color: var(--nexus-muted-fg);"), "expected .readonly-banner color to use --nexus-muted-fg");
+      assert.ok(bannerRule.includes("border-bottom: 1px solid var(--nexus-border);"), "expected .readonly-banner border to use --nexus-border");
+    } finally {
+      panel.dispose();
+    }
+  });
+
+  test("Retry buttons satisfy WCAG 2.2 SC 2.5.3 Label in Name across webviews", () => {
+    const assertRetryButtonLabelInName = (html: string, buttonId: string, expectedLabel: string, expectedAriaLabel?: string) => {
+      const pattern = new RegExp(`<button\\b([^>]*\\bid="${buttonId}"[^>]*)>([\\s\\S]*?)<\\/button>`, "i");
+      const match = pattern.exec(html);
+      assert.ok(match, `expected button #${buttonId}`);
+      const attrs = match[1];
+      const visibleText = match[2].replace(/<[^>]+>/g, "").trim();
+      assert.strictEqual(visibleText, expectedLabel, `unexpected visible text on #${buttonId}`);
+
+      const ariaMatch = /\baria-label="([^"]*)"/i.exec(attrs);
+      if (expectedAriaLabel === undefined) {
+        assert.strictEqual(ariaMatch, null, `expected #${buttonId} to omit aria-label`);
+      } else {
+        assert.ok(ariaMatch, `expected aria-label on #${buttonId}`);
+        assert.strictEqual(ariaMatch[1], expectedAriaLabel, `unexpected aria-label on #${buttonId}`);
+        assert.ok(
+          ariaMatch[1].toLowerCase().startsWith(visibleText.toLowerCase()),
+          `aria-label "${ariaMatch[1]}" on #${buttonId} must start with visible label "${visibleText}"`,
+        );
+      }
+    };
+
+    const structureHtml = StructureView.getHtml("Customer", false, CSP_SOURCE, NONCE);
+    assertRetryButtonLabelInName(structureHtml, "btn-retry-save", "Retry Save", "Retry Save for structure");
+
+    const extensionUri = vscode.Uri.joinPath(vscode.Uri.file(__dirname), "..", "..", "..");
+    const mockWebview = {
+      cspSource: CSP_SOURCE,
+      asWebviewUri: (uri: vscode.Uri) => uri,
+    } as unknown as vscode.Webview;
+    const diagramHtml = DiagramView.buildHtml(mockWebview, extensionUri, "graph TD; A-->B;", "Customer");
+    assertRetryButtonLabelInName(diagramHtml, "btn-retry-render", "Retry Render", "Retry Render for diagram");
+
+    const defaultErrorHtml = retryableErrorPage({
+      message: "Load failed",
+      cspSource: CSP_SOURCE,
+      nonce: NONCE,
+    });
+    assertRetryButtonLabelInName(defaultErrorHtml, "btn-retry", "Retry", "Retry loading");
+
+    const customErrorHtml = retryableErrorPage({
+      lang: "pt-BR",
+      message: "Erro ao carregar",
+      retryLabel: "Tentar novamente",
+      cspSource: CSP_SOURCE,
+      nonce: NONCE,
+    });
+    assertRetryButtonLabelInName(customErrorHtml, "btn-retry", "Tentar novamente", undefined);
   });
 });

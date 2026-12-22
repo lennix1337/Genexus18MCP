@@ -75,7 +75,7 @@ and connection strings redacted in diagnostics.
 ## Source of truth and tool changes
 
 - Tool schema source of truth, golden fixture, dispatch path, schema budget, compact fields, CLI tests, mutating-tool registration and release metadata generation: [`docs/agent-operations.md`](docs/agent-operations.md#tool-schema-and-contract-changes).
-- A published action change must also update `docs/mcp_capabilities_inventory.md` and the generated `docs/operation-contract-inventory.json`. Run `python scripts/validate-tool-contracts.py`, `python scripts/generate-operation-contract-inventory.py --check`, and the focused contract tests before pushing; the first gate checks the schema and capabilities table together.
+- A published action change must also update `docs/mcp_capabilities_inventory.md` and the generated `docs/operation-contract-inventory.json`. Run `python scripts/validate-tool-contracts.py`, `python scripts/generate-operation-contract-inventory.py --check`, `python -m unittest discover -s scripts/tests`, and the focused contract tests before pushing; the first gate checks the schema and capabilities table together.
 
 ## Build and test
 
@@ -85,6 +85,7 @@ behavior test; an authorized release uses the canonical preflight described in
 [`docs/release_protocol.md`](docs/release_protocol.md), not repeated manual suites.
 Run `.\build.ps1` **last** to preserve the published Worker/x86 fingerprint.
 Run `npm --prefix src/nexus-ide run lint` for local Nexus IDE ESLint validation (zero warnings enforced).
+Run `python -m unittest discover -s src/gx-engine/scripts -v` for local `gx-engine` Python script tests.
 Named checks, `ripwire` gating and SDK-compatibility evidence: [`docs/agent-operations.md`](docs/agent-operations.md#build-checks-ripwire-and-sdk-compatibility).
 
 Backend/default changes additionally require the

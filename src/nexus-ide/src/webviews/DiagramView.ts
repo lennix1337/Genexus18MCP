@@ -171,7 +171,7 @@ export class DiagramView {
             ${accessibleButton({
               id: "btn-retry-render",
               label: "Retry Render",
-              ariaLabel: "Retry rendering diagram",
+              ariaLabel: "Retry Render for diagram",
               className: "nexus-btn nexus-btn-primary",
             })}
           </div>
@@ -449,6 +449,7 @@ export class DiagramView {
               "Diagram Error:",
               result || "Não foi possível gerar o diagrama para este objeto.",
             ),
+            messageLang: result ? undefined : "pt-BR",
             cspSource: panel.webview.cspSource,
           });
         }

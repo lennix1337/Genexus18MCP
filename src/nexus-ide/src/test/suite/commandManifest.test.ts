@@ -1,0 +1,211 @@
+import * as assert from "assert";
+import * as fs from "fs";
+import * as path from "path";
+import { GxActionsProvider } from "../../gxActionsProvider";
+
+interface ManifestCommand {
+  command: string;
+  title: string;
+  category?: string;
+  icon?: string;
+}
+
+interface ManifestMenuItem {
+  command: string;
+  when?: string;
+  group?: string;
+}
+
+interface PackageManifest {
+  contributes: {
+    commands: ManifestCommand[];
+    menus: {
+      commandPalette?: ManifestMenuItem[];
+      "editor/title"?: ManifestMenuItem[];
+    };
+  };
+}
+
+function loadPackageManifest(): PackageManifest {
+  const manifestPath = path.resolve(__dirname, "..", "..", "..", "package.json");
+  return JSON.parse(fs.readFileSync(manifestPath, "utf8")) as PackageManifest;
+}
+
+suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
+  test("no categorized command repeats its category prefix in title and forceSave uses English copy", () => {
+    const manifest = loadPackageManifest();
+    const categorized = manifest.contributes.commands.filter(
+      (entry) => typeof entry.category === "string" && entry.category.length > 0,
+    );
+
+    assert.ok(categorized.length >= 25, "expected categorized commands in package.json");
+
+    for (const entry of categorized) {
+      const prefix = `${entry.category}:`.toLowerCase();
+      assert.strictEqual(
+        entry.title.toLowerCase().startsWith(prefix),
+        false,
+        `command '${entry.command}' must not repeat category '${entry.category}:' in title '${entry.title}'`,
+      );
+    }
+
+    const forceSave = manifest.contributes.commands.find(
+      (entry) => entry.command === "nexus-ide.forceSave",
+    );
+    assert.ok(forceSave, "expected nexus-ide.forceSave in contributes.commands");
+    assert.strictEqual(forceSave!.category, "GeneXus");
+    assert.strictEqual(forceSave!.title, "Force Save (Ignore Locks)");
+  });
+
+  test("all switchPart commands are hidden from Command Palette while preserved in editor/title", () => {
+    const manifest = loadPackageManifest();
+    const switchPartCommands = manifest.contributes.commands.filter((entry) =>
+      entry.command.startsWith("nexus-ide.switchPart."),
+    );
+
+    assert.strictEqual(
+      switchPartCommands.length,
+      14,
+      "expected 14 switchPart commands (7 parts + 7 active variants)",
+    );
+
+    const paletteRules = manifest.contributes.menus.commandPalette ?? [];
+    const editorTitleRules = manifest.contributes.menus["editor/title"] ?? [];
+
+    for (const entry of switchPartCommands) {
+      const paletteRule = paletteRules.find(
+        (rule) => rule.command === entry.command,
+      );
+      assert.ok(
+        paletteRule,
+        `expected commandPalette guard for '${entry.command}'`,
+      );
+      assert.strictEqual(
+        paletteRule!.when,
+        "false",
+        `commandPalette guard for '${entry.command}' must set when: "false"`,
+      );
+
+      const editorRule = editorTitleRules.find(
+        (rule) => rule.command === entry.command,
+      );
+      assert.ok(
+        editorRule,
+        `expected editor/title rule to remain for '${entry.command}'`,
+      );
+    }
+  });
+
+  test("autoFix apply and dismiss commands are scoped to gx-autofix in Command Palette", () => {
+    const manifest = loadPackageManifest();
+    const paletteRules = manifest.contributes.menus.commandPalette ?? [];
+
+    for (const commandId of [
+      "nexus-ide.autoFix.apply",
+      "nexus-ide.autoFix.dismiss",
+    ]) {
+      const rule = paletteRules.find((item) => item.command === commandId);
+      assert.ok(rule, `expected commandPalette rule for '${commandId}'`);
+      assert.strictEqual(
+        rule!.when,
+        "resourceScheme == gx-autofix",
+        `commandPalette rule for '${commandId}' must be scoped to resourceScheme == gx-autofix`,
+      );
+    }
+  });
+
+  test("every Action Center command ID is declared in package.json under category GeneXus", () => {
+    const manifest = loadPackageManifest();
+    const declaredById = new Map(
+      manifest.contributes.commands.map((entry) => [entry.command, entry]),
+    );
+
+    const actionsProvider = new GxActionsProvider();
+    const roots = actionsProvider.getChildren();
+    const actionCommandIds: string[] = [];
+
+    for (const root of roots) {
+      for (const child of actionsProvider.getChildren(root)) {
+        if (child.command?.command) {
+          actionCommandIds.push(child.command.command);
+        }
+      }
+    }
+
+    assert.ok(
+      actionCommandIds.length >= 12,
+      "expected Action Center to expose at least 12 commands",
+    );
+
+    for (const requiredId of [
+      "nexus-ide.runTest",
+      "nexus-ide.runLinter",
+      "nexus-ide.extractProcedure",
+      "nexus-ide.viewHistory",
+    ]) {
+      assert.ok(
+        actionCommandIds.includes(requiredId),
+        `expected Action Center to expose '${requiredId}'`,
+      );
+    }
+
+    for (const commandId of actionCommandIds) {
+      const declared = declaredById.get(commandId);
+      assert.ok(
+        declared,
+        `Action Center command '${commandId}' must be declared in package.json contributes.commands`,
+      );
+      assert.strictEqual(
+        declared!.category,
+        "GeneXus",
+        `Action Center command '${commandId}' must use category 'GeneXus'`,
+      );
+    }
+  });
+
+  test("CommandManager, extension, and SyncManager contain no mixed Portuguese UI copy", () => {
+    const srcRoot = path.resolve(__dirname, "..", "..", "..", "src");
+    const filesToCheck = [
+      path.join(srcRoot, "managers", "CommandManager.ts"),
+      path.join(srcRoot, "extension.ts"),
+      path.join(srcRoot, "managers", "SyncManager.ts"),
+    ];
+
+    const forbiddenPortuguesePatterns = [
+      /Selecione\s+um/i,
+      /Selecione\s+uma/i,
+      /Falha\s+ao\s+obter/i,
+      /Falha\s+no\s+Build/i,
+      /conclu[ií]do!/i,
+      /Nenhum\s+snapshot\s+MCP/i,
+      /Nenhum\s+erro\s+ou\s+aviso/i,
+      /Erro\s+ao\s+salvar/i,
+      /Erro\s+no\s+Auto-Fix/i,
+      /Informe\s+o\s+valor/i,
+      /Nome\s+do\s+novo\s+Procedimento/i,
+      /Abra\s+um\s+objeto\s+GeneXus/i,
+      /Nao\s+foi\s+possivel\s+resolver/i,
+      /Indexando/i,
+      /Reconstruindo\s+indice/i,
+      /Construindo\s+[ií]ndice/i,
+      /aguardando\s+materializacao/i,
+      /KB\s+montada\s+no\s+Explorer/i,
+      /KB\s+pronta\s+no\s+Explorer/i,
+      /Workspace\s+espelho\s+pronto/i,
+      /Workspace\s+recuperado/i,
+      /Objeto\s+sincronizado/i,
+      /KB\s+Atualizada/i,
+    ];
+
+    for (const filePath of filesToCheck) {
+      const content = fs.readFileSync(filePath, "utf8");
+      for (const pattern of forbiddenPortuguesePatterns) {
+        assert.strictEqual(
+          pattern.test(content),
+          false,
+          `found Portuguese UI string matching ${pattern} in ${path.basename(filePath)}`,
+        );
+      }
+    }
+  });
+});
