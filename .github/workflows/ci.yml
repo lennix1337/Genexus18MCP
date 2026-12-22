@@ -365,6 +365,10 @@ jobs:
         shell: pwsh
         run: cargo test --doc --manifest-path src/gx-engine/Cargo.toml --locked
 
+      - name: Test gx-engine Python scripts
+        shell: pwsh
+        run: python -m unittest discover -s src/gx-engine/scripts -v
+
       # Advisory audit of the locked dependency graph (RustSec); the install is checksum-pinned.
       - name: Install cargo-audit
         uses: ./.github/actions/install-cargo-audit

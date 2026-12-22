@@ -85,6 +85,7 @@ behavior test; an authorized release uses the canonical preflight described in
 [`docs/release_protocol.md`](docs/release_protocol.md), not repeated manual suites.
 Run `.\build.ps1` **last** to preserve the published Worker/x86 fingerprint.
 Run `npm --prefix src/nexus-ide run lint` for local Nexus IDE ESLint validation (zero warnings enforced).
+Run `python -m unittest discover -s src/gx-engine/scripts -v` for local `gx-engine` Python script tests.
 Named checks, `ripwire` gating and SDK-compatibility evidence: [`docs/agent-operations.md`](docs/agent-operations.md#build-checks-ripwire-and-sdk-compatibility).
 
 Backend/default changes additionally require the
