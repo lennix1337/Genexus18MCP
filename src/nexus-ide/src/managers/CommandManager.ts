@@ -332,14 +332,14 @@ export class CommandManager {
           }
 
           if (!objName) {
-            vscode.window.showErrorMessage("Selecione um objeto para Build.");
+            vscode.window.showErrorMessage("Select an object to build.");
             return;
           }
 
           const outputChannel = this.getOutputChannel("GeneXus Build");
           outputChannel.show();
           outputChannel.appendLine(
-            `[Build] Iniciando 'Build with this only' para: ${objName}...`,
+            `[Build] Starting 'Build with this only' for: ${objName}...`,
           );
 
           await vscode.window.withProgress(
@@ -358,26 +358,26 @@ export class CommandManager {
                 if (/^succe(ss|eded)$/i.test(result?.status)) {
                   outputChannel.appendLine(
                     this.stringifyGatewayResult(result.output || result.message || result.summary) ||
-                      "Build finalizado com sucesso.",
+                      "Build completed successfully.",
                   );
                   vscode.window.showInformationMessage(
-                    `Build de ${objName} concluído!`,
+                    `Build for ${objName} completed!`,
                   );
                 } else {
                   const errorMsg = result
                     ? this.stringifyGatewayResult(
                         result.error || result.output || result,
                       )
-                    : "Resposta vazia do Gateway";
-                  outputChannel.appendLine(`ERRO NO BUILD:\n${errorMsg}`);
+                    : "Empty response from Gateway.";
+                  outputChannel.appendLine(`BUILD ERROR:\n${errorMsg}`);
                   vscode.window.showErrorMessage(
-                    `Falha no Build de ${objName}. Verifique o log de saída.`,
+                    `Build failed for ${objName}. Check the output log.`,
                   );
                 }
               } catch (e) {
-                outputChannel.appendLine(`ERRO CRÍTICO: ${e}`);
+                outputChannel.appendLine(`CRITICAL ERROR: ${e}`);
                 vscode.window.showErrorMessage(
-                  `Erro ao chamar o Gateway para Build: ${e}`,
+                  `Error calling Gateway for Build: ${e}`,
                 );
               }
             },
@@ -428,13 +428,13 @@ export class CommandManager {
           }
 
           if (!objName) {
-            vscode.window.showErrorMessage("Selecione uma Transação ou Tabela.");
+            vscode.window.showErrorMessage("Select a Transaction or Table.");
             return;
           }
 
           const outputChannel = this.getOutputChannel("GeneXus SQL");
           outputChannel.show();
-          outputChannel.appendLine(`[SQL] Extraindo DDL para: ${objName}...`);
+          outputChannel.appendLine(`[SQL] Extracting DDL for: ${objName}...`);
 
           await vscode.window.withProgress(
             {
@@ -459,33 +459,33 @@ export class CommandManager {
                 ) {
                   outputChannel.clear();
                   outputChannel.appendLine(
-                    `-- SQL DDL para ${objName} (${result.dbms || "Oracle"})`,
+                    `-- SQL DDL for ${objName} (${result.dbms || "Oracle"})`,
                   );
                   outputChannel.appendLine(
-                    `-- Fonte: ${result.source || "Unknown"}`,
+                    `-- Source: ${result.source || "Unknown"}`,
                   );
                   outputChannel.appendLine("");
                   outputChannel.appendLine(result.ddl);
                   vscode.window.showInformationMessage(
-                    `SQL de ${objName} extraído com sucesso!`,
+                    `SQL for ${objName} extracted successfully!`,
                   );
                 } else {
                   const errorMsg =
                     this.getGatewayFailureMessage(
-                      `Falha ao obter SQL de ${objName}`,
+                      `Failed to get SQL for ${objName}`,
                       result,
-                    ) || `Falha ao obter SQL de ${objName}: Não foi possível extrair o SQL.`;
+                    ) || `Failed to get SQL for ${objName}: Unable to extract SQL.`;
                   Logger.error(`[Nexus IDE] ${errorMsg}`);
-                  outputChannel.appendLine(`ERRO: ${errorMsg}`);
+                  outputChannel.appendLine(`ERROR: ${errorMsg}`);
                   vscode.window.showErrorMessage(errorMsg);
                 }
               } catch (e) {
                 Logger.error(`[Nexus IDE] getSQL failed for ${objName}: ${e}`);
                 const errorMsg = formatMcpErrorMessage(
-                  `Falha ao obter SQL de ${objName}`,
+                  `Failed to get SQL for ${objName}`,
                   e,
                 );
-                outputChannel.appendLine(`ERRO CRÍTICO: ${errorMsg}`);
+                outputChannel.appendLine(`CRITICAL ERROR: ${errorMsg}`);
                 vscode.window.showErrorMessage(errorMsg);
               }
             },
@@ -538,7 +538,7 @@ export class CommandManager {
 
                   // Update status bar as well for visibility outside notification
                   vscode.window.setStatusBarMessage(
-                    `$(sync~spin) GeneXus: Indexando (${current}/${total})...`,
+                    `$(sync~spin) GeneXus: Indexing (${current}/${total})...`,
                     2000,
                   );
                 } else if (
@@ -668,7 +668,7 @@ export class CommandManager {
           const info = GxUriParser.parse(uri);
           const objName = info?.name;
           if (!objName) {
-            vscode.window.showErrorMessage("Nao foi possivel resolver o objeto alvo.");
+            vscode.window.showErrorMessage("Could not resolve target object.");
             return;
           }
           await vscode.window.withProgress(
@@ -714,7 +714,7 @@ export class CommandManager {
         );
         if (!snapshot) {
           vscode.window.showWarningMessage(
-            "Nenhum snapshot MCP encontrado. Aguarde o discovery ou reinicie a extensao.",
+            "No MCP snapshot found. Wait for discovery to finish or reload the extension.",
           );
           return;
         }
@@ -732,7 +732,7 @@ export class CommandManager {
         );
         if (!snapshot) {
           vscode.window.showWarningMessage(
-            "Nenhum snapshot MCP encontrado. Aguarde o discovery ou reinicie a extensao.",
+            "No MCP snapshot found. Wait for discovery to finish or reload the extension.",
           );
           return;
         }
@@ -756,7 +756,7 @@ export class CommandManager {
 
         const selected = await vscode.window.showQuickPick<DiscoveryResourceItem>(
           [...resourceItems, ...templateItems],
-          { placeHolder: "Selecione um MCP resource ou resource template" },
+          { placeHolder: "Select an MCP resource or resource template" },
         );
         if (!selected) return;
 
@@ -784,7 +784,7 @@ export class CommandManager {
         );
         if (!snapshot) {
           vscode.window.showWarningMessage(
-            "Nenhum snapshot MCP encontrado. Aguarde o discovery ou reinicie a extensao.",
+            "No MCP snapshot found. Wait for discovery to finish or reload the extension.",
           );
           return;
         }
@@ -795,7 +795,7 @@ export class CommandManager {
             detail: prompt.description,
             prompt,
           })),
-          { placeHolder: "Selecione um MCP prompt" },
+          { placeHolder: "Select an MCP prompt" },
         );
         if (!selected) return;
 
@@ -864,18 +864,18 @@ export class CommandManager {
         await vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
-            title: `GeneXus: Salvando ${uri.fsPath}...`,
+            title: `GeneXus: Saving ${uri.fsPath}...`,
             cancellable: false,
           },
           async () => {
             try {
               await this.provider.triggerSave(uri, content);
               this.contextManager.setStatusBarMessage(
-                `$(check) Salvo: ${uri.fsPath}`,
+                `$(check) Saved: ${uri.fsPath}`,
                 DEFAULT_STATUS_BAR_TIMEOUT,
               );
             } catch (e) {
-              vscode.window.showErrorMessage(`Erro ao salvar: ${e}`);
+              vscode.window.showErrorMessage(`Error saving: ${e}`);
             }
           },
         );
@@ -1071,13 +1071,13 @@ export class CommandManager {
           const code = activeDoc.getText(selection);
           if (!code) {
             vscode.window.showErrorMessage(
-              "Selecione um bloco de código para extrair.",
+              "Select a block of code to extract.",
             );
             return;
           }
 
           const procName = await vscode.window.showInputBox({
-            prompt: "Nome do novo Procedimento:",
+            prompt: "New Procedure name:",
             placeHolder: "e.g. CalculateTax",
           });
           if (!procName) return;
@@ -1166,7 +1166,7 @@ export class CommandManager {
 
           if (!activeDoc) {
             vscode.window.showErrorMessage(
-              "Abra um objeto GeneXus para usar o Auto-Fix.",
+              "Open a GeneXus object to use Auto-Fix.",
             );
             return;
           }
@@ -1183,7 +1183,7 @@ export class CommandManager {
 
           if (!diagnostic) {
             vscode.window.showInformationMessage(
-              "Nenhum erro ou aviso encontrado neste objeto.",
+              "No errors or warnings found in this object.",
             );
             return;
           }
@@ -1213,7 +1213,7 @@ export class CommandManager {
                   token,
                 );
               } catch (e) {
-                vscode.window.showErrorMessage(`Erro no Auto-Fix: ${e}`);
+                vscode.window.showErrorMessage(`Auto-Fix error: ${e}`);
                 return undefined;
               }
             },
@@ -1325,7 +1325,7 @@ export class CommandManager {
 
     for (const placeholder of placeholders) {
       const value = await vscode.window.showInputBox({
-        prompt: `Informe o valor para '${placeholder}'`,
+        prompt: `Enter value for '${placeholder}'`,
         value: placeholder === "part" ? "Source" : undefined,
       });
       if (!value) {
@@ -1355,19 +1355,19 @@ export class CommandManager {
         const options: vscode.QuickPickItem[] = allowedValues.map(
           (allowedValue: string) => ({
             label: allowedValue,
-            detail: arg.description || `Selecione um valor para '${arg.name}'`,
+            detail: arg.description || `Select a value for '${arg.name}'`,
           }),
         );
         const selected = await vscode.window.showQuickPick(
           options,
           {
-            placeHolder: arg.description || `Selecione um valor para '${arg.name}'`,
+            placeHolder: arg.description || `Select a value for '${arg.name}'`,
           },
         );
         value = selected?.label;
       } else {
         value = await vscode.window.showInputBox({
-          prompt: arg.description || `Informe o valor para '${arg.name}'`,
+          prompt: arg.description || `Enter value for '${arg.name}'`,
           placeHolder: arg.name,
         });
       }

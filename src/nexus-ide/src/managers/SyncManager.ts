@@ -24,7 +24,7 @@ export class SyncManager {
         const editor = vscode.window.activeTextEditor;
         if (editor && editor.document.uri.scheme === "file" && editor.document.uri.fsPath.endsWith(".gx")) {
              await this.shadowService.hydrateOpenedFile(editor.document.uri, this.provider);
-             vscode.window.showInformationMessage("Objeto sincronizado com a KB.");
+             vscode.window.showInformationMessage("Object synchronized with KB.");
         }
       })
     );
@@ -111,7 +111,7 @@ export class SyncManager {
 
         if (matchingDocs.length > 0) {
             Logger.info(`[SyncManager] External change detected for ${objectName}. Refreshing ${matchingDocs.length} documents.`);
-            vscode.window.setStatusBarMessage(`$(sync) KB Atualizada: ${objectName}`, 5000);
+            vscode.window.setStatusBarMessage(`$(sync) KB Updated: ${objectName}`, 5000);
             
             // Wait a bit to ensure the OS/SDK has finished file operations
             await new Promise(resolve => setTimeout(resolve, 800));

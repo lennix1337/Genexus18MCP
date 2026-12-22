@@ -144,64 +144,64 @@
     "commands": [
       {
         "command": "nexus-ide.openKb",
-        "title": "GeneXus: Open KB",
+        "title": "Open KB",
         "category": "GeneXus"
       },
       {
         "command": "nexus-ide.addKbFolder",
-        "title": "GeneXus: Force Add KB Folder",
+        "title": "Force Add KB Folder",
         "category": "GeneXus"
       },
       {
         "command": "nexus-ide.refreshFilesystem",
-        "title": "GeneXus: Refresh KB Explorer",
+        "title": "Refresh KB Explorer",
         "category": "GeneXus",
         "icon": "$(refresh)"
       },
       {
         "command": "nexus-ide.indexKb",
-        "title": "GeneXus: Index KB",
+        "title": "Index KB",
         "category": "GeneXus"
       },
       {
         "command": "nexus-ide.newObject",
-        "title": "GeneXus: New Object",
+        "title": "New Object",
         "category": "GeneXus",
         "icon": "$(add)"
       },
       {
         "command": "nexus-ide.renameAttribute",
-        "title": "GeneXus: Rename Attribute (Global)",
+        "title": "Rename Attribute (Global)",
         "category": "GeneXus",
         "icon": "$(edit)"
       },
       {
         "command": "nexus-ide.buildObject",
-        "title": "GeneXus: Build with this only",
+        "title": "Build with this only",
         "category": "GeneXus",
         "icon": "$(play)"
       },
       {
         "command": "nexus-ide.getSQL",
-        "title": "GeneXus: Get SQL Create Table (DDL)",
+        "title": "Get SQL Create Table (DDL)",
         "category": "GeneXus",
         "icon": "$(database)"
       },
       {
         "command": "nexus-ide.rebuildAll",
-        "title": "GeneXus: Rebuild All",
+        "title": "Rebuild All",
         "category": "GeneXus",
         "icon": "$(zap)"
       },
       {
         "command": "nexus-ide.generateDiagram",
-        "title": "GeneXus: Generate Diagram (Mermaid)",
+        "title": "Generate Diagram (Mermaid)",
         "category": "GeneXus",
         "icon": "$(graph)"
       },
       {
         "command": "nexus-ide.autoFix",
-        "title": "GeneXus: Auto-Fix Build Errors (AI)",
+        "title": "Auto-Fix Build Errors (AI)",
         "category": "GeneXus",
         "icon": "$(beaker)"
       },
@@ -219,13 +219,37 @@
       },
       {
         "command": "nexus-ide.refreshTree",
-        "title": "GeneXus: Refresh Tree",
+        "title": "Refresh Tree",
         "category": "GeneXus"
       },
       {
         "command": "nexus-ide.forceSave",
-        "title": "GeneXus: Force Save (Ignore Bloqueios)",
+        "title": "Force Save (Ignore Locks)",
         "category": "GeneXus"
+      },
+      {
+        "command": "nexus-ide.runTest",
+        "title": "Run Unit Tests (GXtest)",
+        "category": "GeneXus",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "nexus-ide.runLinter",
+        "title": "Run Performance Linter",
+        "category": "GeneXus",
+        "icon": "$(search-stop)"
+      },
+      {
+        "command": "nexus-ide.extractProcedure",
+        "title": "Extract to Procedure",
+        "category": "GeneXus",
+        "icon": "$(symbol-method)"
+      },
+      {
+        "command": "nexus-ide.viewHistory",
+        "title": "View Object History",
+        "category": "GeneXus",
+        "icon": "$(history)"
       },
       {
         "command": "nexus-ide.switchPart.Structure",
@@ -298,37 +322,103 @@
       },
       {
         "command": "nexus-ide.copyMcpConfig",
-        "title": "GeneXus: Copy MCP Config for Copilot/Claude",
+        "title": "Copy MCP Config for Copilot/Claude",
         "category": "GeneXus"
       },
       {
         "command": "nexus-ide.showMcpDiscovery",
-        "title": "GeneXus: Show MCP Discovery Snapshot",
+        "title": "Show MCP Discovery Snapshot",
         "category": "GeneXus"
       },
       {
         "command": "nexus-ide.openMcpResource",
-        "title": "GeneXus: Open MCP Resource",
+        "title": "Open MCP Resource",
         "category": "GeneXus"
       },
       {
         "command": "nexus-ide.runMcpPrompt",
-        "title": "GeneXus: Run MCP Prompt",
+        "title": "Run MCP Prompt",
         "category": "GeneXus"
       },
       {
         "command": "nexus-ide.showVisualStructure",
-        "title": "GeneXus: Show Visual Structure",
+        "title": "Show Visual Structure",
         "category": "GeneXus",
         "icon": "$(list-tree)"
       },
       {
         "command": "nexus-ide.repairVirtualFolder",
-        "title": "GeneXus: Repair Virtual Folder Mount",
+        "title": "Repair Virtual Folder Mount",
         "category": "GeneXus"
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "nexus-ide.switchPart.Structure",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Structure.active",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Source",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Source.active",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Rules",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Rules.active",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Variables",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Variables.active",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Events",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Events.active",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Layout",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Layout.active",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Indexes",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.switchPart.Indexes.active",
+          "when": "false"
+        },
+        {
+          "command": "nexus-ide.autoFix.apply",
+          "when": "resourceScheme == gx-autofix"
+        },
+        {
+          "command": "nexus-ide.autoFix.dismiss",
+          "when": "resourceScheme == gx-autofix"
+        }
+      ],
       "view/item/context": [
         {
           "command": "nexus-ide.buildObject",

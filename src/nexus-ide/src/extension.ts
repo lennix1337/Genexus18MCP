@@ -180,7 +180,7 @@ async function rebuildSearchIndex(
 ): Promise<void> {
   reportBootstrapStatus("Starting KB reindex...", report);
   vscode.window.setStatusBarMessage(
-    "$(sync~spin) GeneXus: Reconstruindo indice da KB...",
+    "$(sync~spin) GeneXus: Rebuilding KB index...",
     5000,
   );
 
@@ -204,7 +204,7 @@ async function rebuildSearchIndex(
     const statusText =
       typeof status?.status === "string" ? status.status : "";
     const progressMessage =
-      `Indexando KB ${processed}/${total}${statusText ? ` - ${statusText}` : ""}`;
+      `Indexing KB ${processed}/${total}${statusText ? ` - ${statusText}` : ""}`;
 
     vscode.window.setStatusBarMessage(
       `$(sync~spin) GeneXus: ${progressMessage}`,
@@ -274,11 +274,11 @@ async function ensureSearchIndexReady(
       report,
     );
     vscode.window.setStatusBarMessage(
-      "$(sync~spin) GeneXus: Construindo índice inicial da KB...",
+      "$(sync~spin) GeneXus: Building initial KB index...",
       5000,
     );
 
-    report?.("Construindo indice inicial da KB...");
+    report?.("Building initial KB index...");
     await rebuildSearchIndex(provider, report);
     return;
   }
@@ -366,7 +366,7 @@ async function bootstrapKbExplorer(
                 const currentParent =
                   state.currentParent === ROOT_PARENT_NAME ? "KB root" : state.currentParent;
                 report(
-                  `${state.directoriesCreated} pastas, ${state.filesPrepared} arquivos, atual: ${currentParent}`,
+                  `${state.directoriesCreated} folders, ${state.filesPrepared} files, current: ${currentParent}`,
                 );
               });
             } finally {
@@ -378,7 +378,7 @@ async function bootstrapKbExplorer(
             await mountMaterializedMirror(context, provider, shadowService.shadowRoot);
             provider.warmMetadataAfterBootstrap();
             vscode.window.setStatusBarMessage(
-              "$(check) GeneXus: Workspace espelho pronto",
+              "$(check) GeneXus: Mirror workspace ready",
               DEFAULT_STATUS_BAR_TIMEOUT,
             );
           },
@@ -545,7 +545,7 @@ export async function addKbFolder(
   if (!mirrorReady) {
     reportBootstrapStatus("Mirror is not ready for mount yet. Skipping workspace add.");
     vscode.window.setStatusBarMessage(
-      "$(sync~spin) GeneXus: aguardando materializacao da KB...",
+      "$(sync~spin) GeneXus: waiting for KB materialization...",
       DEFAULT_STATUS_BAR_TIMEOUT,
     );
     return;
@@ -570,7 +570,7 @@ export async function addKbFolder(
     }
 
     vscode.window.setStatusBarMessage(
-      "$(folder-opened) GeneXus KB pronta no Explorer",
+      "$(folder-opened) GeneXus KB ready in Explorer",
       DEFAULT_STATUS_BAR_TIMEOUT,
     );
     return;
@@ -597,7 +597,7 @@ export async function addKbFolder(
           Logger.debug(`[Nexus IDE] Explorer view focus failed: ${e}`);
         }
         vscode.window.setStatusBarMessage(
-          "$(folder-opened) GeneXus KB montada no Explorer",
+          "$(folder-opened) GeneXus KB mounted in Explorer",
           DEFAULT_STATUS_BAR_TIMEOUT,
         );
         return; // Success, exit retry loop
@@ -762,7 +762,7 @@ function initializeExtension(
       treeProvider.refresh();
       provider.clearDirCache();
       vscode.window.setStatusBarMessage(
-        "$(check) GeneXus: Workspace recuperado",
+        "$(check) GeneXus: Workspace recovered",
         DEFAULT_STATUS_BAR_TIMEOUT,
       );
     } catch (e) {
