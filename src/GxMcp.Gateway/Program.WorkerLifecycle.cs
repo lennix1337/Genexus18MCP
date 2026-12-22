@@ -1095,6 +1095,10 @@ namespace GxMcp.Gateway
                         cacheOutcome: ReadCacheOutcome(transformed));
                     return transformed;
                 }
+                // Nobody reads a late answer to an untracked request. Remove the id of this attempt:
+                // a retry or re-send registers under a new one.
+                if (string.IsNullOrWhiteSpace(operationId))
+                    _pendingRequests.TryRemove(attemptRequestId, out _);
                 break; // timeout — fall through to the timeout handling below
                 }
                 finally
@@ -1123,10 +1127,6 @@ namespace GxMcp.Gateway
                     status = "Running",
                     timestamp = DateTime.UtcNow
                 });
-            }
-            else
-            {
-                _pendingRequests.TryRemove(requestId, out _);
             }
 
             Log($"{timeoutLogMessage} (operationId={operationId ?? "n/a"}, correlationId={correlationId})");

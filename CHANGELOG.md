@@ -50,7 +50,11 @@
 - Removed 17 unreferenced `GxMcp.Worker` source files (2,377 LOC), 9 dead-only worker test files, and dead test cases/references in 5 mixed test files and `scripts/coverage/worker.runsettings`, preserving all active worker services and their unit tests.
 - Consolidated the five duplicated DSL comment-stripping and statement-splitting scanners in `gx-engine` (`dataview`, `design_system`, `dataprovider`, `dataselector`, and `rules`) into a single crate-private `source_scan` module, preserving all public helper signatures and error messages while aligning `dataview::strip_comments` with `design_system::strip_comments` on unclosed block comments.
 - Consolidated `LogRedaction` and `SafePathSegment` into single linked source files under `src/GxMcp.Shared/` (`GxMcp.Common`) compiled into `GxMcp.Gateway`, `GxMcp.Worker`, and `GxMcp.SharedHost.TestHost`, removing the duplicated Gateway/Worker copies and redundant cross-assembly drift tests.
+<<<<<<< HEAD
 - Added the test-only `IndexCacheService.BeforeFullSourceCommit` hook and `SecondaryIndexTests.Two_Promotions_Racing_For_The_Last_Slots_Admit_As_Many_As_Fit`, which parks two promotions between the budget check and the commit so the interleaving no longer depends on the thread scheduler; the existing stress test stays as a backstop.
+=======
+- Fixed flaky Gateway tests that found a pending request left by an earlier test: restoring a test route state now forgets the requests made under it. A Gateway command without an operation id that was re-sent to a new Worker and then timed out now removes its pending entry too.
+>>>>>>> origin/main
 
 ## v4.10.0 - 2026-12-19
 

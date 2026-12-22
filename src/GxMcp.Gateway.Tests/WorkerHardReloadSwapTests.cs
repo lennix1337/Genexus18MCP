@@ -196,21 +196,7 @@ namespace GxMcp.Gateway.Tests
             await fixture.AcquireInitialWorkerAsync("customer");
             Assert.Equal(1, spawns);
 
-            var response = await Program.ProcessMcpRequest(new JObject
-            {
-                ["jsonrpc"] = "2.0",
-                ["id"] = "reload-soft",
-                ["method"] = "tools/call",
-                ["params"] = new JObject
-                {
-                    ["name"] = "genexus_worker_reload",
-                    ["arguments"] = new JObject
-                    {
-                        ["mode"] = "soft",
-                        ["kb"] = "customer"
-                    }
-                }
-            });
+            var response = await SoftReloadCustomerAsync();
 
             Assert.NotNull(response);
             Assert.False(IsToolError(response!), "mode=soft must succeed: " + response);
@@ -232,6 +218,43 @@ namespace GxMcp.Gateway.Tests
             if (string.IsNullOrWhiteSpace(text)) return null;
             return JObject.Parse(text);
         }
+
+        // The reload starts an index bootstrap in the background, and a fake Worker never answers it.
+        [Fact]
+        public async Task RestoringRouteState_ForgetsTheRequestsItsWorkersNeverAnswered()
+        {
+            Program.ResetWorkerLifecycleForTest();
+            using var fixture = ReloadRouteFixture.Create();
+            fixture.UseFakeWorker();
+            await fixture.AcquireInitialWorkerAsync("customer");
+            await SoftReloadCustomerAsync();
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (Program.PendingRequestCountForTest == 0)
+            {
+                Assert.True(DateTime.UtcNow < deadline, "the index bootstrap never registered its request");
+                await Task.Delay(10);
+            }
+
+            fixture.Dispose();
+
+            Assert.Equal(0, Program.PendingRequestCountForTest);
+        }
+
+        private static Task<JObject?> SoftReloadCustomerAsync() => Program.ProcessMcpRequest(new JObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = "reload-soft",
+            ["method"] = "tools/call",
+            ["params"] = new JObject
+            {
+                ["name"] = "genexus_worker_reload",
+                ["arguments"] = new JObject
+                {
+                    ["mode"] = "soft",
+                    ["kb"] = "customer"
+                }
+            }
+        });
 
         private sealed class ReloadRouteFixture : IDisposable
         {
