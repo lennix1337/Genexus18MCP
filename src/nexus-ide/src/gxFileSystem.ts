@@ -320,6 +320,10 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
     return this._gateway.baseUrl;
   }
 
+  public get cache(): GxCacheManager {
+    return this._cache;
+  }
+
   public setShadowService(service: GxShadowService) {
     this._shadowService = service;
     (this._gateway as any)._shadowService = service;
