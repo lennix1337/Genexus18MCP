@@ -53,7 +53,8 @@ export class GxActionsProvider implements vscode.TreeDataProvider<ActionItem> {
         if (element.contextValue === 'ai') {
             return [
                 new ActionItem('Auto-Fix Build Errors', vscode.TreeItemCollapsibleState.None, 'action', 'sparkle', 'nexus-ide.autoFix'),
-                new ActionItem('Copy MCP Config for Copilot/Claude', vscode.TreeItemCollapsibleState.None, 'action', 'comment-discussion', 'nexus-ide.copyMcpConfig')
+                new ActionItem('Copy MCP Config for Copilot/Claude', vscode.TreeItemCollapsibleState.None, 'action', 'comment-discussion', 'nexus-ide.copyMcpConfig'),
+                new ActionItem('Register MCP in Claude Desktop', vscode.TreeItemCollapsibleState.None, 'action', 'plug', 'nexus-ide.registerMcpGlobally')
             ];
         }
 

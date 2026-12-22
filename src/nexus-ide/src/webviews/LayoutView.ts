@@ -10,6 +10,7 @@ import {
   messagePage,
   renderWebviewShell,
   retryableErrorPage,
+  webviewBaseStyles,
 } from "../utils/webviewHtml";
 
 export class LayoutView {
@@ -49,14 +50,15 @@ export class LayoutView {
       styleNonce: iframeNonce,
       styles: `
         ${flexShellCss()}
+        ${webviewBaseStyles()}
         .readonly-banner {
           flex: 0 0 auto;
           font-family: var(--vscode-font-family, sans-serif);
           font-size: 12px;
           padding: 4px 8px;
-          background: var(--vscode-editorWidget-background, #2d2d2d);
-          color: var(--vscode-descriptionForeground, #ccc);
-          border-bottom: 1px solid var(--vscode-widget-border, #454545);
+          background: var(--nexus-surface);
+          color: var(--nexus-muted-fg);
+          border-bottom: 1px solid var(--nexus-border);
           overflow-wrap: anywhere;
         }
         .layout-main {
@@ -128,6 +130,7 @@ export class LayoutView {
           panel.webview.html = retryableErrorPage({
             title: "Layout Load Error",
             message: formatMcpErrorMessage("Layout Error:", result || "Erro ao carregar Layout"),
+            messageLang: result ? undefined : "pt-BR",
             cspSource: panel.webview.cspSource,
           });
         }

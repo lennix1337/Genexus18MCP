@@ -6,14 +6,25 @@ import * as vscode from "vscode";
 import {
   MCP_SERVER_LABEL,
   MCP_SERVER_PROVIDER_ID,
+  STATE_KEY_MCP_DISCOVERY,
 } from "../../constants";
+import { GxActionsProvider } from "../../gxActionsProvider";
 import { GxFileSystemProvider } from "../../gxFileSystem";
-import { buildCopyMcpConfigSnippet } from "../../managers/CommandManager";
+import {
+  buildCopyClaudeMcpConfigSnippet,
+  buildCopyMcpConfigSnippet,
+  CommandManager,
+} from "../../managers/CommandManager";
 import {
   buildClaudeDesktopMcpEntry,
+  DEFAULT_CLAUDE_MCP_SERVER_NAME,
+  DiscoverySnapshot,
+  isThirdPartyMcpEntry,
   McpDiscoveryDependencies,
   McpDiscoveryManager,
+  RefreshDiscoveryOptions,
 } from "../../managers/McpDiscoveryManager";
+import { Logger } from "../../utils/Logger";
 
 function createFakeConfig(port?: number): vscode.WorkspaceConfiguration {
   return {
@@ -304,7 +315,40 @@ suite("McpDiscoveryManager - Native VS Code MCP Provider", () => {
     }
   });
 
-  test("updateClaudeConfig uses genexus-mcp launcher and refuses untrusted workspaces", async () => {
+  test("package.json declares registerMcpGlobally and refreshMcpDiscovery and GxActionsProvider exposes Claude registration", () => {
+    const manifestPath = path.resolve(__dirname, "../../../package.json");
+    const pkg = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    const commands: Array<{ command?: string; title?: string }> =
+      pkg.contributes?.commands ?? [];
+
+    assert.ok(
+      commands.some((c) => c.command === "nexus-ide.registerMcpGlobally"),
+      "Expected package.json to declare nexus-ide.registerMcpGlobally",
+    );
+    assert.ok(
+      commands.some((c) => c.command === "nexus-ide.refreshMcpDiscovery"),
+      "Expected package.json to declare nexus-ide.refreshMcpDiscovery",
+    );
+
+    const actionsProvider = new GxActionsProvider();
+    const roots = actionsProvider.getChildren();
+    const aiGroup = roots.find((item) => item.contextValue === "ai");
+    assert.ok(aiGroup, "Expected AI Intelligence group in GxActionsProvider");
+
+    const aiActions = actionsProvider.getChildren(aiGroup);
+    assert.ok(
+      aiActions.some((item) => item.command?.command === "nexus-ide.copyMcpConfig"),
+      "Expected Copy MCP Config action in AI Intelligence group",
+    );
+    assert.ok(
+      aiActions.some(
+        (item) => item.command?.command === "nexus-ide.registerMcpGlobally",
+      ),
+      "Expected Register MCP in Claude Desktop action in AI Intelligence group",
+    );
+  });
+
+  test("updateClaudeConfig uses npx launcher under genexus18mcp, cleans owned legacy keys, and refuses untrusted workspaces", async () => {
     const tempDir = fs.mkdtempSync(
       path.join(os.tmpdir(), "nexus-ide-claude-cfg-"),
     );
@@ -329,11 +373,17 @@ suite("McpDiscoveryManager - Native VS Code MCP Provider", () => {
       assert.strictEqual(untrustedOk, false);
       assert.strictEqual(fs.existsSync(claudePath), false);
 
-      // Trusted workspace writes genexus-mcp launcher and preserves other servers
+      // Trusted workspace writes npx launcher under genexus18mcp, removes owned legacy genexus/genexus18, and preserves other servers
       fs.mkdirSync(path.dirname(claudePath), { recursive: true });
       fs.writeFileSync(
         claudePath,
-        JSON.stringify({ mcpServers: { other: { command: "other-cli" } } }),
+        JSON.stringify({
+          mcpServers: {
+            genexus: { command: "genexus-mcp", args: [] },
+            genexus18: { command: "C:\\tools\\GxMcp.Gateway.exe", args: [] },
+            other: { command: "other-cli" },
+          },
+        }),
       );
 
       trusted = true;
@@ -342,11 +392,19 @@ suite("McpDiscoveryManager - Native VS Code MCP Provider", () => {
 
       const written = JSON.parse(fs.readFileSync(claudePath, "utf8"));
       assert.deepStrictEqual(
-        written.mcpServers.genexus,
-        buildClaudeDesktopMcpEntry(),
+        written.mcpServers[DEFAULT_CLAUDE_MCP_SERVER_NAME],
+        buildClaudeDesktopMcpEntry("win32"),
       );
-      assert.strictEqual(written.mcpServers.genexus.command, "genexus-mcp");
-      assert.deepStrictEqual(written.mcpServers.genexus.args, []);
+      assert.strictEqual(
+        written.mcpServers[DEFAULT_CLAUDE_MCP_SERVER_NAME].command,
+        "npx.cmd",
+      );
+      assert.deepStrictEqual(
+        written.mcpServers[DEFAULT_CLAUDE_MCP_SERVER_NAME].args,
+        ["-y", "genexus-mcp@latest"],
+      );
+      assert.strictEqual(written.mcpServers.genexus, undefined);
+      assert.strictEqual(written.mcpServers.genexus18, undefined);
       assert.strictEqual(
         JSON.stringify(written).includes("@modelcontextprotocol/server-http"),
         false,
@@ -359,12 +417,119 @@ suite("McpDiscoveryManager - Native VS Code MCP Provider", () => {
     }
   });
 
-  test("copyMcpConfig generates valid VS Code servers HTTP JSON without start_mcp.bat", async () => {
-    const snippet = buildCopyMcpConfigSnippet(5432);
-    assert.strictEqual(snippet.includes("start_mcp.bat"), false);
+  test("updateClaudeConfig refuses to overwrite third-party HTTP genexus18mcp and preserves third-party HTTP legacy genexus", async () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "nexus-ide-claude-collision-"),
+    );
+    const warnings: string[] = [];
+    const origShowWarning = vscode.window.showWarningMessage;
+    (vscode.window as any).showWarningMessage = async (msg: string) => {
+      warnings.push(msg);
+      return undefined;
+    };
+    try {
+      const claudePath = path.join(
+        tempDir,
+        "Claude",
+        "claude_desktop_config.json",
+      );
+      fs.mkdirSync(path.dirname(claudePath), { recursive: true });
 
-    const parsed = JSON.parse(snippet);
-    assert.deepStrictEqual(parsed, {
+      const { context } = createFakeContext(tempDir);
+      const provider = createFakeProvider();
+      const manager = new McpDiscoveryManager(context, provider, {
+        isWorkspaceTrusted: () => true,
+        platform: () => "win32",
+        claudeConfigPath: () => claudePath,
+      });
+
+      // 1. Third-party HTTP entry occupying genexus18mcp -> refuse and warn
+      const collisionConfig = {
+        mcpServers: {
+          genexus18mcp: {
+            type: "http",
+            url: "https://official.genexus.example/mcp",
+          },
+          other: { command: "other-cli" },
+        },
+      };
+      fs.writeFileSync(claudePath, JSON.stringify(collisionConfig, null, 2));
+
+      const collisionOk = await manager.updateClaudeConfig();
+      assert.strictEqual(collisionOk, false);
+      assert.ok(
+        warnings.some((w) => w.includes(DEFAULT_CLAUDE_MCP_SERVER_NAME)),
+        "Expected collision warning mentioning genexus18mcp",
+      );
+      assert.deepStrictEqual(
+        JSON.parse(fs.readFileSync(claudePath, "utf8")),
+        collisionConfig,
+      );
+
+      // 2. Third-party HTTP entry under legacy genexus -> preserved while genexus18mcp is written
+      const thirdPartyLegacy = {
+        mcpServers: {
+          genexus: {
+            type: "http",
+            url: "https://official.genexus.example/mcp",
+          },
+          other: { command: "other-cli" },
+        },
+      };
+      fs.writeFileSync(claudePath, JSON.stringify(thirdPartyLegacy, null, 2));
+
+      const safeOk = await manager.updateClaudeConfig();
+      assert.strictEqual(safeOk, true);
+      const afterSafe = JSON.parse(fs.readFileSync(claudePath, "utf8"));
+      assert.deepStrictEqual(
+        afterSafe.mcpServers.genexus,
+        thirdPartyLegacy.mcpServers.genexus,
+      );
+      assert.deepStrictEqual(
+        afterSafe.mcpServers[DEFAULT_CLAUDE_MCP_SERVER_NAME],
+        buildClaudeDesktopMcpEntry("win32"),
+      );
+      assert.deepStrictEqual(afterSafe.mcpServers.other, {
+        command: "other-cli",
+      });
+
+      // Helper assertions mirroring cli/lib/config.js
+      assert.strictEqual(
+        isThirdPartyMcpEntry({ type: "http", url: "http://127.0.0.1:5000/mcp" }),
+        true,
+      );
+      assert.strictEqual(
+        isThirdPartyMcpEntry({ command: "custom-mcp", args: ["--serve"] }),
+        true,
+      );
+      assert.strictEqual(
+        isThirdPartyMcpEntry({
+          command: "npx.cmd",
+          args: ["-y", "genexus-mcp@latest"],
+        }),
+        false,
+      );
+      assert.strictEqual(
+        isThirdPartyMcpEntry({ command: "genexus-mcp", args: [] }),
+        false,
+      );
+      assert.strictEqual(
+        isThirdPartyMcpEntry({
+          command: "node",
+          env: { GX_CONFIG_PATH: "C:\\kb\\config.json" },
+        }),
+        false,
+      );
+    } finally {
+      (vscode.window as any).showWarningMessage = origShowWarning;
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("buildCopyMcpConfigSnippet and buildCopyClaudeMcpConfigSnippet generate valid VS Code HTTP and Claude Desktop stdio JSON", () => {
+    const vscodeSnippet = buildCopyMcpConfigSnippet(5432);
+    assert.strictEqual(vscodeSnippet.includes("start_mcp.bat"), false);
+    assert.deepStrictEqual(JSON.parse(vscodeSnippet), {
       servers: {
         genexus: {
           type: "http",
@@ -373,19 +538,243 @@ suite("McpDiscoveryManager - Native VS Code MCP Provider", () => {
       },
     });
 
-    // Execute the registered command in the live extension host
+    const claudeWin = JSON.parse(buildCopyClaudeMcpConfigSnippet("win32"));
+    assert.deepStrictEqual(claudeWin, {
+      mcpServers: {
+        genexus18mcp: {
+          command: "npx.cmd",
+          args: ["-y", "genexus-mcp@latest"],
+        },
+      },
+    });
+
+    const claudePosix = JSON.parse(buildCopyClaudeMcpConfigSnippet("linux"));
+    assert.deepStrictEqual(claudePosix, {
+      mcpServers: {
+        genexus18mcp: {
+          command: "npx",
+          args: ["-y", "genexus-mcp@latest"],
+        },
+      },
+    });
+  });
+
+  test("copyMcpConfig prompts for VS Code or Claude Desktop target and copies the matching schema", async () => {
     const extension = vscode.extensions.getExtension("lennix1337.nexus-ide");
     if (extension && !extension.isActive) {
       await extension.activate();
     }
-    await vscode.commands.executeCommand("nexus-ide.copyMcpConfig");
-    const copied = await vscode.env.clipboard.readText();
-    assert.strictEqual(copied.includes("start_mcp.bat"), false);
-    const copiedJson = JSON.parse(copied);
-    assert.strictEqual(copiedJson.servers?.genexus?.type, "http");
-    assert.match(
-      copiedJson.servers?.genexus?.url,
-      /^http:\/\/127\.0\.0\.1:\d+\/mcp$/,
-    );
+
+    const origShowQuickPick = vscode.window.showQuickPick;
+    let pickTarget: "vscode" | "claude" | "cancel" = "vscode";
+    let capturedItems: Array<{ label: string; target?: string }> = [];
+
+    (vscode.window as any).showQuickPick = async (items: any[]) => {
+      capturedItems = items;
+      if (pickTarget === "cancel") {
+        return undefined;
+      }
+      return items.find((item) => item.target === pickTarget);
+    };
+
+    try {
+      // 1. VS Code / GitHub Copilot selection
+      pickTarget = "vscode";
+      await vscode.commands.executeCommand("nexus-ide.copyMcpConfig");
+      assert.strictEqual(capturedItems.length, 2);
+      const copiedVscode = JSON.parse(await vscode.env.clipboard.readText());
+      assert.strictEqual(copiedVscode.servers?.genexus?.type, "http");
+      assert.match(
+        copiedVscode.servers?.genexus?.url,
+        /^http:\/\/127\.0\.0\.1:\d+\/mcp$/,
+      );
+
+      // 2. Claude Desktop selection
+      pickTarget = "claude";
+      await vscode.commands.executeCommand("nexus-ide.copyMcpConfig");
+      const copiedClaude = JSON.parse(await vscode.env.clipboard.readText());
+      assert.deepStrictEqual(copiedClaude, {
+        mcpServers: {
+          genexus18mcp: buildClaudeDesktopMcpEntry(process.platform),
+        },
+      });
+
+      // 3. Cancelled QuickPick leaves clipboard untouched
+      await vscode.env.clipboard.writeText("unchanged-sentinel");
+      pickTarget = "cancel";
+      await vscode.commands.executeCommand("nexus-ide.copyMcpConfig");
+      assert.strictEqual(
+        await vscode.env.clipboard.readText(),
+        "unchanged-sentinel",
+      );
+    } finally {
+      (vscode.window as any).showQuickPick = origShowQuickPick;
+    }
+  });
+
+  test("discovery commands refresh snapshot on demand when missing and offer Retry Discovery / Open Output Log on failure", async () => {
+    const commands = new Map<string, (...args: any[]) => any>();
+    const subscriptions: vscode.Disposable[] = [];
+    const state = new Map<string, unknown>();
+    const openedDocs: Array<{ language?: string; content?: string }> = [];
+    const infoMessages: string[] = [];
+    const errorCalls: Array<{ message: string; actions: string[] }> = [];
+    const progressTitles: string[] = [];
+    let loggerShown = 0;
+
+    const origRegisterCommand = vscode.commands.registerCommand;
+    const origWithProgress = vscode.window.withProgress;
+    const origShowError = vscode.window.showErrorMessage;
+    const origShowInfo = vscode.window.showInformationMessage;
+    const origShowQuickPick = vscode.window.showQuickPick;
+    const origOpenTextDocument = vscode.workspace.openTextDocument;
+    const origShowTextDocument = vscode.window.showTextDocument;
+    const origLoggerShow = Logger.show;
+
+    let errorActionsQueue: Array<string | undefined> = [];
+
+    (vscode.commands as any).registerCommand = (
+      id: string,
+      cb: (...args: any[]) => any,
+    ) => {
+      commands.set(id, cb);
+      return { dispose: () => undefined };
+    };
+    (vscode.window as any).withProgress = async (
+      opts: { title?: string },
+      task: (progress: any, token: any) => Promise<any>,
+    ) => {
+      if (opts?.title) {
+        progressTitles.push(opts.title);
+      }
+      return task({ report: () => undefined }, { isCancellationRequested: false });
+    };
+    (vscode.window as any).showErrorMessage = async (
+      message: string,
+      ...actions: string[]
+    ) => {
+      errorCalls.push({ message, actions });
+      return errorActionsQueue.shift();
+    };
+    (vscode.window as any).showInformationMessage = async (message: string) => {
+      infoMessages.push(message);
+      return undefined;
+    };
+    (vscode.window as any).showQuickPick = async () => undefined;
+    (vscode.workspace as any).openTextDocument = async (opts: {
+      language?: string;
+      content?: string;
+    }) => {
+      openedDocs.push(opts);
+      return opts as unknown as vscode.TextDocument;
+    };
+    (vscode.window as any).showTextDocument = async () => undefined;
+    (Logger as any).show = () => {
+      loggerShown += 1;
+    };
+
+    try {
+      const sampleSnapshot: DiscoverySnapshot = {
+        tools: [{ name: "genexus_whoami" }],
+        resources: [{ name: "KB Status", uri: "genexus://status" }],
+        resourceTemplates: [],
+        prompts: [{ name: "review_object", description: "Review object" }],
+        fetchedAt: "2026-12-22T00:00:00.000Z",
+      };
+
+      const refreshCalls: Array<RefreshDiscoveryOptions | undefined> = [];
+      let refreshResults: Array<DiscoverySnapshot | null> = [];
+
+      const fakeContext = {
+        subscriptions,
+        extensionPath: "",
+        extensionUri: vscode.Uri.file("/"),
+        globalState: {
+          get: <T>(key: string) => state.get(key) as T | undefined,
+          update: async (key: string, value: unknown) => {
+            state.set(key, value);
+          },
+        },
+      } as unknown as vscode.ExtensionContext;
+
+      const manager = new CommandManager(
+        fakeContext,
+        createFakeProvider(),
+        {} as any,
+        { refreshAll: async () => undefined } as any,
+        { setStatusBarMessage: () => undefined, updateActiveContext: () => undefined } as any,
+        {} as any,
+        undefined,
+        undefined,
+        async (options?: RefreshDiscoveryOptions) => {
+          refreshCalls.push(options);
+          const next = refreshResults.shift() ?? null;
+          if (next) {
+            state.set(STATE_KEY_MCP_DISCOVERY, next);
+          }
+          return next;
+        },
+      );
+      manager.register();
+
+      // 1. showMcpDiscovery with empty globalState: fails once, user clicks Retry Discovery, succeeds on retry
+      refreshResults = [null, sampleSnapshot];
+      errorActionsQueue = ["Retry Discovery"];
+      await commands.get("nexus-ide.showMcpDiscovery")!();
+
+      assert.strictEqual(refreshCalls.length, 2);
+      assert.strictEqual(errorCalls.length, 1);
+      assert.deepStrictEqual(errorCalls[0].actions, [
+        "Retry Discovery",
+        "Open Output Log",
+      ]);
+      assert.strictEqual(progressTitles.length, 2);
+      assert.strictEqual(openedDocs.length, 1);
+      assert.strictEqual(openedDocs[0].language, "json");
+      assert.deepStrictEqual(
+        JSON.parse(openedDocs[0].content!),
+        sampleSnapshot,
+      );
+
+      // 2. openMcpResource with empty globalState triggers on-demand refresh and opens QuickPick
+      state.delete(STATE_KEY_MCP_DISCOVERY);
+      refreshResults = [sampleSnapshot];
+      let resourcePickCount = 0;
+      (vscode.window as any).showQuickPick = async (items: any[]) => {
+        resourcePickCount = items.length;
+        return undefined;
+      };
+      await commands.get("nexus-ide.openMcpResource")!();
+      assert.strictEqual(refreshCalls.length, 3);
+      assert.strictEqual(resourcePickCount, 1);
+
+      // 3. runMcpPrompt with empty globalState fails and user clicks Open Output Log
+      state.delete(STATE_KEY_MCP_DISCOVERY);
+      refreshResults = [null];
+      errorActionsQueue = ["Open Output Log"];
+      await commands.get("nexus-ide.runMcpPrompt")!();
+      assert.strictEqual(refreshCalls.length, 4);
+      assert.strictEqual(loggerShown, 1);
+
+      // 4. Manual refreshMcpDiscovery forces refresh with fallbackToCache: false even when cached
+      state.set(STATE_KEY_MCP_DISCOVERY, sampleSnapshot);
+      refreshResults = [sampleSnapshot];
+      await commands.get("nexus-ide.refreshMcpDiscovery")!();
+      assert.strictEqual(refreshCalls.length, 5);
+      assert.deepStrictEqual(refreshCalls[4], { fallbackToCache: false });
+      assert.ok(
+        infoMessages.some((m) => m.includes("MCP discovery refreshed")),
+        "Expected confirmation message after manual refresh",
+      );
+    } finally {
+      (vscode.commands as any).registerCommand = origRegisterCommand;
+      (vscode.window as any).withProgress = origWithProgress;
+      (vscode.window as any).showErrorMessage = origShowError;
+      (vscode.window as any).showInformationMessage = origShowInfo;
+      (vscode.window as any).showQuickPick = origShowQuickPick;
+      (vscode.workspace as any).openTextDocument = origOpenTextDocument;
+      (vscode.window as any).showTextDocument = origShowTextDocument;
+      (Logger as any).show = origLoggerShow;
+    }
   });
 });

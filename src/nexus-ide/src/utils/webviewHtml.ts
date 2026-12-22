@@ -17,8 +17,9 @@ export function scriptNonceCsp(cspSource: string, nonce: string): string {
 
 /**
  * Shared base stylesheet mapping semantic CSS custom properties to VS Code
- * `--vscode-*` theme tokens, including high-contrast overrides for
- * `body.vscode-high-contrast` and `body.vscode-high-contrast-light`.
+ * `--vscode-*` theme tokens, including light-theme contrast overrides for
+ * `body.vscode-light:not(.vscode-high-contrast-light)` and high-contrast
+ * overrides for `body.vscode-high-contrast` and `body.vscode-high-contrast-light`.
  */
 export function webviewBaseStyles(): string {
   return `
@@ -47,6 +48,7 @@ export function webviewBaseStyles(): string {
   --nexus-badge-fg: var(--vscode-badge-foreground);
   --nexus-status-error: var(--vscode-errorForeground);
   --nexus-status-success: var(--vscode-testing-iconPassed, var(--vscode-editor-foreground));
+  --nexus-status-warning: var(--vscode-editorWarning-foreground, var(--vscode-editor-foreground));
   --nexus-icon-key: var(--vscode-symbolIcon-keyForeground, var(--vscode-editor-foreground));
   --nexus-icon-attr: var(--vscode-symbolIcon-fieldForeground, var(--vscode-textLink-foreground, var(--vscode-editor-foreground)));
   --nexus-icon-level: var(--vscode-symbolIcon-folderForeground, var(--vscode-editor-foreground));
@@ -114,6 +116,13 @@ select:focus-visible,
 [contenteditable="true"]:focus-visible {
   outline: 1px solid var(--nexus-focus);
   outline-offset: 1px;
+}
+
+body.vscode-light:not(.vscode-high-contrast-light) {
+  --nexus-status-success: color-mix(in srgb, var(--vscode-testing-iconPassed, var(--vscode-editor-foreground)) 65%, var(--vscode-editor-foreground));
+  --nexus-status-error: color-mix(in srgb, var(--vscode-errorForeground) 75%, var(--vscode-editor-foreground));
+  --nexus-status-warning: color-mix(in srgb, var(--vscode-editorWarning-foreground, var(--vscode-editor-foreground)) 50%, var(--vscode-editor-foreground));
+  --nexus-muted-fg: color-mix(in srgb, var(--vscode-descriptionForeground, var(--vscode-editor-foreground)) 75%, var(--vscode-editor-foreground));
 }
 
 body.vscode-high-contrast,
@@ -268,14 +277,23 @@ export function isRetryMessage(message: unknown): boolean {
 export interface RetryableErrorPageOptions {
   /** BCP 47 language tag (defaults to "en"). */
   lang?: string;
+  /** Optional BCP 47 language tag for `#error-message` when its language differs from `lang`. */
+  messageLang?: string;
   /** Heading text (defaults to "Error", HTML-escaped). */
   title?: unknown;
   /** Formatted error details shown to the user (HTML-escaped). */
   message: unknown;
   /** Visible text for the retry button (defaults to "Retry", HTML-escaped). */
   retryLabel?: unknown;
-  /** Accessible name for the retry button (defaults to "Retry loading", HTML-escaped). */
+  /**
+   * Accessible name for the retry button (HTML-escaped).
+   * Defaults to "Retry loading" when `retryLabel` is omitted; omitted when a
+   * custom `retryLabel` is provided without `retryAriaLabel` so the accessible
+   * name matches the visible label (WCAG 2.2 SC 2.5.3).
+   */
   retryAriaLabel?: unknown;
+  /** Text and polite live-region announcement shown while retrying (defaults to "Retrying..."). */
+  retryingLabel?: unknown;
   /** Webview CSP source (`panel.webview.cspSource`). */
   cspSource: string;
   /** Optional per-render CSP nonce (generated automatically if omitted). */
@@ -290,12 +308,26 @@ export interface RetryableErrorPageOptions {
  */
 export function retryableErrorPage(options: RetryableErrorPageOptions): string {
   const nonce = options.nonce ?? createNonce();
+  const docLang = (options.lang ?? "en").trim() || "en";
+  const messageLang = options.messageLang?.trim();
+  const messageLangAttr =
+    messageLang && messageLang.toLowerCase() !== docLang.toLowerCase()
+      ? ` lang="${escapeHtml(messageLang)}"`
+      : "";
   const title = options.title ?? "Error";
   const titleStr = String(title).trim() || "Error";
+  const hasCustomRetryLabel = options.retryLabel !== undefined;
   const retryLabel = options.retryLabel ?? "Retry";
-  const retryAriaLabel = options.retryAriaLabel ?? "Retry loading";
+  const retryAriaLabel =
+    options.retryAriaLabel !== undefined
+      ? options.retryAriaLabel
+      : hasCustomRetryLabel
+        ? undefined
+        : "Retry loading";
+  const retryingLabel = String(options.retryingLabel ?? "Retrying...").trim() || "Retrying...";
   const messageText = String(options.message ?? "Unknown error");
   const safeAnnounceJson = JSON.stringify(messageText).replace(/</g, "\\u003c");
+  const safeRetryingJson = JSON.stringify(retryingLabel).replace(/</g, "\\u003c");
   const retryBtn = accessibleButton({
     id: "btn-retry",
     label: retryLabel,
@@ -304,7 +336,7 @@ export function retryableErrorPage(options: RetryableErrorPageOptions): string {
   });
 
   return renderWebviewShell({
-    lang: options.lang ?? "en",
+    lang: docLang,
     title: titleStr,
     csp: scriptNonceCsp(options.cspSource, nonce),
     styles: `
@@ -361,7 +393,7 @@ ${accessibleControlsCss()}
     bodyHtml: `
   <section class="error-card" role="alert" aria-labelledby="error-title">
     <h1 id="error-title" class="error-title">${escapeHtml(title)}</h1>
-    <p id="error-message" class="error-message">${escapeHtml(messageText)}</p>
+    <p id="error-message" class="error-message"${messageLangAttr}>${escapeHtml(messageText)}</p>
     <div class="error-actions">
       ${retryBtn}
     </div>
@@ -372,6 +404,7 @@ ${accessibleControlsCss()}
   const vscode = acquireVsCodeApi();
   ${liveRegionScript()}
   const retryBtn = document.getElementById('btn-retry');
+  const retryingText = ${safeRetryingJson};
   let retrying = false;
 
   announceLive(${safeAnnounceJson}, 'assertive');
@@ -383,8 +416,8 @@ ${accessibleControlsCss()}
       retrying = true;
       retryBtn.disabled = true;
       retryBtn.setAttribute('aria-busy', 'true');
-      retryBtn.textContent = 'Retrying...';
-      announceLive('Retrying...', 'polite');
+      retryBtn.textContent = retryingText;
+      announceLive(retryingText, 'polite');
       vscode.postMessage({ command: 'retry' });
     });
   }
@@ -522,6 +555,11 @@ export function accessibleControlsCss(): string {
     }
     input, select, button {
       min-height: 24px;
+      box-sizing: border-box;
+    }
+    [contenteditable="true"] {
+      min-height: 24px;
+      min-width: 24px;
       box-sizing: border-box;
     }
     .btn-icon, .btn-del {

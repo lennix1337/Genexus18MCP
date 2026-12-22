@@ -84,7 +84,7 @@ try {
     Assert-Scope ($result.ExitCode -ne 0 -and $result.Output -ne 'docs_only=true' -and $result.Log -match 'git diff') 'Invalid revisions must fail with Git diagnostics, not docs_only=true.'
 
     $shallow = Join-Path $temp 'shallow'
-    $uri = ([uri]($repo.Replace('\', '/') + '/')).AbsoluteUri
+    $uri = [uri]::new($repo.Replace('\', '/').TrimEnd('/') + '/').AbsoluteUri
     $cloneLog = @(& git clone --quiet --depth 1 $uri $shallow 2>&1)
     if ($LASTEXITCODE -ne 0) { throw "Shallow fixture clone failed: $cloneLog" }
     $result = Invoke-Scope $scope 'pull_request' $base $renamed $shallow
@@ -102,12 +102,25 @@ try {
     Assert-Scope ($result.Output -eq 'docs_only=true') 'Mutation must expose the vacuous docs-only classification for an empty diff.'
 
     # #785: validators that read docs/, plans/ and *.md must run on a docs-only change.
-    $alwaysRun = @('Release line-ending policy', 'Verify release metadata synchronization', 'Validate quality gate manifests and scripts')
+    $alwaysRun = @(
+        'Release line-ending policy',
+        'Verify release metadata synchronization',
+        'Python script unit tests',
+        'Validate quality gate manifests and scripts'
+    )
+    $alwaysRunCommands = @{
+        'Python script unit tests'                    = 'python -m unittest discover -s scripts/tests -p "test_*.py" -v'
+        'Validate quality gate manifests and scripts' = 'python scripts/generate-operation-contract-inventory.py --check'
+    }
     function Get-AlwaysRunViolations([string]$Text) {
         foreach ($name in $alwaysRun) {
             $step = [regex]::Match($Text, '(?ms)^      - name: ' + [regex]::Escape($name) + '\r?\n(?<body>.*?)(?=^      - name:|^      #|^  [a-z]|\z)')
             if (-not $step.Success) { "$name is missing"; continue }
-            if ($step.Groups['body'].Value -match 'docs_only') { "$name is gated by docs_only" }
+            $body = $step.Groups['body'].Value
+            if ($body -match 'docs_only' -or $body -match '(?m)^        if:') { "$name is gated by docs_only" }
+            if ($alwaysRunCommands.ContainsKey($name) -and -not $body.Contains($alwaysRunCommands[$name])) {
+                "$name is missing required command '$($alwaysRunCommands[$name])'"
+            }
         }
     }
     $violations = @(Get-AlwaysRunViolations $contracts)
@@ -115,6 +128,15 @@ try {
     $regated = $contracts.Replace("      - name: Verify release metadata synchronization`n", "      - name: Verify release metadata synchronization`n        if: `${{ steps.scope.outputs.docs_only != 'true' }}`n")
     Assert-Scope ($regated -ne $contracts) 'Mutation setup: metadata step not found.'
     Assert-Scope (@(Get-AlwaysRunViolations $regated).Count -eq 1) 'Mutation that re-gates a validator behind docs_only must be detected.'
+    $regatedPython = $contracts.Replace("      - name: Python script unit tests`n", "      - name: Python script unit tests`n        if: `${{ steps.scope.outputs.docs_only != 'true' }}`n")
+    Assert-Scope ($regatedPython -ne $contracts) 'Mutation setup: Python script unit tests step not found.'
+    Assert-Scope (@(Get-AlwaysRunViolations $regatedPython).Count -eq 1) 'Mutation that gates Python unittest discovery behind docs_only must be detected.'
+    $withoutDiscover = $contracts.Replace('python -m unittest discover -s scripts/tests -p "test_*.py" -v', 'python -m unittest discover -s scripts/tests -p "test_release_metadata.py" -v')
+    Assert-Scope ($withoutDiscover -ne $contracts) 'Mutation setup: unittest discovery command not found.'
+    Assert-Scope (@(Get-AlwaysRunViolations $withoutDiscover).Count -eq 1) 'Mutation that reverts unified Python unittest discovery must be detected.'
+    $withoutInventory = $contracts.Replace('python scripts/generate-operation-contract-inventory.py --check', 'python scripts/validate-tool-contracts.py')
+    Assert-Scope ($withoutInventory -ne $contracts) 'Mutation setup: inventory check command not found.'
+    Assert-Scope (@(Get-AlwaysRunViolations $withoutInventory).Count -eq 1) 'Mutation that removes operation contract inventory --check must be detected.'
 
     Assert-Scope ($contracts -match '(?ms)- name: Checkout\r?\n        uses: [^\r\n]+\r?\n        with:\r?\n          fetch-depth: 0') 'contracts needs full history to classify a three-dot PR diff.'
     Assert-Scope ($contracts -match '(?ms)- name: Docs scope regression tests\r?\n        shell: pwsh\r?\n        run: ./scripts/tests/test-ci-docs-scope.ps1\r?\n\r?\n      - name: Detect change scope') 'Regression must run unconditionally before the scope it protects.'
