@@ -23,7 +23,7 @@ namespace GxMcp.Worker.Services
         private const int MinimumBudgetBytes = 4096;
         private const int MaximumBudgetBytes = 1000000;
         private const int LargePartBytes = 4096;
-        internal const int DefaultPageSize = 20;
+        private const int DefaultPageSize = 20;
 
         private static readonly string[] CollectionNames =
         {
@@ -257,7 +257,7 @@ namespace GxMcp.Worker.Services
             return value;
         }
 
-        internal static void ParseCursor(string cursor, out string section, out int offset)
+        private static void ParseCursor(string cursor, out string section, out int offset)
         {
             section = null;
             offset = 0;
