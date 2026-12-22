@@ -82,7 +82,7 @@ namespace GxMcp.Worker.Services
                     dso = LookupDesignSystem<KBObject>(
                         name,
                         typeGuid,
-                        (t, n) => model.Objects.Get(t, n),
+                        (t, n) => model.Objects.Get(t, new QualifiedName(n)),
                         t => ((IEnumerable)model.Objects.GetAll(t)).Cast<KBObject>(),
                         o => o?.TypeDescriptor?.Name,
                         o => o?.Name,

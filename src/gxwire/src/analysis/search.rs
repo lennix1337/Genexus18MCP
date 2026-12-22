@@ -112,7 +112,6 @@ fn expand_synonyms(terms: &[&str]) -> Vec<&'static str> {
     expanded
 }
 
-#[allow(dead_code)]
 pub fn search_for_task(graph: &CsrGraph, query: &str, limit: usize) -> SearchResult {
     search_for_task_ext(graph, query, limit, false)
 }

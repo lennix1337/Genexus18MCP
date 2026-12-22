@@ -383,7 +383,7 @@ namespace GxMcp.Worker.Tests
         {
             var package = new ModuleInstallPackage();
             typeof(ModuleInstallPackage).GetProperty("Metadata", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(
-                package, new ModulePackage { ID = moduleId.ToString(), Name = name, Version = "1.0", Dependencies = Array.Empty<PackagedModuleDependency>() });
+                package, new ModulePackage { ID = moduleId.ToString(), Name = name, Version = "1.0", Dependencies = new List<PackagedModuleDependency>() });
             var objects = new List<ModuleInstallObject> { new ModuleInstallObject { Guid = moduleId, Name = name, SimpleName = name, TypeGuid = moduleType } };
             objects.AddRange(members.Select(m => new ModuleInstallObject { Guid = m.Guid, Name = m.Name, SimpleName = m.SimpleName, TypeGuid = m.TypeGuid }));
             typeof(ModuleInstallPackage).GetProperty("Objects", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(package, objects.AsReadOnly());
