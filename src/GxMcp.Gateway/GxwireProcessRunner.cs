@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics;
-using System.Threading;
 using System.Threading.Tasks;
 
 namespace GxMcp.Gateway
@@ -85,84 +84,17 @@ namespace GxMcp.Gateway
 
         internal static async Task<GxwireProcessRun> RunAsync(Process proc, int timeoutSeconds)
         {
-            if (proc == null) throw new ArgumentNullException(nameof(proc));
-            if (timeoutSeconds <= 0) throw new ArgumentOutOfRangeException(nameof(timeoutSeconds));
-
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
-            var stopwatch = Stopwatch.StartNew();
-
-            Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
-            Task<string> stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
-
-            try
-            {
-                Task exitTask = proc.WaitForExitAsync(cts.Token);
-                await Task.WhenAll(stdoutTask, stderrTask, exitTask).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Kill first, then report: the caller must never learn that the
-                // budget expired while the child is still indexing.
-                TryKillProcessTree(proc);
-                return new GxwireProcessRun(
-                    standardOutput: string.Empty,
-                    standardError: string.Empty,
-                    timedOut: true,
-                    timeoutSeconds: timeoutSeconds,
-                    exitCode: null,
-                    elapsedMs: stopwatch.ElapsedMilliseconds);
-            }
-
+            ChildProcessRun run = await ChildProcessRunner.RunAsync(proc, timeoutSeconds).ConfigureAwait(false);
             return new GxwireProcessRun(
-                standardOutput: stdoutTask.Result,
-                standardError: stderrTask.Result,
-                timedOut: false,
-                timeoutSeconds: timeoutSeconds,
-                exitCode: TryReadExitCode(proc),
-                elapsedMs: stopwatch.ElapsedMilliseconds);
+                standardOutput: run.StandardOutput,
+                standardError: run.StandardError,
+                timedOut: run.TimedOut,
+                timeoutSeconds: run.TimeoutSeconds,
+                exitCode: run.ExitCode,
+                elapsedMs: run.ElapsedMs);
         }
 
-        /// <summary>
-        /// The exit code is read here, while the handle is known to be valid, so
-        /// the caller never has to touch the <see cref="Process"/> after the run
-        /// and turn a reporting step into an <see cref="InvalidOperationException"/>.
-        /// </summary>
-        private static int? TryReadExitCode(Process proc)
-        {
-            try
-            {
-                return proc.HasExited ? proc.ExitCode : (int?)null;
-            }
-            catch (InvalidOperationException)
-            {
-                return null;
-            }
-        }
-
-        /// <summary>
-        /// Best-effort kill of the child and anything it spawned. Never throws:
-        /// a process that already exited, or one the caller cannot kill, must not
-        /// turn a timeout into an unhandled exception.
-        /// </summary>
-        internal static void TryKillProcessTree(Process? proc)
-        {
-            if (proc == null) return;
-            try
-            {
-                if (!proc.HasExited) proc.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                // Already exited or never started.
-            }
-            catch (NotSupportedException)
-            {
-                // Process tree termination unavailable on this host.
-            }
-            catch (System.ComponentModel.Win32Exception)
-            {
-                // Access denied or the handle is gone.
-            }
-        }
+        internal static void TryKillProcessTree(Process? proc) =>
+            ChildProcessRunner.TryKillProcessTree(proc);
     }
 }
