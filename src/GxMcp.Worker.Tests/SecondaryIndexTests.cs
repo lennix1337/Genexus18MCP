@@ -337,8 +337,9 @@ namespace GxMcp.Worker.Tests
         [Fact]
         public void Concurrent_Promotions_Never_Overshoot_The_Budget()
         {
-            // The check and the write now happen under the same lock as the entry, so two
-            // promotions cannot both observe a total that still fits.
+            // A stress test: many promotions of different entries at once. Whether the thread
+            // scheduler ever lands two of them inside the race window is luck, which is why
+            // Two_Promotions_Racing_For_The_Last_Slots_Admit_As_Many_As_Fit forces it instead.
             var svc = BuildIndexOf(200);
             var index = svc.TryGetLoadedIndex();
             long budget = 8L * 1024 * 1024;
@@ -357,6 +358,70 @@ namespace GxMcp.Worker.Tests
             Assert.True(svc.FullSourceChars <= budget,
                 $"promoted {svc.FullSourceChars} characters against a {budget} budget");
             Assert.Equal(promoted * sourceLength, svc.FullSourceChars);
+        }
+
+        // With one slot left, two promotions want it and exactly one may have it. With two left,
+        // both fit, so the one that loses the race to commit has to read the total again and
+        // still be admitted instead of being refused for having lost.
+        [Theory]
+        [InlineData(1)]
+        [InlineData(2)]
+        public void Two_Promotions_Racing_For_The_Last_Slots_Admit_As_Many_As_Fit(int freeSlots)
+        {
+            // The lock a promotion holds belongs to its own entry, so it cannot order two
+            // promotions of different entries: both can read the same total, both find that their
+            // source fits, and both take it. This parks the two between the budget check and the
+            // commit, where that interleaving happens, instead of waiting for the scheduler to
+            // produce it. The budget ends exactly full either way: the promotion that fills it to
+            // the last character is still admitted.
+            const long budget = 8L * 1024 * 1024;
+            const int sourceLength = 64 * 1024;
+            int slots = (int)(budget / sourceLength);
+            string source = new string('x', sourceLength);
+
+            var svc = new IndexCacheService { PrivateBytesProbe = () => 0 };
+            svc.AddOrUpdateBatch(Enumerable.Range(0, slots + 1).Select(i => new SearchIndex.IndexEntry
+            {
+                Name = "Proc" + i,
+                Type = "Procedure",
+                Guid = "g" + i,
+                // All but the last freeSlots slots are taken; the two entries that follow race
+                // for what is left.
+                FullSource = i < slots - freeSlots ? source : null
+            }));
+            var index = svc.TryGetLoadedIndex();
+            Assert.Equal((slots - (long)freeSlots) * sourceLength, svc.FullSourceChars);
+
+            var racers = new[]
+            {
+                index.Objects["Procedure:Proc" + (slots - freeSlots)],
+                index.Objects["Procedure:Proc" + (slots - freeSlots + 1)]
+            };
+            var promoted = new bool[racers.Length];
+            int arrivals = 0;
+            using (var bothArrived = new System.Threading.ManualResetEventSlim(false))
+            {
+                svc.BeforeFullSourceCommit = () =>
+                {
+                    if (System.Threading.Interlocked.Increment(ref arrivals) == 2) bothArrived.Set();
+                    // Bounded, so a hook that only one promotion ever reaches fails the
+                    // assertions below instead of hanging the run.
+                    bothArrived.Wait(TimeSpan.FromSeconds(5));
+                };
+
+                var threads = racers
+                    .Select((entry, i) => new System.Threading.Thread(() => promoted[i] = svc.PromoteSourceForSearch(entry, source))
+                    { IsBackground = true })
+                    .ToList();
+                threads.ForEach(t => t.Start());
+                foreach (var t in threads)
+                    Assert.True(t.Join(TimeSpan.FromSeconds(30)), "a promotion did not finish");
+            }
+
+            Assert.True(arrivals >= 2, "both promotions must reach the commit point for this test to mean anything");
+            Assert.Equal(freeSlots, promoted.Count(p => p));
+            Assert.Equal(freeSlots, racers.Count(e => e.FullSource != null));
+            Assert.Equal(budget, svc.FullSourceChars);
         }
 
         // ── Step 3: indexed prefilter path vs full-scan fallback — same results ──

@@ -2921,9 +2921,12 @@ namespace GxMcp.Worker.Services
         //
         // Reconciled with one pass wherever the index object itself is swapped (load,
         // restore, replace, checkpoint), which is already O(N), and kept in step at every
-        // point that adds, replaces or clears a FullSource. A promotion is additive and
-        // checked against the total under the same lock as the entry, so two concurrent
-        // promotions cannot both pass the check and overshoot the budget.
+        // point that adds, replaces or clears a FullSource. A promotion claims its share of
+        // the budget with one atomic compare-exchange on the total
+        // (TryReserveFullSourceChars). The lock around a promotion belongs to a single
+        // entry, so it cannot keep promotions of different entries from reading the same
+        // total; a check followed by a separate add let all of them pass the check and
+        // overshoot the budget.
         private long _fullSourceChars;
         private long _fullSourceBudgetVisits;
 
@@ -2957,6 +2960,34 @@ namespace GxMcp.Worker.Services
 
         /// <summary>Applies a delta to the promoted-character total.</summary>
         private void AddFullSourceChars(long chars) => Interlocked.Add(ref _fullSourceChars, chars);
+
+        /// <summary>
+        /// Test seam, null in production: runs after a reservation has been found to fit
+        /// and before it is committed, which is exactly where two promotions of different
+        /// entries can both be holding the same total.
+        /// </summary>
+        internal Action BeforeFullSourceCommit { get; set; }
+
+        /// <summary>
+        /// Claims <paramref name="chars"/> of <paramref name="budget"/> as one atomic step
+        /// on the running total, or returns false when they do not fit. The check and the
+        /// add must not be separate steps: the lock a promotion holds is its own entry's,
+        /// so promotions of different entries run the check at the same time and, with a
+        /// separate add, each of them sees room that another has already taken. Every other
+        /// writer of the total is an Interlocked operation too, so a lost compare-exchange
+        /// only means the total moved: read it again and decide again.
+        /// </summary>
+        private bool TryReserveFullSourceChars(long chars, long budget)
+        {
+            while (true)
+            {
+                long observed = FullSourceChars;
+                if (observed + chars > budget) return false;
+                BeforeFullSourceCommit?.Invoke();
+                if (Interlocked.CompareExchange(ref _fullSourceChars, observed + chars, observed) == observed) return true;
+            }
+        }
+
         // issue #372: the Worker is a 32-bit process, so the character budget alone does not keep it
         // clear of its address space (256 Mi chars is about 512 MiB before indexes and caches). Past
         // this much private memory a source stays in the persistent source store only.
@@ -3000,7 +3031,6 @@ namespace GxMcp.Worker.Services
 
             // Issue #364: the budget reads a running total instead of re-summing every
             // indexed object's FullSource length. See ReconcileFullSourceChars.
-            long storedChars = FullSourceChars;
             long sourceBudget = PersistedFullSourceBudgetChars;
             try
             {
@@ -3008,15 +3038,19 @@ namespace GxMcp.Worker.Services
                 if (backfill.IsComplete) sourceBudget = CertifiedFullSourceBudgetChars;
             }
             catch { }
-            // Checked inside the same lock as the write, so two concurrent promotions
-            // cannot both observe a total that still fits.
+            // This lock is the entry's own, so it only orders promotions of the same entry.
+            // Promotions of different entries share nothing but the total, which is why the
+            // budget is claimed with an atomic reservation on it rather than checked here
+            // and added afterwards.
             lock (current)
             {
                 if (current.FullSource != null) return false;
-                if (FullSourceChars + source.Length > sourceBudget) return false;
-                current.FullSourcePart = ObjectService.ResolveSearchPartName(current.Type);
+                // Resolved before reserving, so nothing between the reservation and the
+                // write it accounts for can throw and leave characters claimed but unused.
+                string part = ObjectService.ResolveSearchPartName(current.Type);
+                if (!TryReserveFullSourceChars(source.Length, sourceBudget)) return false;
+                current.FullSourcePart = part;
                 current.FullSource = source;
-                AddFullSourceChars(source.Length);
             }
 
             // EnsureSourceTokenIndex creates this map before a literal source search;
