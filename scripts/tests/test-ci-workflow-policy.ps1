@@ -481,6 +481,28 @@ Assert-Policy ($ci -match "(?m)^        run: cargo test --manifest-path src/gxwi
 Assert-Policy ($ci -match '(?m)^        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --profile ci\s*$') 'the gx-engine lane must run cargo nextest with the ci profile as a step of its own.'
 Assert-Policy ($ci -match '(?m)^        run: cargo test --doc --manifest-path src/gx-engine/Cargo.toml --locked\s*$') 'the gx-engine lane must run its doctests as a step of its own.'
 
+function Test-GxEnginePythonTests([string]$Workflow) {
+    $block = Get-JobBlock $Workflow 'rust-engine'
+    if ($null -eq $block) { return $false }
+    $matching = @(Get-WorkflowSteps $block | Where-Object {
+        if ($_ -match '(?m)^        (if|continue-on-error):') { return $false }
+        $lines = @(Get-StepRunLines $_)
+        $lines.Count -eq 1 -and $lines[0] -eq 'python -m unittest discover -s src/gx-engine/scripts -v'
+    })
+    return $matching.Count -eq 1
+}
+
+Assert-Policy (Test-GxEnginePythonTests $ci) 'the rust-engine lane must run src/gx-engine/scripts Python unit tests as an unconditional step of its own.'
+$withoutGxEnginePython = $ci -replace '(?m)^        run: python -m unittest discover -s src/gx-engine/scripts -v\s*$', '        run: Write-Host skipped'
+Assert-Policy ($withoutGxEnginePython -ne $ci) 'mutation setup: gx-engine Python unit tests were not removed.'
+Assert-Policy (-not (Test-GxEnginePythonTests $withoutGxEnginePython)) 'removing the gx-engine Python unit test step escaped the CI policy guard.'
+$gatedGxEnginePython = $ci -replace '(?m)^(      - name: Test gx-engine Python scripts\r?\n)(        shell: pwsh)', "`${1}        if: false`n`${2}"
+Assert-Policy ($gatedGxEnginePython -ne $ci) 'mutation setup: gx-engine Python unit tests were not gated.'
+Assert-Policy (-not (Test-GxEnginePythonTests $gatedGxEnginePython)) 'gating the gx-engine Python unit test step escaped the CI policy guard.'
+$chainedGxEnginePython = $ci -replace '(?m)^        run: (python -m unittest discover -s src/gx-engine/scripts -v)\s*$', "        run: |`n          `$1`n          Write-Host done"
+Assert-Policy ($chainedGxEnginePython -ne $ci) 'mutation setup: gx-engine Python unit tests were not chained.'
+Assert-Policy (-not (Test-GxEnginePythonTests $chainedGxEnginePython)) 'chaining another command into the gx-engine Python unit test step escaped the CI policy guard.'
+
 # ---- CI time budget ---------------------------------------------------------
 # CI wall time is a budget (CODING_STANDARDS.md, CI time budget). Every job declares a
 # ceiling, and each test lane enforces a per-test limit, so a slow or hung test fails
@@ -748,6 +770,7 @@ try {
     Assert-LaneClassification 'gxwire-only' (With-Files 'src/gxwire/src/main.rs,src/gxwire/Cargo.lock') @('rust', 'dotnet')
     Assert-LaneClassification 'gx-engine-only' (With-Files 'src/gx-engine/src/lib.rs') @('rust-engine', 'dotnet')
     Assert-LaneClassification 'gx-engine-readme' (With-Files 'src/gx-engine/README.md') @('rust-engine', 'dotnet')
+    Assert-LaneClassification 'gx-engine-python-scripts' (With-Files 'src/gx-engine/scripts/test_artifact_diff.py') @('rust-engine', 'dotnet')
     Assert-LaneClassification 'csharp-only' (With-Files 'src/GxMcp.Worker/Services/PropertyService.cs,src/GxMcp.Gateway.Tests/EngineBackendTests.cs') @('dotnet')
     Assert-LaneClassification 'tool-definitions' (With-Files 'src/GxMcp.Gateway/tool_definitions.json') @('dotnet', 'toolchain')
     Assert-LaneClassification 'backslash-path' (With-Files 'src\gxwire\src\main.rs') @('rust', 'dotnet')

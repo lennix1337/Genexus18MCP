@@ -76,6 +76,7 @@ python scripts/verify-release-metadata.py --root . --version <package.json versi
 cargo fmt --manifest-path src/gx-engine/Cargo.toml --check
 cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src/gx-engine/Cargo.toml
+python -m unittest discover -s src/gx-engine/scripts -v
 npm test
 npm run lint
 Push-Location src/nexus-ide
