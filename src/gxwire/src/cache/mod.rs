@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
@@ -17,7 +17,11 @@ const CACHE_FILE_NAME: &str = ".gxwire_cache.bin";
 /// Layout marker, read before the payload so a cache written by a different
 /// gxwire build is discarded instead of being misread. The Knowledge Base is
 /// then reparsed in full, which is slow but never wrong.
-const CACHE_FORMAT_VERSION: u32 = 4;
+const CACHE_FORMAT_VERSION: u32 = 5;
+
+/// Fixed-size little-endian header preceding the three cache sections:
+/// `version: u32`, `manifest_len: u64`, `graph_len: u64`, `parses_len: u64`.
+const CACHE_HEADER_LEN: usize = std::mem::size_of::<u32>() + 3 * std::mem::size_of::<u64>();
 
 /// Parse output for one source file, together with the stat signature it was
 /// produced from. The entry is reused verbatim while both still match, which
@@ -42,11 +46,51 @@ pub struct FileParse {
 /// Parse entries keyed by absolute source path.
 pub type ParseMap = HashMap<String, FileParse>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CachedBundle {
-    pub version: u32,
-    pub graph: CsrGraph,
-    pub parses: ParseMap,
+/// Lightweight stat manifest keyed by absolute source path -> `(mtime_ticks, size)`.
+///
+/// Stored ahead of `CsrGraph` and `ParseMap` so a warm load can validate
+/// freshness and load only `CsrGraph` without reading or decoding `ParseMap`.
+type StatManifest = HashMap<String, (u64, u64)>;
+
+#[derive(Debug, Clone, Copy)]
+struct SectionHeader {
+    version: u32,
+    manifest_len: u64,
+    graph_len: u64,
+    parses_len: u64,
+}
+
+impl SectionHeader {
+    fn to_bytes(self) -> [u8; CACHE_HEADER_LEN] {
+        let mut buf = [0u8; CACHE_HEADER_LEN];
+        buf[0..4].copy_from_slice(&self.version.to_le_bytes());
+        buf[4..12].copy_from_slice(&self.manifest_len.to_le_bytes());
+        buf[12..20].copy_from_slice(&self.graph_len.to_le_bytes());
+        buf[20..28].copy_from_slice(&self.parses_len.to_le_bytes());
+        buf
+    }
+
+    fn from_bytes(buf: &[u8; CACHE_HEADER_LEN]) -> Self {
+        Self {
+            version: u32::from_le_bytes(buf[0..4].try_into().expect("4 bytes")),
+            manifest_len: u64::from_le_bytes(buf[4..12].try_into().expect("8 bytes")),
+            graph_len: u64::from_le_bytes(buf[12..20].try_into().expect("8 bytes")),
+            parses_len: u64::from_le_bytes(buf[20..28].try_into().expect("8 bytes")),
+        }
+    }
+
+    fn total_len(&self) -> Option<u64> {
+        (CACHE_HEADER_LEN as u64)
+            .checked_add(self.manifest_len)?
+            .checked_add(self.graph_len)?
+            .checked_add(self.parses_len)
+    }
+
+    fn parses_offset(&self) -> Option<u64> {
+        (CACHE_HEADER_LEN as u64)
+            .checked_add(self.manifest_len)?
+            .checked_add(self.graph_len)
+    }
 }
 
 pub fn get_cache_path(root: &Path) -> PathBuf {
@@ -346,34 +390,39 @@ fn assemble_graph(files: &[FileParse]) -> CsrGraph {
 /// One incremental pass: the graph and the parse map it was assembled from.
 type Reindex = (CsrGraph, ParseMap);
 
-/// Walks `root` once and reparses only the files whose stat signature moved.
+/// Reparses only the files in `sources` whose stat signature moved relative to
+/// `cached`.
 ///
 /// `cached` is consumed so a reused entry is moved rather than cloned: cloning
 /// it would reallocate every reference string in the Knowledge Base on every
 /// call, which defeats the point of caching them.
 ///
-/// Returns `None` when nothing moved, so an unchanged Knowledge Base answers
-/// from the cached graph without touching the parse data at all. A single stat
-/// per file replaces the previous two-walk freshness probe.
-fn reindex(root: &Path, mut cached: ParseMap) -> Result<Option<Reindex>, Box<dyn Error>> {
-    let sources = collect_source_files(root);
+/// Returns `None` when nothing moved and nothing was deleted.
+fn reindex_with_sources(
+    sources: &[SourceFile],
+    signatures: &[(u64, u64)],
+    mut cached: ParseMap,
+) -> Option<Reindex> {
     let mut ordered: Vec<FileParse> = Vec::with_capacity(sources.len());
     let mut reparsed = 0usize;
 
-    for sf in &sources {
+    for (sf, &signature) in sources.iter().zip(signatures.iter()) {
         // The path is the cache key, and the node name is derived from it, so
         // a rename lands on a new key and is reparsed as a new object. The stem
         // needs no separate check: it cannot differ for the same path.
-        let key = sf.path.to_string_lossy().to_string();
-        let signature = stat_signature(&sf.path);
+        let key = sf.path.to_string_lossy();
 
-        let reusable = match cached.get(&key) {
+        let reusable = match cached.get(key.as_ref()) {
             Some(previous) => previous.mtime_ticks == signature.0 && previous.size == signature.1,
             None => false,
         };
 
         if reusable {
-            ordered.push(cached.remove(&key).expect("entry was just observed"));
+            ordered.push(
+                cached
+                    .remove(key.as_ref())
+                    .expect("entry was just observed"),
+            );
         } else {
             ordered.push(parse_source(sf, signature));
             reparsed += 1;
@@ -384,7 +433,7 @@ fn reindex(root: &Path, mut cached: ParseMap) -> Result<Option<Reindex>, Box<dyn
     // the walk no longer found: a deleted file. Nothing moved and nothing was
     // deleted means the cached graph still stands.
     if reparsed == 0 && cached.is_empty() {
-        return Ok(None);
+        return None;
     }
 
     let graph = assemble_graph(&ordered);
@@ -392,23 +441,16 @@ fn reindex(root: &Path, mut cached: ParseMap) -> Result<Option<Reindex>, Box<dyn
         .into_iter()
         .map(|fp| (fp.path.clone(), fp))
         .collect::<ParseMap>();
-    Ok(Some((graph, parses)))
+    Some((graph, parses))
 }
 
-/// Borrowed serialization view of the index, laid out exactly like
-/// `CachedBundle` so both encode to the same bytes. Persisting through a
-/// borrowed view avoids deep-copying the graph and every reference string in
-/// it, which for a real Knowledge Base costs more than the write itself.
-///
-/// The two must be kept field-for-field identical: if they drift, every write
-/// becomes unreadable and `load_cache` silently falls back to reparsing the
-/// whole Knowledge Base. `warm_load_does_not_rewrite_the_index` fails loudly in
-/// that case.
-#[derive(Serialize)]
-struct BundleRef<'a> {
-    version: u32,
-    graph: &'a CsrGraph,
-    parses: &'a ParseMap,
+fn build_index_from_sources(sources: &[SourceFile], signatures: &[(u64, u64)]) -> Reindex {
+    match reindex_with_sources(sources, signatures, ParseMap::new()) {
+        Some(result) => result,
+        // Nothing on disk and nothing cached. A Knowledge Base with no exported
+        // sources yet is a valid one, and its graph is empty - not an error.
+        None => (assemble_graph(&[]), ParseMap::new()),
+    }
 }
 
 /// Persists the graph together with the parse entries it was assembled from.
@@ -418,7 +460,8 @@ pub fn save_index(graph: &CsrGraph, parses: &ParseMap, root: &Path) -> Result<()
     save_index_to(graph, parses, &get_cache_path(root))
 }
 
-/// Persists the index to an explicit file.
+/// Persists the index to an explicit file using the version 5 sectioned layout:
+/// `[SectionHeader (28 B)][StatManifest][CsrGraph][ParseMap]`.
 ///
 /// `save_index` derives the file from the analysed root, which is what the
 /// in-tree tests use. A caller that must not write into the analysed directory
@@ -428,12 +471,24 @@ pub fn save_index_to(
     parses: &ParseMap,
     cache_path: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    let view = BundleRef {
+    let manifest: HashMap<&str, (u64, u64)> = parses
+        .iter()
+        .map(|(path, fp)| (path.as_str(), (fp.mtime_ticks, fp.size)))
+        .collect();
+
+    let encoder = bincode::DefaultOptions::new().with_fixint_encoding();
+    let manifest_bytes = encoder.serialize(&manifest)?;
+    let graph_bytes = encoder.serialize(graph)?;
+    let parses_bytes = encoder.serialize(parses)?;
+
+    let header = SectionHeader {
         version: CACHE_FORMAT_VERSION,
-        graph,
-        parses,
+        manifest_len: manifest_bytes.len() as u64,
+        graph_len: graph_bytes.len() as u64,
+        parses_len: parses_bytes.len() as u64,
     };
-    let encoded = bincode::serialize(&view)?;
+    let header_bytes = header.to_bytes();
+
     if let Some(parent) = cache_path.parent() {
         // The cache may be relocated outside the analysed tree, so its directory
         // is not guaranteed to exist the way the analysed root's is.
@@ -441,22 +496,27 @@ pub fn save_index_to(
             fs::create_dir_all(parent)?;
         }
     }
-    write_atomically(cache_path, &encoded)?;
+    write_atomically(
+        cache_path,
+        &[&header_bytes, &manifest_bytes, &graph_bytes, &parses_bytes],
+    )?;
     Ok(())
 }
 
-/// Writes `bytes` to a sibling temp file and renames it over `target`.
+/// Writes `chunks` to a sibling temp file and renames it over `target`.
 ///
 /// Several gxwire processes can index the same tree at once, and a crash
 /// mid-write must not leave a half-written index at the final path. The rename
 /// is atomic within a directory, so readers see the old file or the new one.
-fn write_atomically(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_atomically(target: &Path, chunks: &[&[u8]]) -> std::io::Result<()> {
     let mut tmp_name = target.file_name().unwrap_or_default().to_os_string();
     tmp_name.push(format!(".{}.tmp", std::process::id()));
     let tmp = target.with_file_name(tmp_name);
     let result = (|| {
         let mut file = File::create(&tmp)?;
-        file.write_all(bytes)?;
+        for chunk in chunks {
+            file.write_all(chunk)?;
+        }
         file.sync_all()?;
         fs::rename(&tmp, target)
     })();
@@ -466,49 +526,53 @@ fn write_atomically(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
-/// Reads the index, rejecting any file whose layout marker is not ours.
+/// Decodes one bounded section from `file` at its current cursor position.
 ///
-/// The marker is validated before the payload is decoded: a cache written by a
-/// different gxwire build has a different field layout, and decoding it as if it
-/// were ours would interpret arbitrary bytes as collection lengths. `version` is
-/// the bundle's first field, so both reads start at the same offset and the
-/// header validation lines up exactly with the payload.
-fn read_bundle(cache_path: &Path) -> Option<CachedBundle> {
-    let bytes = fs::read(cache_path).ok()?;
-    let header_bytes = bytes.get(..std::mem::size_of::<u32>())?;
-    let version = bincode::deserialize::<VersionHeader>(header_bytes).ok()?;
-
-    if version.version != CACHE_FORMAT_VERSION {
-        return None;
-    }
-
-    // A truncated or corrupt file fails here and falls back to a full reparse.
-    // Every length prefix counts against the file size, so a corrupt prefix is
-    // rejected instead of allocating (the crate builds with `panic = "abort"`).
-    // Fixint + trailing bytes keep this identical to `bincode::serialize`.
+/// Callers must have already verified `len` against the actual file length
+/// before calling this so a forged header cannot allocate arbitrary memory.
+/// Passing `with_limit(len)` additionally rejects forged collection lengths
+/// inside the section before bincode allocates (the crate builds with
+/// `panic = "abort"`).
+fn read_section<T: serde::de::DeserializeOwned>(file: &mut File, len: u64) -> Option<T> {
+    let len_usize = usize::try_from(len).ok()?;
+    let mut buf = vec![0u8; len_usize];
+    file.read_exact(&mut buf).ok()?;
     bincode::DefaultOptions::new()
         .with_fixint_encoding()
-        .allow_trailing_bytes()
-        .with_limit(bytes.len() as u64)
-        .deserialize::<CachedBundle>(&bytes)
+        .with_limit(len)
+        .deserialize::<T>(&buf)
         .ok()
 }
 
-#[derive(Serialize, Deserialize)]
-struct VersionHeader {
-    version: u32,
+/// Opens a version 5 cache file, validates its header and exact total length,
+/// and decodes only the leading `StatManifest` section.
+///
+/// Leaves `file` positioned at the start of the `CsrGraph` section.
+fn open_sectioned_cache(cache_path: &Path) -> Option<(File, SectionHeader, StatManifest)> {
+    let mut file = File::open(cache_path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+
+    let mut header_bytes = [0u8; CACHE_HEADER_LEN];
+    file.read_exact(&mut header_bytes).ok()?;
+    let header = SectionHeader::from_bytes(&header_bytes);
+
+    if header.version != CACHE_FORMAT_VERSION {
+        return None;
+    }
+    if header.total_len()? != file_len {
+        return None;
+    }
+
+    let manifest = read_section::<StatManifest>(&mut file, header.manifest_len)?;
+    Some((file, header, manifest))
 }
 
 /// Ingests directory containing GeneXus exported sources / text tree files,
 /// returning the graph and the parse entries it was built from.
 pub fn build_index(dir: &Path) -> Result<(CsrGraph, ParseMap), Box<dyn Error>> {
-    // An empty cache can never serve a file, so this always parses what it finds.
-    Ok(match reindex(dir, ParseMap::new())? {
-        Some(result) => result,
-        // Nothing on disk and nothing cached. A Knowledge Base with no exported
-        // sources yet is a valid one, and its graph is empty - not an error.
-        None => (assemble_graph(&[]), ParseMap::new()),
-    })
+    let sources = collect_source_files(dir);
+    let signatures: Vec<(u64, u64)> = sources.iter().map(|sf| stat_signature(&sf.path)).collect();
+    Ok(build_index_from_sources(&sources, &signatures))
 }
 
 pub fn build_graph_from_directory(dir: &Path) -> Result<CsrGraph, Box<dyn Error>> {
@@ -527,24 +591,49 @@ pub fn load_cache(root: &Path) -> Result<CsrGraph, Box<dyn Error>> {
 /// Keeping the analysed root and the index file separate is the whole point: the
 /// root decides what is parsed, the file decides where bytes land (#499).
 pub fn load_cache_from(cache_path: &Path, root: &Path) -> Result<CsrGraph, Box<dyn Error>> {
-    if let Some(bundle) = read_bundle(cache_path) {
-        let CachedBundle { graph, parses, .. } = bundle;
-        match reindex(root, parses)? {
-            // Nothing on disk moved: the cached graph is already the truth.
-            None => Ok(graph),
-            Some((graph, parses)) => {
-                // A failed write costs speed on the next run, not correctness.
-                let _ = save_index_to(&graph, &parses, cache_path);
-                Ok(graph)
+    if let Some((mut file, header, mut manifest)) = open_sectioned_cache(cache_path) {
+        let sources = collect_source_files(root);
+        let mut signatures = Vec::with_capacity(sources.len());
+        let mut all_matched = sources.len() == manifest.len();
+
+        for sf in &sources {
+            let sig = stat_signature(&sf.path);
+            if all_matched {
+                let key = sf.path.to_string_lossy();
+                if manifest.remove(key.as_ref()) != Some(sig) {
+                    all_matched = false;
+                }
             }
+            signatures.push(sig);
         }
-    } else {
-        // No usable index: parse everything. Saving is best effort so a
-        // read-only Knowledge Base still answers queries.
-        let (graph, parses) = build_index(root)?;
+
+        if all_matched && manifest.is_empty() {
+            // Nothing on disk moved: decode only CsrGraph and never read ParseMap.
+            if let Some(graph) = read_section::<CsrGraph>(&mut file, header.graph_len) {
+                return Ok(graph);
+            }
+        } else if let Some(parses_offset) = header.parses_offset()
+            && file.seek(SeekFrom::Start(parses_offset)).is_ok()
+            && let Some(parses) = read_section::<ParseMap>(&mut file, header.parses_len)
+            && let Some((graph, parses)) = reindex_with_sources(&sources, &signatures, parses)
+        {
+            // A failed write costs speed on the next run, not correctness.
+            let _ = save_index_to(&graph, &parses, cache_path);
+            return Ok(graph);
+        }
+
+        // Corrupt graph/ParseMap section or manifest/ParseMap mismatch: fall
+        // back to a full rebuild using the already-collected source list.
+        let (graph, parses) = build_index_from_sources(&sources, &signatures);
         let _ = save_index_to(&graph, &parses, cache_path);
-        Ok(graph)
+        return Ok(graph);
     }
+
+    // No usable index: parse everything. Saving is best effort so a
+    // read-only Knowledge Base still answers queries.
+    let (graph, parses) = build_index(root)?;
+    let _ = save_index_to(&graph, &parses, cache_path);
+    Ok(graph)
 }
 
 /// Stems GeneXus and its tooling write into a Knowledge Base root.

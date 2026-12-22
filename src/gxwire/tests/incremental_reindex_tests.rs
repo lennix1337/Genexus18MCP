@@ -357,3 +357,108 @@ fn empty_knowledge_base_yields_an_empty_graph() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Overwrites only the trailing `ParseMap` section of a v5 cache file while
+/// preserving its exact byte length and valid header, manifest, and graph.
+fn corrupt_parse_map_tail(cache_path: &Path) -> Vec<u8> {
+    let mut bytes = fs::read(cache_path).unwrap();
+    assert!(bytes.len() >= 28, "v5 cache must contain a 28-byte header");
+
+    let version = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    let manifest_len = u64::from_le_bytes(bytes[4..12].try_into().unwrap()) as usize;
+    let graph_len = u64::from_le_bytes(bytes[12..20].try_into().unwrap()) as usize;
+    let parses_len = u64::from_le_bytes(bytes[20..28].try_into().unwrap()) as usize;
+
+    assert_eq!(version, 5, "expected v5 sectioned cache header");
+    let parses_offset = 28 + manifest_len + graph_len;
+    assert_eq!(
+        parses_offset + parses_len,
+        bytes.len(),
+        "section lengths must add up to exact file length"
+    );
+    assert!(parses_len > 0, "ParseMap tail must be non-empty");
+
+    for b in &mut bytes[parses_offset..] {
+        *b = 0xFF;
+    }
+    fs::write(cache_path, &bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn warm_load_ignores_corrupt_parse_map_tail_without_rewriting_index() {
+    let dir = scenario_dir("warm_corrupt_tail");
+    seed(&dir);
+
+    let (graph, parses) = build_index(&dir).unwrap();
+    save_index(&graph, &parses, &dir).unwrap();
+
+    let cache_path = get_cache_path(&dir);
+    let corrupted = corrupt_parse_map_tail(&cache_path);
+    let written = fs::metadata(&cache_path).unwrap().modified().unwrap();
+
+    // Zero files changed: a warm load must decode only the stat manifest and
+    // CsrGraph, never touching the corrupt ParseMap tail or rewriting the file.
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    let g = load_cache(&dir).unwrap();
+    assert_same_graph(
+        "warm with corrupt ParseMap tail",
+        &g,
+        &cold_build(&clone_dir(&dir, "warm_corrupt_tail_ref")),
+    );
+
+    assert_eq!(
+        fs::metadata(&cache_path).unwrap().modified().unwrap(),
+        written,
+        "warm load rewrote the index instead of skipping the ParseMap tail"
+    );
+    assert_eq!(
+        fs::read(&cache_path).unwrap(),
+        corrupted,
+        "warm load modified the cache file"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn edit_with_corrupt_parse_map_tail_falls_back_to_full_rebuild() {
+    let dir = scenario_dir("edit_corrupt_tail");
+    seed(&dir);
+
+    let (graph, parses) = build_index(&dir).unwrap();
+    save_index(&graph, &parses, &dir).unwrap();
+
+    let cache_path = get_cache_path(&dir);
+    let corrupted = corrupt_parse_map_tail(&cache_path);
+
+    // Edit one source file so load_cache must seek to and decode ParseMap.
+    // Because the tail is corrupt, it must fall back to build_index and rewrite
+    // a clean cache file.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_object(&dir, "ProcBeta", "Call(ProcAlpha)\n&X = Attr777\n");
+
+    let g = load_cache(&dir).unwrap();
+    assert_same_graph(
+        "edit with corrupt ParseMap tail",
+        &g,
+        &cold_build(&clone_dir(&dir, "edit_corrupt_tail_ref")),
+    );
+    assert_ne!(
+        fs::read(&cache_path).unwrap(),
+        corrupted,
+        "fallback rebuild must replace the corrupt cache file"
+    );
+
+    // The rewritten cache must support subsequent incremental edits cleanly.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_object(&dir, "ProcGamma", "Call(ProcDelta)\n");
+    let g2 = load_cache(&dir).unwrap();
+    assert_same_graph(
+        "subsequent edit after recovery",
+        &g2,
+        &cold_build(&clone_dir(&dir, "edit_corrupt_tail_ref2")),
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
