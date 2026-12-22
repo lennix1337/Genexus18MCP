@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using GxMcp.TestSupport;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -79,6 +80,21 @@ namespace GxMcp.Worker.Tests
             Assert.Single((JArray)res["referencedTables"]!);
             Assert.Single((JArray)res["referencedSDTs"]!);
             Assert.Single((JArray)res["callers"]!);
+        }
+
+        // The loops need a live SDK model, so the shape is what can be guarded here.
+        [Fact]
+        public void Get360Context_SkipsRepeatedEdges_AndUsesTheReferencedObjectItself()
+        {
+            string body = SourceAssert.MethodBody(
+                RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Services", "AnalyzeService.cs")),
+                "public string Get360Context(");
+
+            Assert.Equal(2, SourceAssert.Count(body, "!seenRefKeys.Add(refKey)) continue;"));
+            Assert.Contains("GetParametersInternal((KBObject)refObj)", body);
+            // FindObject(name) without a type prefers the Transaction over its own Table (ResolveTypedObjectDirect).
+            Assert.Contains("refObj as Table ?? _objectService.FindObject(tblName, \"Table\") as Table", body);
+            Assert.DoesNotContain("FindObject(tblName)", body);
         }
     }
 }

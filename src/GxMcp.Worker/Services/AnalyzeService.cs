@@ -1804,10 +1804,15 @@ namespace GxMcp.Worker.Services
                 {
                     try
                     {
+                        // One edge per call-site: skip repeats before the SDK Get, as Analyze and GetHierarchy do.
+                        var seenRefKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         foreach (var reference in obj.GetReferences())
                         {
                             try
                             {
+                                string refKey = reference.To?.ToString();
+                                if (!string.IsNullOrEmpty(refKey) && !seenRefKeys.Add(refKey)) continue;
+
                                 var refObj = kb.DesignModel.Objects.Get(reference.To);
                                 if (refObj == null) continue;
 
@@ -1818,8 +1823,7 @@ namespace GxMcp.Worker.Services
                                 {
                                     if (seenCalled.Add(rName) && !rName.Equals(obj.Name, StringComparison.OrdinalIgnoreCase))
                                     {
-                                        var calleeObj = _objectService.FindObject(rName, rType) ?? (KBObject)refObj;
-                                        var pResult = _objectService.GetParametersInternal(calleeObj);
+                                        var pResult = _objectService.GetParametersInternal((KBObject)refObj);
                                         var cObj = new JObject
                                         {
                                             ["name"] = rName,
@@ -1834,12 +1838,8 @@ namespace GxMcp.Worker.Services
                                     string tblName = rName;
                                     if (seenTables.Add(tblName))
                                     {
-                                        var tObj = _objectService.FindObject(tblName) as Table;
-                                        if (tObj == null && refObj is Transaction trn)
-                                        {
-                                            tObj = _objectService.FindObject(trn.Name, "Table") as Table;
-                                        }
-
+                                        // An untyped lookup answers with the Transaction of the same name, which dropped the Table.
+                                        var tObj = refObj as Table ?? _objectService.FindObject(tblName, "Table") as Table;
                                         if (tObj != null)
                                         {
                                             var tblStruct = GetTableStructureCompact(tObj);
@@ -1886,11 +1886,15 @@ namespace GxMcp.Worker.Services
                 {
                     try
                     {
+                        var seenRefKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         var seenCallerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         foreach (var reference in obj.GetReferencesTo())
                         {
                             try
                             {
+                                string refKey = reference.From?.ToString();
+                                if (!string.IsNullOrEmpty(refKey) && !seenRefKeys.Add(refKey)) continue;
+
                                 var sourceObj = kb.DesignModel.Objects.Get(reference.From);
                                 if (sourceObj != null && seenCallerNames.Add(sourceObj.Name))
                                 {
