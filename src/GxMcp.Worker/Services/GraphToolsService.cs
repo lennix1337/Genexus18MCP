@@ -51,6 +51,8 @@ namespace GxMcp.Worker.Services
     {
         /// <summary>How many SDK references the caller fallback reads before it stops.</summary>
         internal const int SdkReferenceCap = 50;
+        /// <summary>Maximum distinct nodes allowed to invoke synchronous SDK caller fallback per impact request.</summary>
+        internal const int MaxSdkFallbackNodesPerRequest = 10;
         private const int DefaultDfdDepth = 3;
         private const int DefaultDfdTables = 100;
 
@@ -163,6 +165,33 @@ namespace GxMcp.Worker.Services
             return McpResponse.Ok(code: "ImpactComputed", target: entry.Name, result: result);
         }
 
+        internal static List<string> CollectSdkCallers(IEnumerable fromKeys, Func<object, string> resolveFromName, int cap = SdkReferenceCap)
+        {
+            var list = new List<string>();
+            if (fromKeys == null || resolveFromName == null || cap <= 0) return list;
+
+            var seenFromKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (object fromKey in fromKeys)
+            {
+                if (list.Count >= cap) break;
+                try
+                {
+                    if (fromKey == null) continue;
+                    string fromKeyText = fromKey.ToString();
+                    if (string.IsNullOrWhiteSpace(fromKeyText) || !seenFromKeys.Add(fromKeyText))
+                        continue;
+
+                    string sName = resolveFromName(fromKey);
+                    if (!string.IsNullOrEmpty(sName) && seenNames.Add(sName))
+                        list.Add(sName);
+                }
+                catch { }
+            }
+            return list;
+        }
+
         internal virtual List<string> TryGetSdkCallers(string name)
         {
             if (_objects == null || string.IsNullOrEmpty(name)) return null;
@@ -172,29 +201,100 @@ namespace GxMcp.Worker.Services
                 if (obj == null) return null;
                 dynamic kb = null;
                 try { kb = _kb?.GetKB(); } catch { }
+                if (kb == null) return new List<string>();
 
-                var list = new List<string>();
-                const int cap = SdkReferenceCap;
-                foreach (var r in obj.GetReferencesTo())
+                IEnumerable<object> EnumerateFromKeys()
                 {
-                    if (list.Count >= cap) break;
-                    try
-                    {
-                        var s = kb?.DesignModel.Objects.Get(r.From);
-                        if (s != null)
-                        {
-                            string sName = s.Name;
-                            if (!string.IsNullOrEmpty(sName) && !list.Contains(sName, StringComparer.OrdinalIgnoreCase))
-                                list.Add(sName);
-                        }
-                    }
-                    catch { }
+                    foreach (var r in obj.GetReferencesTo())
+                        yield return r?.From;
                 }
-                return list;
+
+                return CollectSdkCallers(
+                    EnumerateFromKeys(),
+                    fromKey =>
+                    {
+                        var s = kb.DesignModel.Objects.Get((dynamic)fromKey);
+                        return s != null ? (string)s.Name : null;
+                    },
+                    SdkReferenceCap);
             }
             catch
             {
                 return null;
+            }
+        }
+
+        internal sealed class ImpactCallerLookup
+        {
+            private readonly CallerGraphService _graph;
+            private readonly Func<string, List<string>> _tryGetSdkCallers;
+            private readonly string _rootName;
+            private readonly int _maxSdkFallbackNodes;
+            private readonly Dictionary<string, List<string>> _sdkMemo =
+                new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            private int _sdkFallbackNodes;
+
+            internal bool UsedSdkFallback { get; private set; }
+            internal bool SdkCheckFailed { get; private set; }
+            internal bool SdkFallbackCapped { get; private set; }
+
+            internal ImpactCallerLookup(
+                CallerGraphService graph,
+                Func<string, List<string>> tryGetSdkCallers,
+                string rootName,
+                int maxSdkFallbackNodes = MaxSdkFallbackNodesPerRequest)
+            {
+                _graph = graph;
+                _tryGetSdkCallers = tryGetSdkCallers;
+                _rootName = rootName;
+                _maxSdkFallbackNodes = Math.Max(0, maxSdkFallbackNodes);
+            }
+
+            internal IReadOnlyList<string> Lookup(string name, bool isDepthBoundary)
+            {
+                if (_graph == null)
+                    return new List<string>();
+
+                var status = _graph.TryGetCallers(name, out var callers);
+                if (status == CallerLookupStatus.Found)
+                    return callers;
+
+                // Depth-boundary probes only check whether further index edges exist;
+                // never invoke synchronous SDK fallbacks on frontier leaves.
+                if (isDepthBoundary)
+                    return callers;
+
+                // Ambiguous bare names cannot be safely resolved in the SDK, and non-root
+                // enriched entries with zero index callers are confirmed entry points.
+                bool isRoot = string.Equals(name, _rootName, StringComparison.OrdinalIgnoreCase);
+                if (status == CallerLookupStatus.Ambiguous || (status == CallerLookupStatus.EmptyEnriched && !isRoot))
+                    return callers;
+
+                if (_sdkMemo.TryGetValue(name, out var cached))
+                    return cached ?? callers;
+
+                if (_sdkFallbackNodes >= _maxSdkFallbackNodes)
+                {
+                    SdkFallbackCapped = true;
+                    return callers;
+                }
+
+                _sdkFallbackNodes++;
+                var sdkCallers = _tryGetSdkCallers(name);
+                _sdkMemo[name] = sdkCallers;
+                if (sdkCallers != null)
+                {
+                    if (sdkCallers.Count > 0)
+                    {
+                        UsedSdkFallback = true;
+                        return sdkCallers;
+                    }
+                }
+                else
+                {
+                    SdkCheckFailed = true;
+                }
+                return callers;
             }
         }
 
@@ -204,34 +304,11 @@ namespace GxMcp.Worker.Services
             if (!entry.IsEnriched)
                 try { _indexCache.GetEnrichmentQueue()?.PromoteAsync(entry).GetAwaiter().GetResult(); } catch { }
 
-            bool usedSdkFallback = false;
-            bool sdkCheckFailed = false;
-
-            IReadOnlyList<string> CallerLookup(string n)
-            {
-                var callers = _graph?.GetCallers(n);
-                if (callers != null && callers.Count > 0)
-                    return callers;
-
-                var sdkCallers = TryGetSdkCallers(n);
-                if (sdkCallers != null)
-                {
-                    if (sdkCallers.Count > 0)
-                    {
-                        usedSdkFallback = true;
-                        return sdkCallers;
-                    }
-                }
-                else
-                {
-                    sdkCheckFailed = true;
-                }
-                return callers ?? new List<string>();
-            }
+            var callerLookup = new ImpactCallerLookup(_graph, TryGetSdkCallers, entry.Name, MaxSdkFallbackNodesPerRequest);
 
             string TypeOf(string n) => index.FindByName(n).FirstOrDefault()?.Type;
             ImpactResult impact = ImpactAnalyzer.Analyze(entry.Name, direction, maxDepth, maxNodes,
-                CallerLookup, n => _graph.GetCallees(n), TypeOf, typeFilter);
+                callerLookup.Lookup, n => _graph.GetCallees(n), TypeOf, typeFilter);
 
             int enriched = 0, unenriched = 0;
             foreach (string name in impact.Order)
@@ -243,7 +320,14 @@ namespace GxMcp.Worker.Services
             string trust;
             string coverageNote = null;
 
-            if (usedSdkFallback)
+            if (callerLookup.SdkFallbackCapped)
+            {
+                trust = "partial:sdk-fallback-capped";
+                coverageNote = "SDK caller fallback reached the per-request limit of "
+                    + MaxSdkFallbackNodesPerRequest
+                    + " nodes; remaining unenriched or unindexed nodes were not queried via the SDK, so traversal coverage is partial.";
+            }
+            else if (callerLookup.UsedSdkFallback)
             {
                 trust = "partial:sdk-fallback";
                 coverageNote = "Caller edges were augmented from SDK references because index edges were missing or unenriched; depth traversal may be incomplete.";
@@ -254,7 +338,7 @@ namespace GxMcp.Worker.Services
                 coverageNote = "Callers/callees are filled by index enrichment; " + unenriched + " of " + total
                     + " objects were not enriched, so an empty or short set is partial coverage, not a confirmed zero.";
             }
-            else if (sdkCheckFailed && impact.Nodes.Count == 0 && (direction == "up" || direction == "both"))
+            else if (callerLookup.SdkCheckFailed && impact.Nodes.Count == 0 && (direction == "up" || direction == "both"))
             {
                 trust = "partial:unconfirmed";
                 coverageNote = "The index holds no caller edges for this object and SDK reference check could not be completed; an empty set is unconfirmed.";

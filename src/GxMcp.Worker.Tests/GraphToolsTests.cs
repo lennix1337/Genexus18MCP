@@ -79,6 +79,77 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void AnalyzeStopsExpandingAfterTruncatedByNodes()
+        {
+            // Log has 3 direct callers; with maxNodes=1, C1 fills the cap and C2 triggers
+            // TruncatedByNodes. None of the queued callers should be expanded.
+            var calls = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["C1"] = new[] { "Log" },
+                ["C2"] = new[] { "Log" },
+                ["C3"] = new[] { "Log" },
+                ["Top"] = new[] { "C1" }
+            };
+            var callers = Inverse(calls);
+            var expanded = new List<string>();
+
+            ImpactResult result = ImpactAnalyzer.Analyze(
+                "Log",
+                ImpactAnalyzer.Up,
+                maxDepth: 6,
+                maxNodes: 1,
+                callers: n =>
+                {
+                    expanded.Add(n);
+                    return Of(callers, n);
+                },
+                callees: n => Of(calls, n),
+                typeOf: _ => "Procedure");
+
+            Assert.True(result.TruncatedByNodes);
+            Assert.False(result.TruncatedByDepth);
+            Assert.Equal(new[] { "Log" }, expanded);
+            Assert.Single(result.Nodes);
+            Assert.Equal("C1", result.Nodes[0].Name);
+        }
+
+        [Fact]
+        public void AnalyzeStopsExpandingAfterTruncatedByDepthAndSignalsDepthBoundary()
+        {
+            // Log has three depth-1 callers (A, B, C), each called by a depth-2 node.
+            // At maxDepth=1, probing A sets TruncatedByDepth=true; B and C must not be probed.
+            var calls = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["A"] = new[] { "Log" },
+                ["B"] = new[] { "Log" },
+                ["C"] = new[] { "Log" },
+                ["TopA"] = new[] { "A" },
+                ["TopB"] = new[] { "B" },
+                ["TopC"] = new[] { "C" }
+            };
+            var callers = Inverse(calls);
+            var callsLog = new List<(string Node, bool IsDepthBoundary)>();
+
+            ImpactResult result = ImpactAnalyzer.Analyze(
+                "Log",
+                ImpactAnalyzer.Up,
+                maxDepth: 1,
+                maxNodes: 100,
+                callers: (n, isDepthBoundary) =>
+                {
+                    callsLog.Add((n, isDepthBoundary));
+                    return Of(callers, n);
+                },
+                callees: n => Of(calls, n),
+                typeOf: _ => "Procedure");
+
+            Assert.True(result.TruncatedByDepth);
+            Assert.False(result.TruncatedByNodes);
+            Assert.Equal(3, result.Nodes.Count);
+            Assert.Equal(new[] { ("Log", false), ("A", true) }, callsLog);
+        }
+
+        [Fact]
         public void TypeFilterNarrowsTheResultWithoutChangingTheTraversal()
         {
             ImpactResult all = Run(Calls, "Log", ImpactAnalyzer.Up);
