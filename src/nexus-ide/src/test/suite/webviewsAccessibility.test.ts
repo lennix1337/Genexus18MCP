@@ -1,13 +1,16 @@
 import * as assert from "assert";
 import * as vm from "vm";
+import * as vscode from "vscode";
 import {
   accessibleButton,
   accessibleControlsCss,
   ariaLabelAttr,
   visuallyHiddenLabel,
   webviewA11yClientScript,
+  webviewBaseStyles,
 } from "../../utils/webviewHtml";
 import { HistoryView } from "../../webviews/HistoryView";
+import { LayoutView } from "../../webviews/LayoutView";
 import { PropertiesView } from "../../webviews/PropertiesView";
 import { StructureView } from "../../webviews/StructureView";
 
@@ -208,5 +211,75 @@ suite("Webviews - shared accessibility helpers and markup", () => {
     const html = HistoryView.getHtml("Customer", rows, CSP_SOURCE, NONCE);
     assert.ok(/min-height:\s*24px/.test(html));
     assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(html), "HistoryView must not emit inline handlers");
+  });
+
+  test("webviewBaseStyles defines --nexus-status-warning and light-theme color-mix contrast overrides", () => {
+    const css = webviewBaseStyles();
+    assert.ok(
+      css.includes("--nexus-status-warning: var(--vscode-editorWarning-foreground, var(--vscode-editor-foreground));"),
+      "expected :root to define --nexus-status-warning",
+    );
+
+    const lightBlock = /body\.vscode-light:not\(\.vscode-high-contrast-light\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    assert.ok(lightBlock.length > 0, "expected body.vscode-light:not(.vscode-high-contrast-light) override block");
+    assert.ok(
+      lightBlock.includes(
+        "--nexus-status-success: color-mix(in srgb, var(--vscode-testing-iconPassed, var(--vscode-editor-foreground)) 65%, var(--vscode-editor-foreground));",
+      ),
+      "expected light-theme --nexus-status-success color-mix override",
+    );
+    assert.ok(
+      lightBlock.includes(
+        "--nexus-status-error: color-mix(in srgb, var(--vscode-errorForeground) 75%, var(--vscode-editor-foreground));",
+      ),
+      "expected light-theme --nexus-status-error color-mix override",
+    );
+    assert.ok(
+      lightBlock.includes(
+        "--nexus-status-warning: color-mix(in srgb, var(--vscode-editorWarning-foreground, var(--vscode-editor-foreground)) 50%, var(--vscode-editor-foreground));",
+      ),
+      "expected light-theme --nexus-status-warning color-mix override",
+    );
+    assert.ok(
+      lightBlock.includes(
+        "--nexus-muted-fg: color-mix(in srgb, var(--vscode-descriptionForeground, var(--vscode-editor-foreground)) 75%, var(--vscode-editor-foreground));",
+      ),
+      "expected light-theme --nexus-muted-fg color-mix override",
+    );
+  });
+
+  test("StructureView styles #status.dirty with shared --nexus-status-warning token", () => {
+    const html = StructureView.getHtml("Customer", false, CSP_SOURCE, NONCE);
+    assert.ok(
+      /#status\.dirty\s*\{[^}]*color:\s*var\(--nexus-status-warning\)/.test(html),
+      "expected #status.dirty to reference var(--nexus-status-warning)",
+    );
+    assert.ok(
+      !/#status\.dirty\s*\{[^}]*--vscode-editorWarning-foreground/.test(html),
+      "#status.dirty must not reference --vscode-editorWarning-foreground directly",
+    );
+  });
+
+  test("LayoutView includes webviewBaseStyles and styles .readonly-banner with shared tokens", () => {
+    const panel = vscode.window.createWebviewPanel(
+      "gxLayoutA11yTokensTest",
+      "Layout Tokens Test",
+      vscode.ViewColumn.Beside,
+      { enableScripts: true },
+    );
+    try {
+      const html = LayoutView.buildHtml(panel.webview, "<html><body>Preview</body></html>", "Customer");
+      assert.ok(
+        html.includes("body.vscode-light:not(.vscode-high-contrast-light)"),
+        "expected LayoutView to include webviewBaseStyles() light-theme overrides",
+      );
+      const bannerRule = /\.readonly-banner\s*\{([^}]*)\}/.exec(html)?.[1] ?? "";
+      assert.ok(bannerRule.length > 0, "expected .readonly-banner rule");
+      assert.ok(bannerRule.includes("background: var(--nexus-surface);"), "expected .readonly-banner background to use --nexus-surface");
+      assert.ok(bannerRule.includes("color: var(--nexus-muted-fg);"), "expected .readonly-banner color to use --nexus-muted-fg");
+      assert.ok(bannerRule.includes("border-bottom: 1px solid var(--nexus-border);"), "expected .readonly-banner border to use --nexus-border");
+    } finally {
+      panel.dispose();
+    }
   });
 });
