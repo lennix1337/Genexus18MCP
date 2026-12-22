@@ -36,15 +36,38 @@ type ContainerMetadata = {
   parentPath: string;
 };
 
+type ContainerIndexSnapshot = {
+  mtimeMs: number;
+  size: number;
+  metadataByPath: Map<string, ContainerMetadata>;
+  rootMetadataByPath: Map<string, ContainerMetadata>;
+  rootModuleNames: Set<string>;
+};
+
 type GxTreeItemOptions = {
   label?: string;
   gxTypeOverride?: string;
   groupId?: string;
+  isDirectory?: boolean;
 };
+
+function createEmptyContainerIndexSnapshot(
+  mtimeMs = -1,
+  size = -1,
+): ContainerIndexSnapshot {
+  return {
+    mtimeMs,
+    size,
+    metadataByPath: new Map<string, ContainerMetadata>(),
+    rootMetadataByPath: new Map<string, ContainerMetadata>(),
+    rootModuleNames: new Set<string>(),
+  };
+}
 
 function getTypeFromResource(
   uri: vscode.Uri,
   gxTypeOverride?: string,
+  isDirectory?: boolean,
 ): string {
   if (gxTypeOverride) {
     return gxTypeOverride;
@@ -55,7 +78,7 @@ function getTypeFromResource(
     return info.type;
   }
 
-  if (uri.scheme === "file" && fs.existsSync(uri.fsPath) && fs.statSync(uri.fsPath).isDirectory()) {
+  if (isDirectory) {
     return "Folder";
   }
 
@@ -65,6 +88,7 @@ function getTypeFromResource(
 export class GxTreeItem extends vscode.TreeItem {
   public readonly groupId?: string;
   private readonly gxTypeOverride?: string;
+  private readonly isDirectory: boolean;
 
   constructor(
     public readonly resourceUri: vscode.Uri,
@@ -76,7 +100,14 @@ export class GxTreeItem extends vscode.TreeItem {
 
     this.groupId = options?.groupId;
     this.gxTypeOverride = options?.gxTypeOverride;
-    const gxType = getTypeFromResource(resourceUri, this.gxTypeOverride);
+    this.isDirectory =
+      options?.isDirectory ??
+      collapsibleState !== vscode.TreeItemCollapsibleState.None;
+    const gxType = getTypeFromResource(
+      resourceUri,
+      this.gxTypeOverride,
+      this.isDirectory,
+    );
     const isContainer = collapsibleState !== vscode.TreeItemCollapsibleState.None;
     const label = options?.label ?? path.basename(resourceUri.fsPath || resourceUri.path);
 
@@ -121,7 +152,11 @@ export class GxTreeItem extends vscode.TreeItem {
   }
 
   get gxType(): string {
-    return getTypeFromResource(this.resourceUri, this.gxTypeOverride);
+    return getTypeFromResource(
+      this.resourceUri,
+      this.gxTypeOverride,
+      this.isDirectory,
+    );
   }
 
   get gxParentPath(): string {
@@ -135,6 +170,9 @@ export class GxTreeProvider implements vscode.TreeDataProvider<GxTreeItem> {
   >();
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
   private _cache = new Map<string, { items: GxTreeItem[]; time: number }>();
+  private _containerIndexCache?: ContainerIndexSnapshot;
+  private _containerIndexLoadPromise?: Promise<ContainerIndexSnapshot>;
+  private _containerIndexGeneration = 0;
 
   constructor(
     private readonly shadowRoot: string,
@@ -145,52 +183,151 @@ export class GxTreeProvider implements vscode.TreeDataProvider<GxTreeItem> {
     return path.join(this.shadowRoot, CONTAINER_INDEX_FILE);
   }
 
-  private readContainerIndex(): ContainerIndexEntry[] {
+  private getCacheKey(element?: GxTreeItem): string {
+    return element
+      ? `${element.groupId ?? "node"}:${element.resourceUri.fsPath || element.resourceUri.path}`.toLowerCase()
+      : `root:${this.shadowRoot}`.toLowerCase();
+  }
+
+  private async readContainerIndex(): Promise<ContainerIndexSnapshot> {
+    if (this._containerIndexLoadPromise) {
+      return this._containerIndexLoadPromise;
+    }
+
+    const generation = this._containerIndexGeneration;
+    const loadPromise = this.loadContainerIndexSnapshot(generation).finally(
+      () => {
+        if (this._containerIndexLoadPromise === loadPromise) {
+          this._containerIndexLoadPromise = undefined;
+        }
+      },
+    );
+    this._containerIndexLoadPromise = loadPromise;
+    return loadPromise;
+  }
+
+  private async loadContainerIndexSnapshot(
+    generation: number,
+  ): Promise<ContainerIndexSnapshot> {
     const indexPath = this.getContainerIndexPath();
-    if (!fs.existsSync(indexPath)) {
-      return [];
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.stat(indexPath);
+    } catch (e) {
+      Logger.warn(`[Nexus IDE] Container index at ${indexPath} is unreadable or corrupt: ${e}`);
+      if (this._containerIndexGeneration === generation) {
+        this._containerIndexCache = undefined;
+      }
+      return createEmptyContainerIndexSnapshot();
+    }
+
+    if (
+      this._containerIndexGeneration === generation &&
+      this._containerIndexCache &&
+      this._containerIndexCache.mtimeMs === stat.mtimeMs &&
+      this._containerIndexCache.size === stat.size
+    ) {
+      return this._containerIndexCache;
+    }
+
+    let raw: string;
+    try {
+      raw = await fs.promises.readFile(indexPath, "utf8");
+    } catch (e) {
+      Logger.warn(`[Nexus IDE] Container index at ${indexPath} is unreadable or corrupt: ${e}`);
+      if (this._containerIndexGeneration === generation) {
+        this._containerIndexCache = undefined;
+      }
+      return createEmptyContainerIndexSnapshot();
     }
 
     try {
-      const raw = fs.readFileSync(indexPath, "utf8");
-      const parsed = JSON.parse(raw);
+      const parsed: unknown = JSON.parse(raw);
       if (!Array.isArray(parsed)) {
-        return [];
+        const emptySnapshot = createEmptyContainerIndexSnapshot(
+          stat.mtimeMs,
+          stat.size,
+        );
+        if (this._containerIndexGeneration === generation) {
+          this._containerIndexCache = emptySnapshot;
+        }
+        return emptySnapshot;
       }
 
-      return parsed.filter((entry) =>
-        entry &&
-        typeof entry.path === "string" &&
-        typeof entry.name === "string" &&
-        typeof entry.type === "string",
-      );
+      const metadataByPath = new Map<string, ContainerMetadata>();
+      const rootMetadataByPath = new Map<string, ContainerMetadata>();
+      const rootModuleNames = new Set<string>();
+
+      for (const entry of parsed as Partial<ContainerIndexEntry>[]) {
+        if (
+          !entry ||
+          typeof entry.path !== "string" ||
+          typeof entry.name !== "string" ||
+          typeof entry.type !== "string"
+        ) {
+          continue;
+        }
+
+        const normalizedPath = entry.path.toLowerCase();
+        const parentPath = entry.parentPath ?? "";
+        const metadata: ContainerMetadata = {
+          name: entry.name,
+          type: entry.type,
+          parentPath,
+        };
+        metadataByPath.set(normalizedPath, metadata);
+        if (parentPath === "") {
+          rootMetadataByPath.set(normalizedPath, metadata);
+        }
+        if (entry.parentPath === "" && entry.type.toLowerCase() === "module") {
+          rootModuleNames.add(entry.name.toLowerCase());
+        }
+      }
+
+      const snapshot: ContainerIndexSnapshot = {
+        mtimeMs: stat.mtimeMs,
+        size: stat.size,
+        metadataByPath,
+        rootMetadataByPath,
+        rootModuleNames,
+      };
+      if (this._containerIndexGeneration === generation) {
+        this._containerIndexCache = snapshot;
+      }
+      return snapshot;
     } catch (e) {
       Logger.warn(`[Nexus IDE] Container index at ${indexPath} is unreadable or corrupt: ${e}`);
-      return [];
+      const emptySnapshot = createEmptyContainerIndexSnapshot(
+        stat.mtimeMs,
+        stat.size,
+      );
+      if (this._containerIndexGeneration === generation) {
+        this._containerIndexCache = emptySnapshot;
+      }
+      return emptySnapshot;
     }
   }
 
-  private buildFsItems(
+  private async buildFsItems(
     targetDir: string,
     filter?: (entry: fs.Dirent) => boolean,
-  ): GxTreeItem[] {
-    if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+    containerIndex?: ContainerIndexSnapshot,
+  ): Promise<GxTreeItem[]> {
+    let entries: fs.Dirent[];
+    try {
+      const stat = await fs.promises.stat(targetDir);
+      if (!stat.isDirectory()) {
+        return [];
+      }
+      entries = await fs.promises.readdir(targetDir, { withFileTypes: true });
+    } catch {
       return [];
     }
 
-    const containerMetadataByPath = new Map<string, ContainerMetadata>(
-      this.readContainerIndex().map((entry) => [
-        entry.path.toLowerCase(),
-        {
-          name: entry.name,
-          type: entry.type,
-          parentPath: entry.parentPath ?? "",
-        },
-      ]),
-    );
+    const indexSnapshot = containerIndex ?? (await this.readContainerIndex());
+    const { metadataByPath } = indexSnapshot;
 
-    return fs
-      .readdirSync(targetDir, { withFileTypes: true })
+    return entries
       .filter((entry) =>
         entry.name !== ".gx_index.json" &&
         entry.name !== ".gx_containers.json" &&
@@ -204,40 +341,39 @@ export class GxTreeProvider implements vscode.TreeDataProvider<GxTreeItem> {
         return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
       })
       .map((entry) => {
+        const isDirectory = entry.isDirectory();
         const itemUri = vscode.Uri.file(path.join(targetDir, entry.name));
         const relativePath = path.relative(this.shadowRoot, itemUri.fsPath).replace(/\\/g, "/").toLowerCase();
-        const containerMetadata = entry.isDirectory()
-          ? containerMetadataByPath.get(relativePath)
+        const containerMetadata = isDirectory
+          ? metadataByPath.get(relativePath)
           : undefined;
         return new GxTreeItem(
           itemUri,
-          entry.isDirectory()
+          isDirectory
             ? vscode.TreeItemCollapsibleState.Collapsed
             : vscode.TreeItemCollapsibleState.None,
           this.extensionUri,
           {
             gxTypeOverride: containerMetadata?.type,
             label: containerMetadata?.name,
+            isDirectory,
           },
         );
       });
   }
 
-  private getRootGroupItems(): GxTreeItem[] {
-    const rootEntries = this.buildFsItems(this.shadowRoot);
+  private async getRootGroupItems(): Promise<GxTreeItem[]> {
+    const containerIndex = await this.readContainerIndex();
+    const rootEntries = await this.buildFsItems(
+      this.shadowRoot,
+      undefined,
+      containerIndex,
+    );
     if (rootEntries.length === 0) {
       return [];
     }
 
-    const containerIndex = this.readContainerIndex();
-    const rootModuleNames = new Set(
-      containerIndex
-        .filter((entry) =>
-          entry.parentPath === "" &&
-          entry.type.toLowerCase() === "module",
-        )
-        .map((entry) => entry.name.toLowerCase()),
-    );
+    const { rootModuleNames } = containerIndex;
 
     if (rootModuleNames.size === 0) {
       return rootEntries;
@@ -276,27 +412,21 @@ export class GxTreeProvider implements vscode.TreeDataProvider<GxTreeItem> {
     return items.length > 0 ? items : rootEntries;
   }
 
-  private getGroupedRootChildren(groupId: string): GxTreeItem[] {
-    const rootEntries = this.buildFsItems(this.shadowRoot);
-    const containerMetadataByPath = new Map<string, ContainerMetadata>(
-      this.readContainerIndex()
-        .filter((entry) => (entry.parentPath ?? "") === "")
-        .map((entry) => [
-          entry.path.toLowerCase(),
-          {
-            name: entry.name,
-            type: entry.type,
-            parentPath: entry.parentPath ?? "",
-          },
-        ]),
+  private async getGroupedRootChildren(groupId: string): Promise<GxTreeItem[]> {
+    const containerIndex = await this.readContainerIndex();
+    const rootEntries = await this.buildFsItems(
+      this.shadowRoot,
+      undefined,
+      containerIndex,
     );
+    const { rootMetadataByPath } = containerIndex;
 
     return rootEntries.filter((entry) => {
       const relativePath = path
         .relative(this.shadowRoot, entry.resourceUri.fsPath)
         .replace(/\\/g, "/")
         .toLowerCase();
-      const metadata = containerMetadataByPath.get(relativePath);
+      const metadata = rootMetadataByPath.get(relativePath);
       const isModule = metadata?.type.toLowerCase() === "module";
       return groupId === ROOT_MODULE_GROUP ? isModule : !isModule;
     });
@@ -304,11 +434,14 @@ export class GxTreeProvider implements vscode.TreeDataProvider<GxTreeItem> {
 
   refresh(): void {
     this._cache.clear();
+    this._containerIndexCache = undefined;
+    this._containerIndexLoadPromise = undefined;
+    this._containerIndexGeneration += 1;
     this._onDidChangeTreeData.fire();
   }
 
   refreshNode(item: GxTreeItem): void {
-    this._cache.delete((item.resourceUri.fsPath || item.resourceUri.path).toLowerCase());
+    this._cache.delete(this.getCacheKey(item));
     this._onDidChangeTreeData.fire(item);
   }
 
@@ -317,9 +450,7 @@ export class GxTreeProvider implements vscode.TreeDataProvider<GxTreeItem> {
   }
 
   async getChildren(element?: GxTreeItem): Promise<GxTreeItem[]> {
-    const cacheKey = element
-      ? `${element.groupId ?? "node"}:${element.resourceUri.fsPath || element.resourceUri.path}`.toLowerCase()
-      : `root:${this.shadowRoot}`.toLowerCase();
+    const cacheKey = this.getCacheKey(element);
     const cached = this._cache.get(cacheKey);
     if (cached && Date.now() - cached.time < 300000) {
       return cached.items;
@@ -327,11 +458,11 @@ export class GxTreeProvider implements vscode.TreeDataProvider<GxTreeItem> {
 
     let items: GxTreeItem[];
     if (!element) {
-      items = this.getRootGroupItems();
+      items = await this.getRootGroupItems();
     } else if (element.isVirtualGroup) {
-      items = this.getGroupedRootChildren(element.groupId!);
+      items = await this.getGroupedRootChildren(element.groupId!);
     } else {
-      items = this.buildFsItems(element.resourceUri.fsPath);
+      items = await this.buildFsItems(element.resourceUri.fsPath);
     }
 
     this._cache.set(cacheKey, { items, time: Date.now() });

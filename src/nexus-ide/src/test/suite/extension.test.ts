@@ -1,6 +1,7 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
 import * as fs from "fs";
+import { createRequire } from "module";
 import * as os from "os";
 import * as path from "path";
 import { GxFileSystemProvider } from "../../gxFileSystem";
@@ -8,6 +9,7 @@ import { hasUsableSearchIndex } from "../../extension";
 import { GxShadowService } from "../../gxShadowService";
 import { GxTreeProvider } from "../../gxTreeProvider";
 import { GxUriParser } from "../../utils/GxUriParser";
+import { Logger } from "../../utils/Logger";
 
 suite("Nexus IDE Extension Test Suite", () => {
   vscode.window.showInformationMessage("Start all tests.");
@@ -335,6 +337,344 @@ suite("Nexus IDE Extension Test Suite", () => {
       assert.strictEqual(moduleItems[0].label, "CAU");
       assert.strictEqual(moduleItems[0].gxType, "Module");
     } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+      GxUriParser.configureShadowRoot(undefined);
+      GxUriParser.clearMirrorIndex();
+    }
+  });
+
+  test("Should cache container index across loads without sync fs calls and invalidate on mtimeMs/size change", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-tree-cache-"));
+    const indexPath = path.join(tempRoot, ".gx_containers.json");
+    const mutableFs = createRequire(__filename)("fs") as {
+      existsSync: typeof fs.existsSync;
+      statSync: typeof fs.statSync;
+      readFileSync: typeof fs.readFileSync;
+      readdirSync: typeof fs.readdirSync;
+    };
+    const origReadFile = fs.promises.readFile;
+    const origJsonParse = JSON.parse;
+    const origExistsSync = mutableFs.existsSync;
+    const origStatSync = mutableFs.statSync;
+    const origReadFileSync = mutableFs.readFileSync;
+    const origReaddirSync = mutableFs.readdirSync;
+
+    try {
+      fs.mkdirSync(path.join(tempRoot, "ModuloA", "SubA"), { recursive: true });
+      fs.mkdirSync(path.join(tempRoot, "ApiPix"), { recursive: true });
+      fs.writeFileSync(path.join(tempRoot, "ModuloA", "SubA", "ProcA.prc.gx"), "// proc");
+      fs.writeFileSync(
+        indexPath,
+        JSON.stringify(
+          [
+            { type: "Module", name: "ModuloA", path: "ModuloA", parentPath: "" },
+            { type: "Folder", name: "SubA", path: "ModuloA/SubA", parentPath: "ModuloA" },
+            { type: "Folder", name: "ApiPix", path: "ApiPix", parentPath: "" },
+          ],
+          null,
+          2,
+        ),
+      );
+      GxUriParser.configureShadowRoot(tempRoot);
+
+      let containerReadCount = 0;
+      let jsonParseCount = 0;
+      let syncFsCallCount = 0;
+      const resolvedTempRoot = path.resolve(tempRoot);
+      const isUnderTempRoot = (target: unknown): boolean =>
+        typeof target === "string" && path.resolve(target).startsWith(resolvedTempRoot);
+
+      fs.promises.readFile = (async (filePath: fs.PathLike | fs.promises.FileHandle, ...rest: unknown[]) => {
+        if (typeof filePath === "string" && path.resolve(filePath) === path.resolve(indexPath)) {
+          containerReadCount += 1;
+        }
+        return (origReadFile as (...args: unknown[]) => Promise<unknown>).call(
+          fs.promises,
+          filePath,
+          ...rest,
+        );
+      }) as typeof fs.promises.readFile;
+
+      JSON.parse = ((text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+        if (typeof text === "string" && text.includes('"ModuloA/SubA"')) {
+          jsonParseCount += 1;
+        }
+        return origJsonParse.call(JSON, text, reviver);
+      }) as typeof JSON.parse;
+
+      mutableFs.existsSync = ((...args: Parameters<typeof fs.existsSync>) => {
+        if (isUnderTempRoot(args[0])) {
+          syncFsCallCount += 1;
+        }
+        return origExistsSync.apply(fs, args);
+      }) as typeof fs.existsSync;
+      mutableFs.statSync = ((...args: Parameters<typeof fs.statSync>) => {
+        if (isUnderTempRoot(args[0])) {
+          syncFsCallCount += 1;
+        }
+        return origStatSync.apply(fs, args);
+      }) as typeof fs.statSync;
+      mutableFs.readFileSync = ((...args: Parameters<typeof fs.readFileSync>) => {
+        if (isUnderTempRoot(args[0])) {
+          syncFsCallCount += 1;
+        }
+        return origReadFileSync.apply(fs, args);
+      }) as typeof fs.readFileSync;
+      mutableFs.readdirSync = ((...args: Parameters<typeof fs.readdirSync>) => {
+        if (isUnderTempRoot(args[0])) {
+          syncFsCallCount += 1;
+        }
+        return origReaddirSync.apply(fs, args);
+      }) as typeof fs.readdirSync;
+
+      const provider = new GxTreeProvider(
+        tempRoot,
+        vscode.Uri.file(path.join(tempRoot, "extension")),
+      );
+
+      const rootItems = await provider.getChildren();
+      assert.strictEqual(rootItems.length, 2);
+      const mainProgramItems = await provider.getChildren(rootItems[0]);
+      const moduleItems = await provider.getChildren(rootItems[1]);
+      const subItems = await provider.getChildren(moduleItems[0]);
+
+      assert.strictEqual(mainProgramItems.length, 1);
+      assert.strictEqual(moduleItems.length, 1);
+      assert.strictEqual(subItems.length, 1);
+      assert.strictEqual(subItems[0].label, "SubA");
+      assert.strictEqual(subItems[0].gxType, "Folder");
+      assert.strictEqual(
+        syncFsCallCount,
+        0,
+        "GxTreeProvider.getChildren must not execute synchronous fs calls",
+      );
+      assert.strictEqual(
+        containerReadCount,
+        1,
+        "Root, virtual groups, and child expansion should read .gx_containers.json once",
+      );
+      assert.strictEqual(
+        jsonParseCount,
+        1,
+        "Root, virtual groups, and child expansion should parse .gx_containers.json once",
+      );
+
+      // Update .gx_containers.json on disk (both size and mtimeMs) and evict ModuloA
+      fs.writeFileSync(
+        indexPath,
+        JSON.stringify(
+          [
+            { type: "Module", name: "ModuloA", path: "ModuloA", parentPath: "" },
+            { type: "Module", name: "SubA Renamed", path: "ModuloA/SubA", parentPath: "ModuloA" },
+            { type: "Folder", name: "ApiPix", path: "ApiPix", parentPath: "" },
+          ],
+          null,
+          2,
+        ),
+      );
+      const bumpedTime = new Date(Date.now() + 5000);
+      fs.utimesSync(indexPath, bumpedTime, bumpedTime);
+
+      provider.refreshNode(moduleItems[0]);
+      const reloadedSubItems = await provider.getChildren(moduleItems[0]);
+      assert.strictEqual(reloadedSubItems.length, 1);
+      assert.strictEqual(reloadedSubItems[0].label, "SubA Renamed");
+      assert.strictEqual(reloadedSubItems[0].gxType, "Module");
+      assert.strictEqual(
+        containerReadCount,
+        2,
+        "Modifying .gx_containers.json must invalidate the cached snapshot",
+      );
+      assert.strictEqual(jsonParseCount, 2);
+    } finally {
+      fs.promises.readFile = origReadFile;
+      JSON.parse = origJsonParse;
+      mutableFs.existsSync = origExistsSync;
+      mutableFs.statSync = origStatSync;
+      mutableFs.readFileSync = origReadFileSync;
+      mutableFs.readdirSync = origReaddirSync;
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+      GxUriParser.configureShadowRoot(undefined);
+      GxUriParser.clearMirrorIndex();
+    }
+  });
+
+  test("Should deduplicate concurrent container index loads across parallel getChildren calls", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-tree-concurrent-"));
+    const indexPath = path.join(tempRoot, ".gx_containers.json");
+    const origReadFile = fs.promises.readFile;
+
+    try {
+      fs.mkdirSync(path.join(tempRoot, "ModuloA", "SubA"), { recursive: true });
+      fs.mkdirSync(path.join(tempRoot, "ModuloB", "SubB"), { recursive: true });
+      fs.writeFileSync(
+        indexPath,
+        JSON.stringify(
+          [
+            { type: "Module", name: "ModuloA", path: "ModuloA", parentPath: "" },
+            { type: "Module", name: "ModuloB", path: "ModuloB", parentPath: "" },
+            { type: "Folder", name: "SubA", path: "ModuloA/SubA", parentPath: "ModuloA" },
+            { type: "Folder", name: "SubB", path: "ModuloB/SubB", parentPath: "ModuloB" },
+          ],
+          null,
+          2,
+        ),
+      );
+      GxUriParser.configureShadowRoot(tempRoot);
+
+      const provider = new GxTreeProvider(
+        tempRoot,
+        vscode.Uri.file(path.join(tempRoot, "extension")),
+      );
+
+      // Warm up items to obtain node handles, then reset caches via refresh()
+      const rootGroups = await provider.getChildren();
+      const rootModules = await provider.getChildren(rootGroups[0]);
+      assert.strictEqual(rootModules.length, 2);
+      provider.refresh();
+
+      let containerReadCount = 0;
+      fs.promises.readFile = (async (filePath: fs.PathLike | fs.promises.FileHandle, ...rest: unknown[]) => {
+        if (typeof filePath === "string" && path.resolve(filePath) === path.resolve(indexPath)) {
+          containerReadCount += 1;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        return (origReadFile as (...args: unknown[]) => Promise<unknown>).call(
+          fs.promises,
+          filePath,
+          ...rest,
+        );
+      }) as typeof fs.promises.readFile;
+
+      const [childrenA, childrenB] = await Promise.all([
+        provider.getChildren(rootModules[0]),
+        provider.getChildren(rootModules[1]),
+      ]);
+
+      assert.strictEqual(childrenA.length, 1);
+      assert.strictEqual(childrenB.length, 1);
+      assert.strictEqual(
+        containerReadCount,
+        1,
+        "Concurrent getChildren calls must share a single in-flight container index read",
+      );
+    } finally {
+      fs.promises.readFile = origReadFile;
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+      GxUriParser.configureShadowRoot(undefined);
+      GxUriParser.clearMirrorIndex();
+    }
+  });
+
+  test("Should evict cached node children on refreshNode and clear index cache on refresh", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-tree-refresh-"));
+    const indexPath = path.join(tempRoot, ".gx_containers.json");
+    const origReadFile = fs.promises.readFile;
+
+    try {
+      fs.mkdirSync(path.join(tempRoot, "ModuloA", "SubA"), { recursive: true });
+      fs.mkdirSync(path.join(tempRoot, "ApiPix"), { recursive: true });
+      fs.writeFileSync(
+        indexPath,
+        JSON.stringify(
+          [
+            { type: "Module", name: "ModuloA", path: "ModuloA", parentPath: "" },
+            { type: "Folder", name: "ApiPix", path: "ApiPix", parentPath: "" },
+          ],
+          null,
+          2,
+        ),
+      );
+      GxUriParser.configureShadowRoot(tempRoot);
+
+      let containerReadCount = 0;
+      fs.promises.readFile = (async (filePath: fs.PathLike | fs.promises.FileHandle, ...rest: unknown[]) => {
+        if (typeof filePath === "string" && path.resolve(filePath) === path.resolve(indexPath)) {
+          containerReadCount += 1;
+        }
+        return (origReadFile as (...args: unknown[]) => Promise<unknown>).call(
+          fs.promises,
+          filePath,
+          ...rest,
+        );
+      }) as typeof fs.promises.readFile;
+
+      const provider = new GxTreeProvider(
+        tempRoot,
+        vscode.Uri.file(path.join(tempRoot, "extension")),
+      );
+
+      const rootGroups = await provider.getChildren();
+      const moduleItems = await provider.getChildren(rootGroups[1]);
+      const initialChildren = await provider.getChildren(moduleItems[0]);
+      assert.strictEqual(initialChildren.length, 1);
+      assert.strictEqual(containerReadCount, 1);
+
+      // Add a new subfolder on disk; cached node still returns 1 item until refreshNode
+      fs.mkdirSync(path.join(tempRoot, "ModuloA", "SubB"), { recursive: true });
+      assert.strictEqual((await provider.getChildren(moduleItems[0])).length, 1);
+
+      provider.refreshNode(moduleItems[0]);
+      const updatedChildren = await provider.getChildren(moduleItems[0]);
+      assert.deepStrictEqual(
+        updatedChildren.map((item) => item.label),
+        ["SubA", "SubB"],
+      );
+      // Container index on disk did not change, so refreshNode still reuses cached snapshot
+      assert.strictEqual(containerReadCount, 1);
+
+      // refresh() clears both node cache and container index snapshot
+      provider.refresh();
+      await provider.getChildren();
+      assert.strictEqual(
+        containerReadCount,
+        2,
+        "refresh() must clear the cached container index snapshot",
+      );
+    } finally {
+      fs.promises.readFile = origReadFile;
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+      GxUriParser.configureShadowRoot(undefined);
+      GxUriParser.clearMirrorIndex();
+    }
+  });
+
+  test("Should warn and fall back to empty container index when .gx_containers.json is missing or corrupt", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-tree-corrupt-"));
+    const indexPath = path.join(tempRoot, ".gx_containers.json");
+    const origWarn = Logger.warn;
+    const warnings: string[] = [];
+
+    try {
+      fs.mkdirSync(path.join(tempRoot, "PlainFolder"), { recursive: true });
+      GxUriParser.configureShadowRoot(tempRoot);
+      Logger.warn = (message: string) => {
+        warnings.push(message);
+      };
+
+      const provider = new GxTreeProvider(
+        tempRoot,
+        vscode.Uri.file(path.join(tempRoot, "extension")),
+      );
+
+      // Missing .gx_containers.json
+      const missingItems = await provider.getChildren();
+      assert.strictEqual(missingItems.length, 1);
+      assert.strictEqual(missingItems[0].label, "PlainFolder");
+      assert.strictEqual(missingItems[0].gxType, "Folder");
+      assert.ok(warnings.length >= 1, "Missing container index should log a warning");
+
+      // Corrupt .gx_containers.json
+      warnings.length = 0;
+      fs.writeFileSync(indexPath, "{not valid json");
+      provider.refresh();
+      const corruptItems = await provider.getChildren();
+      assert.strictEqual(corruptItems.length, 1);
+      assert.strictEqual(corruptItems[0].label, "PlainFolder");
+      assert.strictEqual(corruptItems[0].gxType, "Folder");
+      assert.ok(warnings.length >= 1, "Corrupt container index should log a warning");
+    } finally {
+      Logger.warn = origWarn;
       fs.rmSync(tempRoot, { recursive: true, force: true });
       GxUriParser.configureShadowRoot(undefined);
       GxUriParser.clearMirrorIndex();
