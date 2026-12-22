@@ -707,6 +707,7 @@ function initializeExtension(
     providerManager.historyProvider,
     providerManager.autoFixPreviewProvider,
     providerManager.referenceProvider,
+    (options) => discoveryManager.refreshDiscoverySnapshot(options),
   );
   commandManager.register();
 
@@ -752,6 +753,9 @@ function initializeExtension(
   backendManager.onRecovered = async () => {
     Logger.info("[Nexus IDE] Backend recovered. Re-materializing workspace...");
     discoveryManager.notifyServerDefinitionsChanged();
+    if (!IS_TEST_MODE) {
+      void discoveryManager.refreshDiscoverySnapshot();
+    }
     try {
       await provider.initKb();
       if (!shadowService.hasMaterializedWorkspace()) {

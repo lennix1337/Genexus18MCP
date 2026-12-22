@@ -15,13 +15,19 @@ import {
   STATE_KEY_MCP_DISCOVERY,
 } from "../constants";
 
-type DiscoverySnapshot = {
+export type DiscoverySnapshot = {
   tools: any[];
   resources: any[];
   resourceTemplates: any[];
   prompts: any[];
   fetchedAt: string;
 };
+
+export interface RefreshDiscoveryOptions {
+  fallbackToCache?: boolean;
+}
+
+export const DEFAULT_CLAUDE_MCP_SERVER_NAME = "genexus18mcp";
 
 export interface McpDiscoveryDependencies {
   ensureGatewayRunning?: () => Promise<boolean>;
@@ -41,14 +47,94 @@ export interface McpDiscoveryDependencies {
   claudeConfigPath?: () => string;
 }
 
-export function buildClaudeDesktopMcpEntry(): {
+export function buildClaudeDesktopMcpEntry(
+  platform: NodeJS.Platform = process.platform,
+): {
   command: string;
   args: string[];
 } {
   return {
-    command: "genexus-mcp",
-    args: [],
+    command: platform === "win32" ? "npx.cmd" : "npx",
+    args: ["-y", "genexus-mcp@latest"],
   };
+}
+
+/**
+ * Mirrors `isThirdPartyMcpEntry` in `cli/lib/config.js` so Nexus IDE never
+ * overwrites an official HTTP GeneXus MCP entry or another third-party server.
+ */
+export function isThirdPartyMcpEntry(entry: unknown): boolean {
+  if (!entry || typeof entry !== "object") {
+    return false;
+  }
+
+  const record = entry as Record<string, unknown>;
+  if (
+    record.url ||
+    record.type === "http" ||
+    record.type === "sse" ||
+    record.type === "remote"
+  ) {
+    return true;
+  }
+
+  const env = record.env ?? record.environment;
+  if (env && typeof env === "object") {
+    const envRecord = env as Record<string, unknown>;
+    if (
+      envRecord.GX_CONFIG_PATH ||
+      envRecord.GX_PATH ||
+      envRecord.GENEXUS_MCP_GATEWAY_EXE
+    ) {
+      return false;
+    }
+  }
+
+  if (typeof record.command === "string") {
+    if (
+      /(^|[\\/])(genexus-mcp(\.cmd)?|GxMcp\.Gateway(\.exe)?|start_mcp\.bat)$/i.test(
+        record.command,
+      )
+    ) {
+      return false;
+    }
+    if (
+      /(^|[\\/])(npx|npx\.cmd)$/i.test(record.command) &&
+      (!Array.isArray(record.args) || record.args.length === 0)
+    ) {
+      return false;
+    }
+  }
+
+  if (
+    Array.isArray(record.args) &&
+    record.args.some(
+      (arg) => typeof arg === "string" && /genexus-mcp/i.test(arg),
+    )
+  ) {
+    return false;
+  }
+
+  if (Array.isArray(record.command)) {
+    if (
+      record.command.some(
+        (arg) =>
+          typeof arg === "string" &&
+          /(genexus-mcp|GxMcp\.Gateway|start_mcp\.bat)/i.test(arg),
+      )
+    ) {
+      return false;
+    }
+    if (
+      record.command.length === 1 &&
+      typeof record.command[0] === "string" &&
+      /(^|[\\/])(npx|npx\.cmd)$/i.test(record.command[0])
+    ) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 /**
@@ -192,7 +278,10 @@ export class McpDiscoveryManager {
     return server;
   }
 
-  public async refreshDiscoverySnapshot(): Promise<DiscoverySnapshot | null> {
+  public async refreshDiscoverySnapshot(
+    options: RefreshDiscoveryOptions = {},
+  ): Promise<DiscoverySnapshot | null> {
+    const fallbackToCache = options.fallbackToCache ?? true;
     try {
       const [tools, resources, resourceTemplates, prompts] = await Promise.all([
         this.provider.listMcpTools(15000),
@@ -216,12 +305,16 @@ export class McpDiscoveryManager {
       return snapshot;
     } catch (e) {
       Logger.warn(`[McpDiscoveryManager] Live MCP discovery failed: ${e}`);
-      const cached = this.context.globalState.get<DiscoverySnapshot>(
-        STATE_KEY_MCP_DISCOVERY,
-      );
-      if (cached) {
-        Logger.info("[McpDiscoveryManager] Using cached MCP discovery snapshot.");
-        return cached;
+      if (fallbackToCache) {
+        const cached = this.context.globalState.get<DiscoverySnapshot>(
+          STATE_KEY_MCP_DISCOVERY,
+        );
+        if (cached) {
+          Logger.info(
+            "[McpDiscoveryManager] Using cached MCP discovery snapshot.",
+          );
+          return cached;
+        }
       }
 
       return null;
@@ -306,18 +399,51 @@ export class McpDiscoveryManager {
         );
 
     try {
-      let config: any = { mcpServers: {} };
+      let config: Record<string, any> = { mcpServers: {} };
       if (fs.existsSync(claudePath)) {
-        config = JSON.parse(fs.readFileSync(claudePath, "utf8"));
+        const parsed = JSON.parse(fs.readFileSync(claudePath, "utf8"));
+        config =
+          parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? parsed
+            : { mcpServers: {} };
       }
 
-      config.mcpServers = config.mcpServers || {};
-      config.mcpServers.genexus = buildClaudeDesktopMcpEntry();
+      if (
+        !config.mcpServers ||
+        typeof config.mcpServers !== "object" ||
+        Array.isArray(config.mcpServers)
+      ) {
+        config.mcpServers = {};
+      }
+
+      const existing = config.mcpServers[DEFAULT_CLAUDE_MCP_SERVER_NAME];
+      if (existing && isThirdPartyMcpEntry(existing)) {
+        const message = `Existing '${DEFAULT_CLAUDE_MCP_SERVER_NAME}' entry in Claude Desktop config is a third-party or HTTP MCP server. Refusing to overwrite.`;
+        Logger.warn(`[McpDiscoveryManager] ${message}`);
+        vscode.window.showWarningMessage(message);
+        return false;
+      }
+
+      config.mcpServers[DEFAULT_CLAUDE_MCP_SERVER_NAME] =
+        buildClaudeDesktopMcpEntry(platform);
+
+      if (
+        config.mcpServers.genexus &&
+        !isThirdPartyMcpEntry(config.mcpServers.genexus)
+      ) {
+        delete config.mcpServers.genexus;
+      }
+      if (
+        config.mcpServers.genexus18 &&
+        !isThirdPartyMcpEntry(config.mcpServers.genexus18)
+      ) {
+        delete config.mcpServers.genexus18;
+      }
 
       fs.mkdirSync(path.dirname(claudePath), { recursive: true });
       fs.writeFileSync(claudePath, JSON.stringify(config, null, 2));
       vscode.window.showInformationMessage(
-        "GeneXus MCP registrado no Claude Desktop com sucesso!",
+        `GeneXus MCP registrado no Claude Desktop (${DEFAULT_CLAUDE_MCP_SERVER_NAME}) com sucesso!`,
       );
       return true;
     } catch (e) {
