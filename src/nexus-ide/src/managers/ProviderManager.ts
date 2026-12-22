@@ -14,6 +14,7 @@ import { GxWorkspaceSymbolProvider } from "../workspaceSymbolProvider";
 import { GxCodeLensProvider } from "../codeLensProvider";
 import { GxReferenceProvider } from "../referenceProvider";
 import { GxCallHierarchyProvider } from "../callHierarchyProvider";
+import { GxInlayHintsProvider } from "../inlayHintsProvider";
 import {
   AUTO_FIX_PREVIEW_SCHEME,
   AiAutoFixPreviewProvider,
@@ -24,6 +25,7 @@ export class ProviderManager {
   public autoFixPreviewProvider: AiAutoFixPreviewProvider;
   public referenceProvider: GxReferenceProvider;
   public callHierarchyProvider: GxCallHierarchyProvider;
+  public inlayHintsProvider: GxInlayHintsProvider;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -33,6 +35,7 @@ export class ProviderManager {
     this.autoFixPreviewProvider = new AiAutoFixPreviewProvider();
     this.referenceProvider = new GxReferenceProvider(this.provider);
     this.callHierarchyProvider = new GxCallHierarchyProvider(this.provider);
+    this.inlayHintsProvider = new GxInlayHintsProvider(this.provider);
   }
 
   register() {
@@ -98,6 +101,11 @@ export class ProviderManager {
         "genexus",
         this.callHierarchyProvider,
       ),
+      vscode.languages.registerInlayHintsProvider(
+        "genexus",
+        this.inlayHintsProvider,
+      ),
+      this.inlayHintsProvider,
     );
 
     this.registerHistoryProvider();

@@ -598,6 +598,31 @@
           "type": "boolean",
           "default": false,
           "description": "Enable AI-backed inline (ghost text) completion via the genexus_ai_complete MCP tool. Requires the gateway's GXMCP_AI_COMPLETE_URL/_KEY/_MODEL environment variables to be configured; otherwise no ghost text is shown."
+        },
+        "genexus.inlayHints.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable inline parameter name and direction inlay hints for GeneXus function and KB object calls."
+        },
+        "genexus.inlayHints.forLiteralParameters": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show parameter inlay hints for literal arguments (strings, numbers, booleans, and dates)."
+        },
+        "genexus.inlayHints.forOtherParameters": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show parameter inlay hints for non-literal arguments (variables, attributes, and expressions)."
+        },
+        "genexus.inlayHints.showInDirection": {
+          "type": "boolean",
+          "default": true,
+          "description": "Display the 'in:' direction prefix for input parameters. Output ('out:') and in-out ('inout:') prefixes are always displayed."
+        },
+        "genexus.inlayHints.suppressForMatchingArgumentName": {
+          "type": "boolean",
+          "default": false,
+          "description": "Hide parameter inlay hints when the argument name matches the parameter name (ignoring leading '&' and letter case)."
         }
       }
     }
