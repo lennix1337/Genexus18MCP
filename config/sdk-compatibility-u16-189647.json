@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "supportedVersion": "18.0.16.189647+baf0535564766c9cd664ed936f197a7530808982",
+  "anchor": "Artech.Architecture.Common.dll",
+  "assemblies": [
+    {
+      "path": "Artech.Architecture.Common.dll",
+      "sha256": "160b59afdab14c160711de46f60e6644a2ec88f420a1cf2b86d97219fa3464c6"
+    },
+    {
+      "path": "Artech.Genexus.Common.dll",
+      "sha256": "f5be031ba5b656713fc759936ef7550e8698124ceeaebf676f65ad2c1cbbe996"
+    },
+    {
+      "path": "Artech.Udm.Framework.dll",
+      "sha256": "1e449aa0b8f1f2c80b081f635e43f7430df22f5d12ec2cb510f430f0d39127a2"
+    },
+    {
+      "path": "Artech.Architecture.BL.Framework.dll",
+      "sha256": "820769fac7ce36a79b68a9b02b0070263edbe5983ee3ea2ad5377baa783a6dc0"
+    },
+    {
+      "path": "Artech.Architecture.Language.dll",
+      "sha256": "237d20954ad9cc976d834863eb1fac8099f5c888cd6850f8c76adc855a6c3717"
+    },
+    {
+      "path": "Artech.Common.Language.dll",
+      "sha256": "2651d2626181d6cf759bb33ef54dcb73ea8fcb473eb9da3a83ef107c2ee73e98"
+    },
+    {
+      "path": "Artech.Architecture.Interfaces.dll",
+      "sha256": "29d17b280721ec0baa0b1cc2ec65e5e919fb16d711a75f8ea380064bc70f9ba0"
+    },
+    {
+      "path": "Artech.Common.Properties.dll",
+      "sha256": "35c62b0eab14b6948c6606fc56b968fb7330e5f9063161191ee0a16359ad9dc7"
+    },
+    {
+      "path": "Artech.Common.Helpers.dll",
+      "sha256": "16e224766d86879a8592b166b32e3b5ef6017cf75f1274af7b62c2f21609119e"
+    },
+    {
+      "path": "Artech.Common.Controls.dll",
+      "sha256": "495588d166e704d5567afd13948088f39ef776a23b24a483ef03256246db77a1"
+    },
+    {
+      "path": "Artech.Common.dll",
+      "sha256": "8f02f1a1e569f6608f69b9962e1d821f8de47ea23cb77c8447e33fbfa5c4e3ba"
+    },
+    {
+      "path": "Artech.Architecture.UI.Framework.dll",
+      "sha256": "f4ca741400dc02862c425bb52e36763fdd2d8775ec712a8e9e7d5deaf0464eb0"
+    },
+    {
+      "path": "Packages/Artech.Packages.GAM.dll",
+      "sha256": "466f02ff2f6b3a3b6fef60a82bc6bdbe64c5c5e0d67efbbc60abb67e96786323"
+    },
+    {
+      "path": "Packages/Artech.Packages.TeamDevClient.BL.dll",
+      "sha256": "72c4cbdc26f25571c92c372dc0448ad27826012dd78be86ab08bb08932cd0dc0"
+    },
+    {
+      "path": "GeneXus.TeamDevClient.Architecture.BL.dll",
+      "sha256": "eff4196af6b909636772a73968ba46ee5add7d70ef13fa606077ad5ec765028e"
+    },
+    {
+      "path": "Packages/Artech.Packages.GenexusBL.dll",
+      "sha256": "932155a7bb7a7e3b5d99d7c88756b19c35bba4e708ce0a4b17ea75bd87d81938"
+    },
+    {
+      "path": "Packages/Artech.Packages.Specifier.dll",
+      "sha256": "d2365c094a1bfb4fd4672d36fc93958e71bf21fe461e624ff1b7e2d3196aa210"
+    }
+  ]
+}
