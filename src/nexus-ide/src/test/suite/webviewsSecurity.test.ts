@@ -314,6 +314,14 @@ suite("Webviews - script CSP, escaping and message validation", () => {
     assert.ok(/\.btn-del:focus-visible\s*\{[^}]*opacity:\s*1/.test(html), ".btn-del:focus-visible must set opacity: 1");
     assert.ok(/button\.icon\s*\{[^}]*min-width:\s*24px[^}]*min-height:\s*24px/.test(html), "button.icon must enforce 24x24px minimum size");
     assert.ok(/\.btn-del\s*\{[^}]*min-width:\s*24px[^}]*min-height:\s*24px/.test(html), ".btn-del must enforce 24x24px minimum size");
+    assert.ok(
+      /\[contenteditable="true"\]\s*\{[^}]*min-height:\s*24px[^}]*min-width:\s*24px/.test(html),
+      "[contenteditable=\"true\"] must enforce 24x24px minimum target size",
+    );
+    assert.ok(
+      !/<td\b[^>]*\b(contenteditable|role="textbox"|data-field=)/.test(html),
+      "StructureView must not place contenteditable, role=\"textbox\", or data-field directly on <td>",
+    );
     assert.ok(/\.actions-cell\s*\{[^}]*width:\s*36px/.test(html), ".actions-cell must be widened to 36px");
     assert.ok(
       html.includes('<button type="button" class="btn-del" data-action="delete-row" aria-label="Delete ${esc(item.name)}"><span aria-hidden="true">×</span></button>'),

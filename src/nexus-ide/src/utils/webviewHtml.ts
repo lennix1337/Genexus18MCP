@@ -524,6 +524,11 @@ export function accessibleControlsCss(): string {
       min-height: 24px;
       box-sizing: border-box;
     }
+    [contenteditable="true"] {
+      min-height: 24px;
+      min-width: 24px;
+      box-sizing: border-box;
+    }
     .btn-icon, .btn-del {
       min-width: 24px;
       min-height: 24px;

@@ -364,7 +364,12 @@ export class StructureView {
           #status.success { color: var(--nexus-status-success); }
           #status.dirty { color: var(--vscode-editorWarning-foreground, var(--nexus-fg)); font-weight: 600; }
 
-          .editable { cursor: text; transition: background 0.1s; }
+          .editable {
+            display: block; width: 100%; min-width: 24px; min-height: 24px; line-height: 24px;
+            box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            cursor: text; transition: background 0.1s;
+          }
+          .item-name-cell .editable { flex: 1 1 auto; width: auto; min-width: 24px; }
           .editable:focus { background: var(--nexus-input-bg) !important; outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
 
           select.nullable-select {
@@ -845,11 +850,11 @@ export class StructureView {
 
                 const descEditable = !isReadOnly && !item.isLevel;
                 const descEditableAttrs = gxA11y.editableCellAttrs(descEditable, 'Description for ' + itemLabel);
-                rowsHtml += '<td class="editable" data-field="description"' + (descEditableAttrs ? ' ' + descEditableAttrs : '') + '>' + esc(item.description || '') + '</td>';
+                rowsHtml += '<td><span class="editable" data-field="description"' + (descEditableAttrs ? ' ' + descEditableAttrs : '') + '>' + esc(item.description || '') + '</span></td>';
 
                 const formulaEditable = !isReadOnly && !item.isLevel;
                 const formulaEditableAttrs = gxA11y.editableCellAttrs(formulaEditable, 'Formula for ' + itemLabel);
-                rowsHtml += '<td class="editable formula-text" data-field="formula"' + (formulaEditableAttrs ? ' ' + formulaEditableAttrs : '') + '>' + esc(item.formula || '') + '</td>';
+                rowsHtml += '<td><span class="editable formula-text" data-field="formula"' + (formulaEditableAttrs ? ' ' + formulaEditableAttrs : '') + '>' + esc(item.formula || '') + '</span></td>';
 
                 if (item.isLevel) {
                   rowsHtml += '<td></td>';

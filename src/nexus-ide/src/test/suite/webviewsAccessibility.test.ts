@@ -51,6 +51,10 @@ suite("Webviews - shared accessibility helpers and markup", () => {
     assert.ok(css.includes(".sr-only"), "expected .sr-only rule");
     assert.ok(/min-height:\s*24px/.test(css), "expected min-height: 24px rule");
     assert.ok(/min-width:\s*24px/.test(css), "expected min-width: 24px rule for icon buttons");
+    assert.ok(
+      /\[contenteditable="true"\]\s*\{[^}]*min-height:\s*24px[^}]*min-width:\s*24px[^}]*box-sizing:\s*border-box/.test(css),
+      "expected [contenteditable=\"true\"] to enforce 24x24px minimum target size with border-box sizing",
+    );
   });
 
   test("ariaLabelAttr escapes HTML and attribute-breakout characters", () => {
@@ -142,6 +146,26 @@ suite("Webviews - shared accessibility helpers and markup", () => {
     assert.ok(html.includes(`gxA11y.editableCellAttrs(!isReadOnly, 'Name for ' + itemLabel)`));
     assert.ok(html.includes(`gxA11y.editableCellAttrs(descEditable, 'Description for ' + itemLabel)`));
     assert.ok(html.includes(`gxA11y.editableCellAttrs(formulaEditable, 'Formula for ' + itemLabel)`));
+    assert.ok(
+      html.includes(`<td><span class="editable" data-field="description"' + (descEditableAttrs ? ' ' + descEditableAttrs : '') + '>'`),
+      "Description cell must wrap an inner editable span inside a plain <td>",
+    );
+    assert.ok(
+      html.includes(`<td><span class="editable formula-text" data-field="formula"' + (formulaEditableAttrs ? ' ' + formulaEditableAttrs : '') + '>'`),
+      "Formula cell must wrap an inner editable span inside a plain <td>",
+    );
+    assert.ok(
+      !/<td\b[^>]*\b(contenteditable|role="textbox"|data-field=)/.test(html),
+      "StructureView must never place contenteditable, role=\"textbox\", or data-field directly on <td>",
+    );
+    assert.ok(
+      /\.editable\s*\{[^}]*display:\s*block[^}]*min-width:\s*24px[^}]*min-height:\s*24px/.test(html),
+      "StructureView .editable spans must use block layout with 24x24px minimum target sizing",
+    );
+    assert.ok(
+      /\.item-name-cell\s+\.editable\s*\{[^}]*flex:\s*1\s+1\s+auto/.test(html),
+      "StructureView .item-name-cell .editable must expand with flex: 1 1 auto",
+    );
     assert.ok(html.includes(`gxA11y.ariaLabelAttr('Type for ' + itemLabel)`));
     assert.ok(html.includes(`gxA11y.ariaLabelAttr('Nullable for ' + itemLabel)`));
     assert.ok(html.includes(`aria-label="Delete \${esc(item.name)}"`));
