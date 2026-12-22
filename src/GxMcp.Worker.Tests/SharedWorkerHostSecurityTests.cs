@@ -279,6 +279,47 @@ namespace GxMcp.Worker.Tests
             }
         }
 
+        [Fact]
+        public async Task LivePipe_HandshakeTimeout_DeliversTheReasonBeforeClosing()
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;
+
+            string root = Path.Combine(Path.GetTempPath(), "gxmcp-pipe-timeout-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var options = CreateOptions(registryDir: root, attachTimeoutMs: 100);
+                var settings = SharedHostSettingsResolver.Resolve(null, false, string.Empty, _ => null);
+                using (var runtime = new SharedWorkerHostRuntime(
+                    options,
+                    settings,
+                    SharedHostSystemClock.Instance,
+                    new FakeChildLauncher(),
+                    new SharedHostFileRecordWriter(SharedWorkerHostRuntime.ResolveRecordPathV2(options)),
+                    new AlwaysGrantMutexFactory(),
+                    null,
+                    runBackgroundThreads: true))
+                {
+                    Assert.True(runtime.Start());
+                    using (var silentClient = await ConnectPipeAsync(options.PipeName))
+                    using (var reader = new StreamReader(silentClient, new UTF8Encoding(false), false, 4096, leaveOpen: true))
+                    {
+                        Task<string> read = reader.ReadLineAsync();
+                        Assert.Same(read, await Task.WhenAny(read, Task.Delay(5000)));
+                        string line = await read;
+                        Assert.False(string.IsNullOrWhiteSpace(line));
+                        JObject reply = JObject.Parse(line);
+                        Assert.Equal("host_error", (string)reply["type"]);
+                        Assert.Contains("timed out", (string)reply["message"], StringComparison.OrdinalIgnoreCase);
+                    }
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, recursive: true); } catch { }
+            }
+        }
+
         private static async Task<NamedPipeClientStream> ConnectPipeAsync(string pipeName)
         {
             var deadline = DateTime.UtcNow.AddSeconds(5);
@@ -349,7 +390,7 @@ namespace GxMcp.Worker.Tests
             return envelope;
         }
 
-        private static SharedWorkerHostOptions CreateOptions(string registryDir = null)
+        private static SharedWorkerHostOptions CreateOptions(string registryDir = null, int? attachTimeoutMs = null)
         {
             string uniqueKb = Path.Combine(Path.GetTempPath(), "gxmcp-sec-kb-" + Guid.NewGuid().ToString("N"));
             var args = new List<string>
@@ -365,6 +406,11 @@ namespace GxMcp.Worker.Tests
             {
                 args.Add("--registry-dir");
                 args.Add(registryDir);
+            }
+            if (attachTimeoutMs != null)
+            {
+                args.Add("--attach-timeout-ms");
+                args.Add(attachTimeoutMs.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
             return SharedWorkerHostOptions.Parse(args.ToArray());
         }
