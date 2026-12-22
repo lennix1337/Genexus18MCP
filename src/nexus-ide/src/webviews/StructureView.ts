@@ -362,7 +362,7 @@ export class StructureView {
           #status { margin-left: auto; font-size: 11px; color: var(--nexus-fg); }
           #status.error { color: var(--nexus-status-error); }
           #status.success { color: var(--nexus-status-success); }
-          #status.dirty { color: var(--vscode-editorWarning-foreground, var(--nexus-fg)); font-weight: 600; }
+          #status.dirty { color: var(--nexus-status-warning); font-weight: 600; }
 
           .editable { cursor: text; transition: background 0.1s; }
           .editable:focus { background: var(--nexus-input-bg) !important; outline: 1px solid var(--nexus-focus); outline-offset: -1px; }
