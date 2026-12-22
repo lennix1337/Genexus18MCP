@@ -45,11 +45,7 @@ interface CommandHarness {
   commands: Map<string, (...args: any[]) => any>;
   subscriptions: vscode.Disposable[];
   fsProvider: GxFileSystemProvider;
-  diagnosticProvider: {
-    refreshAll: () => Promise<void>;
-    clearBuildDiagnostics: (...args: any[]) => void;
-    publishBuildDiagnostics: (...args: any[]) => void;
-  };
+  diagnosticProvider: { refreshAll: () => Promise<void> };
   referenceProvider: GxReferenceProvider;
   infoMessages: string[];
   warnMessages: string[];
@@ -152,8 +148,6 @@ function createCommandHarness(options?: {
   const referenceProvider = new GxReferenceProvider(fsProvider);
   const diagnosticProvider = {
     refreshAll: async () => {},
-    clearBuildDiagnostics: (..._args: any[]) => {},
-    publishBuildDiagnostics: (..._args: any[]) => {},
   };
   const fakeContext = {
     subscriptions,
@@ -583,6 +577,47 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
       );
       assert.strictEqual(buildChannels.length, 1, "GeneXus Build channel must be reused");
       assert.ok(harness.subscriptions.includes(buildChannels[0]));
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("build, rebuild and reorg report the outcome of the finished job, not of the running acknowledgement", async () => {
+    const harness = createCommandHarness();
+    try {
+      const run = async (command: string, finalStatus: string, summary: string) => {
+        harness.infoMessages.length = 0;
+        harness.errorMessages.length = 0;
+        const calls: any[] = [];
+        const replies = [
+          { job_id: "j1", status: "queued" },
+          { job_id: "j1", status: "running", capped: true },
+          { job_id: "j1", status: finalStatus, summary },
+        ];
+        (harness.fsProvider as any).callMcpTool = async (_name: string, args: any) => {
+          calls.push(args);
+          return replies[calls.length - 1];
+        };
+        await harness.commands.get(command)!({ gxName: "MyProc" });
+        assert.strictEqual(calls.length, 3, `${command} must poll until the job ends`);
+        assert.deepStrictEqual(calls[2], { action: "status", job_id: "j1", wait_until_done: true });
+      };
+
+      const successMessages: Array<[string, string]> = [
+        ["nexus-ide.buildObject", "Build de MyProc concluído!"],
+        ["nexus-ide.rebuildAll", "Rebuild All completed!"],
+        ["nexus-ide.runReorg", "Reorganization successful."],
+      ];
+      for (const [command, message] of successMessages) {
+        await run(command, "succeeded", "Build succeeded: 0 warnings, 0 errors");
+        assert.deepStrictEqual(harness.infoMessages, [message]);
+        assert.deepStrictEqual(harness.errorMessages, []);
+
+        await run(command, "failed", "Build Failed: 2 errors, 0 warnings");
+        assert.deepStrictEqual(harness.infoMessages, []);
+        assert.strictEqual(harness.errorMessages.length, 1, `${command} must report the failure`);
+      }
+      assert.ok(harness.errorMessages[0].includes("2 errors"));
     } finally {
       harness.restore();
     }
