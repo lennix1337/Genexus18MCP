@@ -132,7 +132,39 @@ namespace GxMcp.Gateway.Tests
             }
         }
 
-        private Task<JObject?> SendWorkerCommandAsync(string toolName, JObject command)
+        [Fact]
+        public async Task RedispatchedRequestThatTimesOut_LeavesNoPendingEntry()
+        {
+            var pool = Program.GetWorkerPool()!;
+            WorkerProcess? initial = null;
+            int spawns = 0;
+            pool.SpawnFactoryForTest = handle =>
+            {
+                var created = new WorkerProcess(_config, handle);
+                created.StallCommandWriterForTest();
+                if (Interlocked.Increment(ref spawns) == 1) initial = created;
+                created.HandleWorkerRpcResponseForTest("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/worker/sdk_ready\"}");
+                return created;
+            };
+            WorkerProcess first = await pool.AcquireAsync(_kb, CancellationToken.None);
+            try
+            {
+                Task<JObject?> dispatch = SendWorkerCommandAsync("genexus_read",
+                    new JObject { ["module"] = "Object", ["action"] = "Read" }, timeoutMs: 2000);
+                await PendingRequestIdAsync(except: null);
+
+                // The command never left the first Worker, so it is re-sent under a new id.
+                first.StopWithReason(WorkerStopReason.IdleTimeout);
+
+                JObject? result = await dispatch.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.True((bool?)result?["timeout"]);
+                Assert.Equal(2, spawns);
+                Assert.Equal(0, Program.PendingRequestCountForTest);
+            }
+            finally { initial?.ResumeCommandWriterForTest(); }
+        }
+
+        private Task<JObject?> SendWorkerCommandAsync(string toolName, JObject command, int timeoutMs = 20000)
         {
             var currentKb = typeof(Program).GetField("_currentKb", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
             currentKb.GetType().GetProperty("Value")!.SetValue(currentKb, _kb);
@@ -141,7 +173,7 @@ namespace GxMcp.Gateway.Tests
             Func<string?, string, JObject> onTimeout = (_, cid) => new JObject { ["timeout"] = true, ["correlationId"] = cid };
             return (Task<JObject?>)method.Invoke(null, new object?[]
             {
-                command, 20000, "test timeout", onSuccess, onTimeout, toolName, new JObject(), false,
+                command, timeoutMs, "test timeout", onSuccess, onTimeout, toolName, new JObject(), false,
                 null, null, null, null, null, null, CancellationToken.None
             })!;
         }
