@@ -75,7 +75,7 @@ and connection strings redacted in diagnostics.
 ## Source of truth and tool changes
 
 - Tool schema source of truth, golden fixture, dispatch path, schema budget, compact fields, CLI tests, mutating-tool registration and release metadata generation: [`docs/agent-operations.md`](docs/agent-operations.md#tool-schema-and-contract-changes).
-- A published action change must also update `docs/mcp_capabilities_inventory.md` and the generated `docs/operation-contract-inventory.json`. Run `python scripts/validate-tool-contracts.py`, `python scripts/generate-operation-contract-inventory.py --check`, and the focused contract tests before pushing; the first gate checks the schema and capabilities table together.
+- A published action change must also update `docs/mcp_capabilities_inventory.md` and the generated `docs/operation-contract-inventory.json`. Run `python scripts/validate-tool-contracts.py`, `python scripts/generate-operation-contract-inventory.py --check`, `python -m unittest discover -s scripts/tests`, and the focused contract tests before pushing; the first gate checks the schema and capabilities table together.
 
 ## Build and test
 

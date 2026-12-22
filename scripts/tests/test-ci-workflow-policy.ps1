@@ -222,6 +222,81 @@ $suite = Get-Content -LiteralPath (Join-Path $root 'scripts/tests/run-release-sc
 Assert-Policy ($suite -match "(?m)^\s*'test-ci-workflow-policy\.ps1',?\s*$") 'the release script suite must run test-ci-workflow-policy.ps1.'
 Assert-Policy ($contracts -notmatch '(?m)^    (if|needs):') 'contracts must always run: its line-ending check covers every changed file.'
 
+# The contracts job must discover every Python test under scripts/tests/ unconditionally
+# (no hardcoded test lists) and run generate-operation-contract-inventory.py --check unconditionally.
+function Test-ContractsPythonAndInventory([string]$Workflow) {
+    $errors = @()
+    $job = Get-JobBlock $Workflow 'contracts'
+    if ($null -eq $job) { return @('job contracts is missing') }
+    $rawSteps = @([regex]::Split($job, '(?m)^      - (?=name:|uses:)') | Select-Object -Skip 1)
+    $discoverSteps = @()
+    $inventorySteps = @()
+    foreach ($raw in $rawSteps) {
+        $name = [regex]::Match($raw, '(?m)^name:\s*(?<n>.+?)\s*$').Groups['n'].Value
+        $hasCondition = $raw -match '(?m)^        if:'
+        if ($raw -match 'unittest\s+discover') {
+            $discoverSteps += [pscustomobject]@{ Name = $name; Raw = $raw; HasCondition = $hasCondition }
+        }
+        if ($raw -match 'generate-operation-contract-inventory\.py\s+--check') {
+            $inventorySteps += [pscustomobject]@{ Name = $name; Raw = $raw; HasCondition = $hasCondition }
+        }
+        if ($raw -match 'unittest\s+discover[^\r\n]*-p\s+["'']?(?:test_[a-zA-Z0-9_]+\.py|\$test\.py)["'']?') {
+            $errors += "contracts step '$name' hardcodes individual Python test files instead of unified test_*.py discovery"
+        }
+    }
+    if ($discoverSteps.Count -ne 1) {
+        $errors += "contracts must have exactly one Python unittest discover step (found $($discoverSteps.Count))"
+    } else {
+        $d = $discoverSteps[0]
+        if ($d.HasCondition -or $d.Raw -match 'docs_only') {
+            $errors += "contracts step '$($d.Name)' must run Python unittest discovery unconditionally (never gated by docs_only)"
+        }
+        if ($d.Raw -notmatch '(?m)^\s*python\s+--version\s*$') {
+            $errors += "contracts step '$($d.Name)' must verify python --version"
+        }
+        if ($d.Raw -notmatch 'python\s+-m\s+unittest\s+discover\s+-s\s+scripts/tests\s+-p\s+["'']test_\*\.py["'']\s+-v') {
+            $errors += "contracts step '$($d.Name)' must run python -m unittest discover -s scripts/tests -p `"test_*.py`" -v"
+        }
+    }
+    $manifestStep = @($rawSteps | Where-Object { $_ -match '(?m)^name:\s*Validate quality gate manifests and scripts\s*$' })
+    if ($manifestStep.Count -ne 1) {
+        $errors += 'contracts must define Validate quality gate manifests and scripts'
+    } else {
+        $m = $manifestStep[0]
+        if ($m -match '(?m)^        if:' -or $m -match 'docs_only') {
+            $errors += 'Validate quality gate manifests and scripts must run unconditionally'
+        }
+        if ($m -notmatch '(?m)^\s*python\s+scripts/generate-operation-contract-inventory\.py\s+--check\s*$') {
+            $errors += 'Validate quality gate manifests and scripts must run python scripts/generate-operation-contract-inventory.py --check'
+        } elseif ($m -notmatch '(?ms)python\s+scripts/generate-operation-contract-inventory\.py\s+--check\r?\n\s*if\s*\(\$LASTEXITCODE\s+-ne\s+0\)') {
+            $errors += 'generate-operation-contract-inventory.py --check must check $LASTEXITCODE'
+        }
+    }
+    if ($inventorySteps.Count -eq 0) {
+        $errors += 'contracts must run scripts/generate-operation-contract-inventory.py --check'
+    }
+    return $errors
+}
+
+Assert-Policy (@(Test-ContractsPythonAndInventory $ci).Count -eq 0) ('contracts python/inventory: ' + (@(Test-ContractsPythonAndInventory $ci) -join '; '))
+
+# Mutations: removing discovery, reintroducing hardcoded test files, gating on docs_only, or dropping inventory --check must fail.
+$hardcodedPython = $ci.Replace('python -m unittest discover -s scripts/tests -p "test_*.py" -v', 'python -m unittest discover -s scripts/tests -p "test_validate_tool_contracts.py" -v')
+Assert-Policy ($hardcodedPython -ne $ci) 'mutation setup: Python discovery pattern was not replaced.'
+Assert-Policy (@(Test-ContractsPythonAndInventory $hardcodedPython | Where-Object { $_ -like '*hardcodes individual Python test files*' }).Count -gt 0) 'hardcoded Python test file in contracts was not detected.'
+
+$gatedPython = $ci.Replace("      - name: Python script unit tests`n", "      - name: Python script unit tests`n        if: `${{ steps.scope.outputs.docs_only != 'true' }}`n")
+Assert-Policy ($gatedPython -ne $ci) 'mutation setup: Python discovery step was not gated.'
+Assert-Policy (@(Test-ContractsPythonAndInventory $gatedPython | Where-Object { $_ -like '*unconditionally*' }).Count -gt 0) 'docs_only gating of Python discovery was not detected.'
+
+$withoutInventory = $ci -replace '(?m)^          python scripts/generate-operation-contract-inventory\.py --check\r?\n          if \(\$LASTEXITCODE -ne 0\) \{ throw [^\r\n]+ \}\r?\n', ''
+Assert-Policy ($withoutInventory -ne $ci) 'mutation setup: operation contract inventory check was not removed.'
+Assert-Policy (@(Test-ContractsPythonAndInventory $withoutInventory | Where-Object { $_ -like '*generate-operation-contract-inventory.py --check*' }).Count -gt 0) 'removed operation contract inventory check was not detected.'
+
+$gatedManifests = $ci.Replace("      - name: Validate quality gate manifests and scripts`n", "      - name: Validate quality gate manifests and scripts`n        if: `${{ steps.scope.outputs.docs_only != 'true' }}`n")
+Assert-Policy ($gatedManifests -ne $ci) 'mutation setup: manifest validation step was not gated.'
+Assert-Policy (@(Test-ContractsPythonAndInventory $gatedManifests | Where-Object { $_ -like '*Validate quality gate manifests and scripts must run unconditionally*' }).Count -eq 1) 'docs_only gating of manifest/inventory validation was not detected.'
+
 # Lane selection: each skippable lane waits for `changes` and runs unless the classifier said
 # exactly 'false', so a missing output runs the lane. The coverage threshold is enforced whenever
 # the dotnet lane was required.
