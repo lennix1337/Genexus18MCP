@@ -1,12 +1,15 @@
 import * as assert from "assert";
 import * as vm from "vm";
+import * as vscode from "vscode";
 import {
   accessibleButton,
   accessibleControlsCss,
   ariaLabelAttr,
+  retryableErrorPage,
   visuallyHiddenLabel,
   webviewA11yClientScript,
 } from "../../utils/webviewHtml";
+import { DiagramView } from "../../webviews/DiagramView";
 import { HistoryView } from "../../webviews/HistoryView";
 import { PropertiesView } from "../../webviews/PropertiesView";
 import { StructureView } from "../../webviews/StructureView";
@@ -184,5 +187,55 @@ suite("Webviews - shared accessibility helpers and markup", () => {
     const html = HistoryView.getHtml("Customer", rows, CSP_SOURCE, NONCE);
     assert.ok(/min-height:\s*24px/.test(html));
     assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(html), "HistoryView must not emit inline handlers");
+  });
+
+  test("Retry buttons satisfy WCAG 2.2 SC 2.5.3 Label in Name across webviews", () => {
+    const assertRetryButtonLabelInName = (html: string, buttonId: string, expectedLabel: string, expectedAriaLabel?: string) => {
+      const pattern = new RegExp(`<button\\b([^>]*\\bid="${buttonId}"[^>]*)>([\\s\\S]*?)<\\/button>`, "i");
+      const match = pattern.exec(html);
+      assert.ok(match, `expected button #${buttonId}`);
+      const attrs = match[1];
+      const visibleText = match[2].replace(/<[^>]+>/g, "").trim();
+      assert.strictEqual(visibleText, expectedLabel, `unexpected visible text on #${buttonId}`);
+
+      const ariaMatch = /\baria-label="([^"]*)"/i.exec(attrs);
+      if (expectedAriaLabel === undefined) {
+        assert.strictEqual(ariaMatch, null, `expected #${buttonId} to omit aria-label`);
+      } else {
+        assert.ok(ariaMatch, `expected aria-label on #${buttonId}`);
+        assert.strictEqual(ariaMatch[1], expectedAriaLabel, `unexpected aria-label on #${buttonId}`);
+        assert.ok(
+          ariaMatch[1].toLowerCase().startsWith(visibleText.toLowerCase()),
+          `aria-label "${ariaMatch[1]}" on #${buttonId} must start with visible label "${visibleText}"`,
+        );
+      }
+    };
+
+    const structureHtml = StructureView.getHtml("Customer", false, CSP_SOURCE, NONCE);
+    assertRetryButtonLabelInName(structureHtml, "btn-retry-save", "Retry Save", "Retry Save for structure");
+
+    const extensionUri = vscode.Uri.joinPath(vscode.Uri.file(__dirname), "..", "..", "..");
+    const mockWebview = {
+      cspSource: CSP_SOURCE,
+      asWebviewUri: (uri: vscode.Uri) => uri,
+    } as unknown as vscode.Webview;
+    const diagramHtml = DiagramView.buildHtml(mockWebview, extensionUri, "graph TD; A-->B;", "Customer");
+    assertRetryButtonLabelInName(diagramHtml, "btn-retry-render", "Retry Render", "Retry Render for diagram");
+
+    const defaultErrorHtml = retryableErrorPage({
+      message: "Load failed",
+      cspSource: CSP_SOURCE,
+      nonce: NONCE,
+    });
+    assertRetryButtonLabelInName(defaultErrorHtml, "btn-retry", "Retry", "Retry loading");
+
+    const customErrorHtml = retryableErrorPage({
+      lang: "pt-BR",
+      message: "Erro ao carregar",
+      retryLabel: "Tentar novamente",
+      cspSource: CSP_SOURCE,
+      nonce: NONCE,
+    });
+    assertRetryButtonLabelInName(customErrorHtml, "btn-retry", "Tentar novamente", undefined);
   });
 });

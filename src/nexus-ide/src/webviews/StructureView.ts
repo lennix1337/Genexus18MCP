@@ -458,7 +458,7 @@ export class StructureView {
         <div id="save-error-banner" class="save-error-banner" role="alert" hidden>
           <div id="save-error-message" class="save-error-message"></div>
           <div class="save-error-actions">
-            ${!isReadOnly ? accessibleButton({ id: "btn-retry-save", label: "Retry Save", ariaLabel: "Retry saving structure", className: "nexus-btn nexus-btn-primary" }) : ""}
+            ${!isReadOnly ? accessibleButton({ id: "btn-retry-save", label: "Retry Save", ariaLabel: "Retry Save for structure", className: "nexus-btn nexus-btn-primary" }) : ""}
             ${accessibleButton({ id: "btn-dismiss-error", label: "Dismiss", ariaLabel: "Dismiss save error", className: "nexus-btn" })}
           </div>
         </div>
