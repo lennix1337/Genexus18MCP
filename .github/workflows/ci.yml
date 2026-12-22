@@ -173,6 +173,9 @@ jobs:
         with:
           name: gateway-worker-coverage
           path: ${{ runner.temp }}\gx-coverage-artifacts
+          # A rerun keeps the first attempt's artifact, and the download may pick that
+          # one, which has no coverage XML when its tests failed. Keep only the newest.
+          overwrite: true
 
   toolchain:
     name: toolchain (cli + nexus-ide)
