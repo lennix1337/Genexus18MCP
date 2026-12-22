@@ -13,19 +13,21 @@ namespace GxMcp.Worker.Tests
         private sealed class TestableGraphToolsService : GraphToolsService
         {
             public List<string> SdkCallersToReturn { get; set; }
-            public Func<string, List<string>> SdkCallersProvider { get; set; }
+            public Func<string, string, List<string>> SdkCallersProvider { get; set; }
             public List<string> SdkCalledNames { get; } = new List<string>();
+            public List<(string Name, string Type)> SdkCalls { get; } = new List<(string Name, string Type)>();
 
             public TestableGraphToolsService(IndexCacheService indexCache, CallerGraphService graph)
                 : base(null, null, indexCache, graph)
             {
             }
 
-            internal override List<string> TryGetSdkCallers(string name)
+            internal override List<string> TryGetSdkCallers(string name, string type = null)
             {
                 SdkCalledNames.Add(name);
+                SdkCalls.Add((name, type));
                 if (SdkCallersProvider != null)
-                    return SdkCallersProvider(name);
+                    return SdkCallersProvider(name, type);
                 return SdkCallersToReturn;
             }
         }
@@ -252,12 +254,13 @@ namespace GxMcp.Worker.Tests
 
             var lookup = new GraphToolsService.ImpactCallerLookup(
                 graph,
-                name =>
+                (name, _) =>
                 {
                     sdkCalls.Add(name);
                     return new List<string> { "SdkCaller" };
                 },
                 rootName: "RootProc",
+                rootType: "Procedure",
                 maxSdkFallbackNodes: 1);
 
             var first = lookup.Lookup("UnenrichedNode", isDepthBoundary: false);
@@ -296,7 +299,7 @@ namespace GxMcp.Worker.Tests
             var graph = new CallerGraphService(index);
             var service = new TestableGraphToolsService(index, graph)
             {
-                SdkCallersProvider = n => sdkReturnsCallers ? new List<string> { "SdkParentOf_" + n } : new List<string>()
+                SdkCallersProvider = (n, _) => sdkReturnsCallers ? new List<string> { "SdkParentOf_" + n } : new List<string>()
             };
 
             var raw = service.Impact(new JObject { ["name"] = "RootProc", ["direction"] = "up", ["maxDepth"] = 2, ["maxNodes"] = 200 });
@@ -307,6 +310,108 @@ namespace GxMcp.Worker.Tests
             Assert.Equal("partial:sdk-fallback-capped", result["fieldTrust"]?.ToString());
             Assert.NotEqual("complete", result["fieldTrust"]?.ToString());
             Assert.Contains("per-request limit", result["coverageNote"]?.ToString());
+        }
+
+        [Fact]
+        public void ImpactDirectionUp_HomonymousTransactionAndTable_QueriesSdkWithRootType()
+        {
+            var index = new IndexCacheService();
+            index.LoadFromEntries(new[]
+            {
+                new SearchIndex.IndexEntry { Name = "Order", Type = "Transaction", Guid = "g-trn", IsEnriched = true, Calls = new List<string>() },
+                new SearchIndex.IndexEntry { Name = "Order", Type = "Table", Guid = "g-tbl", IsEnriched = true, Calls = new List<string>() },
+                new SearchIndex.IndexEntry { Name = "ProcCreateOrder", Type = "Procedure", Guid = "g-proc", IsEnriched = true, Calls = new List<string>() },
+                new SearchIndex.IndexEntry { Name = "WpOrderList", Type = "WebPanel", Guid = "g-wp", IsEnriched = true, Calls = new List<string>() }
+            });
+
+            var graph = new CallerGraphService(index);
+            var service = new TestableGraphToolsService(index, graph)
+            {
+                SdkCallersProvider = (name, type) =>
+                    string.Equals(name, "Order", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(type, "Transaction", StringComparison.OrdinalIgnoreCase)
+                        ? new List<string> { "ProcCreateOrder", "WpOrderList" }
+                        : new List<string>()
+            };
+
+            var raw = service.Impact(new JObject
+            {
+                ["name"] = "Order",
+                ["type"] = "Transaction",
+                ["direction"] = "up",
+                ["maxDepth"] = 1
+            });
+            var result = JObject.Parse(raw)["result"] as JObject;
+
+            Assert.NotNull(result);
+            Assert.Equal(new[] { ("Order", "Transaction") }, service.SdkCalls);
+            Assert.Equal("partial:sdk-fallback", result["fieldTrust"]?.ToString());
+            var affectedNames = ((JArray)result["affected"]).Select(a => a["name"]?.ToString()).OrderBy(x => x).ToArray();
+            Assert.Equal(new[] { "ProcCreateOrder", "WpOrderList" }, affectedNames);
+        }
+
+        [Fact]
+        public void ImpactDirectionUp_HomonymousTransactionAndTable_WhenSdkCheckFails_ReportsPartialNotComplete()
+        {
+            var index = new IndexCacheService();
+            index.LoadFromEntries(new[]
+            {
+                new SearchIndex.IndexEntry { Name = "Order", Type = "Transaction", Guid = "g-trn", IsEnriched = true, Calls = new List<string>() },
+                new SearchIndex.IndexEntry { Name = "Order", Type = "Table", Guid = "g-tbl", IsEnriched = true, Calls = new List<string>() }
+            });
+
+            var graph = new CallerGraphService(index);
+            var service = new TestableGraphToolsService(index, graph)
+            {
+                SdkCallersToReturn = null
+            };
+
+            var raw = service.Impact(new JObject
+            {
+                ["name"] = "Order",
+                ["type"] = "Transaction",
+                ["direction"] = "up",
+                ["maxDepth"] = 1
+            });
+            var result = JObject.Parse(raw)["result"] as JObject;
+
+            Assert.NotNull(result);
+            Assert.Equal(new[] { ("Order", "Transaction") }, service.SdkCalls);
+            Assert.Empty((JArray)result["affected"]);
+            Assert.Equal("partial:unconfirmed", result["fieldTrust"]?.ToString());
+            Assert.NotEqual("complete", result["fieldTrust"]?.ToString());
+        }
+
+        [Fact]
+        public void ImpactDirectionUp_HomonymousNonRootEnrichedNode_SkipsSdkAndReportsPartialAmbiguous()
+        {
+            var index = new IndexCacheService();
+            index.LoadFromEntries(new[]
+            {
+                new SearchIndex.IndexEntry { Name = "RootProc", Type = "Procedure", Guid = "g-root", IsEnriched = true, Calls = new List<string>() },
+                new SearchIndex.IndexEntry { Name = "Order", Type = "Transaction", Guid = "g-trn", IsEnriched = true, Calls = new List<string> { "RootProc" } },
+                new SearchIndex.IndexEntry { Name = "Order", Type = "Table", Guid = "g-tbl", IsEnriched = true, Calls = new List<string>() }
+            });
+
+            var graph = new CallerGraphService(index);
+            var service = new TestableGraphToolsService(index, graph)
+            {
+                SdkCallersToReturn = new List<string> { "UnexpectedCaller" }
+            };
+
+            var raw = service.Impact(new JObject
+            {
+                ["name"] = "RootProc",
+                ["direction"] = "up",
+                ["maxDepth"] = 2
+            });
+            var result = JObject.Parse(raw)["result"] as JObject;
+
+            Assert.NotNull(result);
+            Assert.Empty(service.SdkCalls);
+            Assert.Equal("partial:ambiguous", result["fieldTrust"]?.ToString());
+            Assert.NotEqual("complete", result["fieldTrust"]?.ToString());
+            Assert.Contains("ambiguous", result["coverageNote"]?.ToString(), StringComparison.OrdinalIgnoreCase);
         }
     }
 }

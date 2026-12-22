@@ -192,12 +192,12 @@ namespace GxMcp.Worker.Services
             return list;
         }
 
-        internal virtual List<string> TryGetSdkCallers(string name)
+        internal virtual List<string> TryGetSdkCallers(string name, string type = null)
         {
             if (_objects == null || string.IsNullOrEmpty(name)) return null;
             try
             {
-                var obj = _objects.FindObject(name);
+                var obj = _objects.FindObject(name, type);
                 if (obj == null) return null;
                 dynamic kb = null;
                 try { kb = _kb?.GetKB(); } catch { }
@@ -227,8 +227,9 @@ namespace GxMcp.Worker.Services
         internal sealed class ImpactCallerLookup
         {
             private readonly CallerGraphService _graph;
-            private readonly Func<string, List<string>> _tryGetSdkCallers;
+            private readonly Func<string, string, List<string>> _tryGetSdkCallers;
             private readonly string _rootName;
+            private readonly string _rootType;
             private readonly int _maxSdkFallbackNodes;
             private readonly Dictionary<string, List<string>> _sdkMemo =
                 new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -237,16 +238,19 @@ namespace GxMcp.Worker.Services
             internal bool UsedSdkFallback { get; private set; }
             internal bool SdkCheckFailed { get; private set; }
             internal bool SdkFallbackCapped { get; private set; }
+            internal bool SkippedAmbiguous { get; private set; }
 
             internal ImpactCallerLookup(
                 CallerGraphService graph,
-                Func<string, List<string>> tryGetSdkCallers,
+                Func<string, string, List<string>> tryGetSdkCallers,
                 string rootName,
+                string rootType = null,
                 int maxSdkFallbackNodes = MaxSdkFallbackNodesPerRequest)
             {
                 _graph = graph;
                 _tryGetSdkCallers = tryGetSdkCallers;
                 _rootName = rootName;
+                _rootType = rootType;
                 _maxSdkFallbackNodes = Math.Max(0, maxSdkFallbackNodes);
             }
 
@@ -264,11 +268,20 @@ namespace GxMcp.Worker.Services
                 if (isDepthBoundary)
                     return callers;
 
-                // Ambiguous bare names cannot be safely resolved in the SDK, and non-root
-                // enriched entries with zero index callers are confirmed entry points.
                 bool isRoot = string.Equals(name, _rootName, StringComparison.OrdinalIgnoreCase);
-                if (status == CallerLookupStatus.Ambiguous || (status == CallerLookupStatus.EmptyEnriched && !isRoot))
+
+                // Non-root enriched entries with zero index callers are confirmed entry points.
+                if (status == CallerLookupStatus.EmptyEnriched && !isRoot)
                     return callers;
+
+                // Non-root ambiguous bare names cannot be safely resolved in the SDK without a type;
+                // skip the SDK fallback and record that coverage is partial. For the root node,
+                // query the SDK with its resolved type (e.g. Transaction vs. homonymous Table).
+                if (status == CallerLookupStatus.Ambiguous && (!isRoot || string.IsNullOrWhiteSpace(_rootType)))
+                {
+                    SkippedAmbiguous = true;
+                    return callers;
+                }
 
                 if (_sdkMemo.TryGetValue(name, out var cached))
                     return cached ?? callers;
@@ -280,7 +293,7 @@ namespace GxMcp.Worker.Services
                 }
 
                 _sdkFallbackNodes++;
-                var sdkCallers = _tryGetSdkCallers(name);
+                var sdkCallers = _tryGetSdkCallers(name, isRoot ? _rootType : null);
                 _sdkMemo[name] = sdkCallers;
                 if (sdkCallers != null)
                 {
@@ -304,16 +317,20 @@ namespace GxMcp.Worker.Services
             if (!entry.IsEnriched)
                 try { _indexCache.GetEnrichmentQueue()?.PromoteAsync(entry).GetAwaiter().GetResult(); } catch { }
 
-            var callerLookup = new ImpactCallerLookup(_graph, TryGetSdkCallers, entry.Name, MaxSdkFallbackNodesPerRequest);
+            var callerLookup = new ImpactCallerLookup(_graph, TryGetSdkCallers, entry.Name, entry.Type, MaxSdkFallbackNodesPerRequest);
 
-            string TypeOf(string n) => index.FindByName(n).FirstOrDefault()?.Type;
+            string TypeOf(string n) => string.Equals(n, entry.Name, StringComparison.OrdinalIgnoreCase)
+                ? entry.Type
+                : index.FindByName(n).FirstOrDefault()?.Type;
             ImpactResult impact = ImpactAnalyzer.Analyze(entry.Name, direction, maxDepth, maxNodes,
                 callerLookup.Lookup, n => _graph.GetCallees(n), TypeOf, typeFilter);
 
             int enriched = 0, unenriched = 0;
             foreach (string name in impact.Order)
             {
-                bool done = index.FindByName(name).FirstOrDefault()?.IsEnriched == true;
+                bool done = string.Equals(name, entry.Name, StringComparison.OrdinalIgnoreCase)
+                    ? entry.IsEnriched
+                    : index.FindByName(name).FirstOrDefault()?.IsEnriched == true;
                 if (done) enriched++; else unenriched++;
             }
             int total = enriched + unenriched;
@@ -337,6 +354,11 @@ namespace GxMcp.Worker.Services
                 trust = "partial:" + (total == 0 ? 0 : 100 * enriched / total);
                 coverageNote = "Callers/callees are filled by index enrichment; " + unenriched + " of " + total
                     + " objects were not enriched, so an empty or short set is partial coverage, not a confirmed zero.";
+            }
+            else if (callerLookup.SkippedAmbiguous && (direction == "up" || direction == "both"))
+            {
+                trust = "partial:ambiguous";
+                coverageNote = "One or more ambiguous bare names matched multiple index entries and were skipped during caller traversal; coverage is partial.";
             }
             else if (callerLookup.SdkCheckFailed && impact.Nodes.Count == 0 && (direction == "up" || direction == "both"))
             {
