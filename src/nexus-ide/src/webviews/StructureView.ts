@@ -830,7 +830,7 @@ export class StructureView {
                 }
                 renderedCount++;
 
-                const indentSpace = '<span class="indent"></span>'.repeat(levelNum);
+                const indentSpace = '<span class="indent" aria-hidden="true"></span>'.repeat(levelNum);
                 const rowClass = item.isLevel ? 'level-row' : '';
 
                 rowsHtml += '<tr class="' + rowClass + '" data-id="' + id + '">';
@@ -839,11 +839,18 @@ export class StructureView {
                 let iconClass = item.isLevel ? 'level-icon' : (item.isKey ? 'key-icon' : 'attr-icon');
 
                 const itemLabel = item.name || (item.isLevel ? 'Level' : 'Attribute');
+                const rowDepth = levelNum + 1;
+                const rowSemanticsText = item.isLevel
+                  ? 'Level, depth ' + rowDepth + ': '
+                  : (isReadOnly && item.isKey
+                    ? 'Primary key attribute, depth ' + rowDepth + ': '
+                    : 'Attribute, depth ' + rowDepth + ': ');
+                const rowSemantics = gxA11y.srOnlySpan(rowSemanticsText);
                 const iconControl = !isReadOnly && !item.isLevel
                   ? \`<button type="button" class="icon \${iconClass}" data-action="toggle-key" aria-pressed="\${item.isKey ? 'true' : 'false'}" aria-label="Toggle primary key for \${esc(item.name)}">\${iconHtml}</button>\`
                   : \`<span class="icon \${iconClass}" aria-hidden="true">\${iconHtml}</span>\`;
                 const nameEditableAttrs = gxA11y.editableCellAttrs(!isReadOnly, 'Name for ' + itemLabel);
-                rowsHtml += \`<td class="item-name-cell">\${indentSpace}\${iconControl}<span class="editable" data-field="name"\${nameEditableAttrs ? ' ' + nameEditableAttrs : ''}>\${esc(item.name)}</span></td>\`;
+                rowsHtml += \`<td class="item-name-cell">\${indentSpace}\${iconControl}\${rowSemantics}<span class="editable" data-field="name"\${nameEditableAttrs ? ' ' + nameEditableAttrs : ''}>\${esc(item.name)}</span></td>\`;
 
                 const typeDisabled = isReadOnly || item.isLevel ? " readonly" : "";
                 rowsHtml += \`<td style="position: relative"><input type="text" list="gx-types" class="type-input" value="\${esc(item.type || '')}" data-field="type"\${typeDisabled} \${gxA11y.ariaLabelAttr('Type for ' + itemLabel)} autocomplete="off"/></td>\`;
