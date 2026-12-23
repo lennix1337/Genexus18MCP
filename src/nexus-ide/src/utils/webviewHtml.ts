@@ -119,8 +119,8 @@ select:focus-visible,
 }
 
 body.vscode-light:not(.vscode-high-contrast-light) {
-  --nexus-status-success: color-mix(in srgb, var(--vscode-testing-iconPassed, var(--vscode-editor-foreground)) 65%, var(--vscode-editor-foreground));
-  --nexus-status-error: color-mix(in srgb, var(--vscode-errorForeground) 75%, var(--vscode-editor-foreground));
+  --nexus-status-success: color-mix(in srgb, var(--vscode-testing-iconPassed, var(--vscode-editor-foreground)) 35%, var(--vscode-editor-foreground));
+  --nexus-status-error: color-mix(in srgb, var(--vscode-errorForeground) 50%, var(--vscode-editor-foreground));
   --nexus-status-warning: color-mix(in srgb, var(--vscode-editorWarning-foreground, var(--vscode-editor-foreground)) 50%, var(--vscode-editor-foreground));
   --nexus-muted-fg: color-mix(in srgb, var(--vscode-descriptionForeground, var(--vscode-editor-foreground)) 75%, var(--vscode-editor-foreground));
 }
