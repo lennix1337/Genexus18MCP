@@ -120,7 +120,6 @@ namespace GxMcp.Gateway.Tests
 
         [Theory]
         [InlineData("all")]
-        [InlineData("all+unpruned")]
         [InlineData("core")]
         [InlineData("standard")]
         public async Task ToolsList_NonAdaptiveProfiles_DoNotContainTheMetaTool(string profile)
@@ -133,11 +132,11 @@ namespace GxMcp.Gateway.Tests
                 var tools = Assert.IsType<JArray>(response?["result"]?["tools"]);
                 Assert.DoesNotContain(AdaptiveTools.MetaToolName, ListedNames(response));
 
-                if (profile == "all" || profile == "all+unpruned")
+                if (profile == "all")
                 {
                     Assert.Equal(60, tools.Count);
                     var edit = Assert.Single(tools.OfType<JObject>(), t => t["name"]?.ToString() == "genexus_edit");
-                    Assert.Equal(profile == "all+unpruned", ((JObject)edit["inputSchema"]!["properties"]!).ContainsKey("forceWrite"));
+                    Assert.True(((JObject)edit["inputSchema"]!["properties"]!).ContainsKey("forceWrite"));
                     var lifecycle = Assert.Single(tools.OfType<JObject>(), t => t["name"]?.ToString() == "genexus_lifecycle");
                     Assert.NotNull(lifecycle["_meta"]?["gxmcp/actionEffects"]);
                 }
@@ -202,6 +201,40 @@ namespace GxMcp.Gateway.Tests
                 }
                 return 0;
             });
+        }
+
+        [Fact]
+        public async Task HiddenJobAlias_RemainsUsableThroughToolsCall()
+        {
+            string? previous = Environment.GetEnvironmentVariable("GXMCP_PROFILE");
+            Environment.SetEnvironmentVariable("GXMCP_PROFILE", "core");
+            try
+            {
+                string session = "hidden-job-" + Guid.NewGuid().ToString("N");
+                var list = await Rpc("tools/list", session);
+                var lifecycle = Assert.Single(((JArray)list!["result"]!["tools"]!).OfType<JObject>(),
+                    t => t["name"]?.ToString() == "genexus_lifecycle");
+                var properties = (JObject)lifecycle["inputSchema"]!["properties"]!;
+                Assert.False(properties.ContainsKey("jobId"));
+                var canonical = Assert.Single(Tools().OfType<JObject>(), t => t["name"]?.ToString() == "genexus_lifecycle");
+                foreach (string field in new[] { "operationKey", "operationTool", "confirmed", "verification", "observedTargetIds", "observedRevision" })
+                {
+                    Assert.True(properties.ContainsKey(field), field);
+                    Assert.Equal(canonical["inputSchema"]!["properties"]![field]!["description"]?.ToString(),
+                        properties[field]!["description"]?.ToString());
+                }
+
+                var job = Program.JobRegistry.Start(session, "lifecycle/build", 60);
+                var response = await Rpc("tools/call", session, new JObject
+                {
+                    ["name"] = "genexus_lifecycle",
+                    ["arguments"] = new JObject { ["action"] = "status", ["jobId"] = job.Id }
+                });
+                Assert.Null(response!["error"]);
+                Assert.NotEqual(true, (bool?)response["result"]?["isError"]);
+                Assert.Contains(job.Id, response.ToString(Formatting.None));
+            }
+            finally { Environment.SetEnvironmentVariable("GXMCP_PROFILE", previous); }
         }
 
         [Fact]

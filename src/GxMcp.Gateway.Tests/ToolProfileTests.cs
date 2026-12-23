@@ -338,13 +338,11 @@ namespace GxMcp.Gateway.Tests
         [InlineData("devops")]
         [InlineData("ui")]
         [InlineData("db")]
-        [InlineData("all")]
-        public void AllProfilesHideSecondaryInputs_UnprunedAndToolHelpKeepEveryInput(string profile)
+        public void LeanProfilesHideSecondaryInputs_AllAndToolHelpKeepEveryInput(string profile)
         {
             var tools = LoadCanonicalToolDefinitions();
             var pruned = ToolProfileFilter.Filter(tools, profile).OfType<JObject>().ToList();
-            var unpruned = ToolProfileFilter.Filter(tools, "all+unpruned").OfType<JObject>().ToList();
-            var explicitUnpruned = ToolProfileFilter.Filter(tools, profile, includeSecondaryInputs: true).OfType<JObject>().ToList();
+            var full = ToolProfileFilter.Filter(tools, "all").OfType<JObject>().ToList();
             int checkedTools = 0;
 
             foreach (var published in pruned)
@@ -356,22 +354,52 @@ namespace GxMcp.Gateway.Tests
                 checkedTools++;
 
                 var prunedInputs = (JObject)published["inputSchema"]!["properties"]!;
-                var unprunedInputs = (JObject)unpruned.Single(t => t["name"]!.ToString() == toolName)["inputSchema"]!["properties"]!;
-                var explicitUnprunedInputs = (JObject)explicitUnpruned.Single(t => t["name"]!.ToString() == toolName)["inputSchema"]!["properties"]!;
+                var fullInputs = (JObject)full.Single(t => t["name"]!.ToString() == toolName)["inputSchema"]!["properties"]!;
                 string help = ToolHelpCatalog.Get(toolName, (JObject)source.DeepClone())!;
 
                 foreach (string input in hidden)
                 {
                     Assert.False(prunedInputs.ContainsKey(input), $"{toolName}.{input} is published by '{profile}'.");
-                    Assert.True(unprunedInputs.ContainsKey(input), $"{toolName}.{input} is missing from 'all+unpruned'.");
-                    Assert.True(explicitUnprunedInputs.ContainsKey(input), $"{toolName}.{input} is missing when includeSecondaryInputs=true.");
+                    Assert.True(fullInputs.ContainsKey(input), $"{toolName}.{input} is missing from 'all'.");
                     Assert.Contains("\"" + input + "\"", help);
                 }
 
-                Assert.Equal(unprunedInputs.Count - hidden.Count, prunedInputs.Count);
+                Assert.Equal(fullInputs.Count - hidden.Count, prunedInputs.Count);
             }
 
             Assert.True(checkedTools > 0, $"'{profile}' carries none of the tools with secondary inputs.");
+        }
+
+        [Fact]
+        public void FullAndUnknownProfilesKeepEveryInput_AndLeanProfilesKeepActionData()
+        {
+            var tools = LoadCanonicalToolDefinitions();
+            foreach (string profile in new[] { "all", "unknown-profile" })
+            {
+                var published = ToolProfileFilter.Filter(tools, profile).OfType<JObject>()
+                    .ToDictionary(t => (string)t["name"]!);
+                foreach (var tool in tools.OfType<JObject>())
+                    Assert.Equal(((JObject)tool["inputSchema"]!["properties"]!).Properties().Select(p => p.Name),
+                        ((JObject)published[(string)tool["name"]!]["inputSchema"]!["properties"]!).Properties().Select(p => p.Name));
+            }
+
+            var requiredActionData = new Dictionary<string, string[]>
+            {
+                ["genexus_lifecycle"] = new[] { "confirmed", "verification", "observedTargetIds", "observedRevision" },
+                ["genexus_browser"] = new[] { "fill", "click", "auth" },
+                ["genexus_read"] = new[] { "offset", "limit" },
+                ["genexus_query"] = new[] { "cursors" },
+                ["genexus_layout"] = new[] { "x", "y" },
+                ["genexus_worker_pool"] = new[] { "count" },
+                ["genexus_kb"] = new[] { "dbServer", "dbName", "dbUser", "dbPassword", "template" }
+            };
+            foreach (string profile in new[] { "core", "standard", "authoring", "devops", "ui", "db" })
+            foreach (var tool in ToolProfileFilter.Filter(tools, profile).OfType<JObject>())
+            {
+                if (!requiredActionData.TryGetValue((string)tool["name"]!, out var inputs)) continue;
+                var properties = (JObject)tool["inputSchema"]!["properties"]!;
+                Assert.All(inputs, input => Assert.True(properties.ContainsKey(input), $"{profile}: {tool["name"]}.{input}"));
+            }
         }
 
         [Fact]
@@ -420,18 +448,6 @@ namespace GxMcp.Gateway.Tests
                     Assert.DoesNotContain(input, required);
                     Assert.False(modifiers != null && modifiers.Contains(input),
                         $"{toolName}.{input} is an ActionEffectCatalog modifier and must remain primary.");
-                }
-            }
-
-            // Every primary override must exist in tool_definitions.json and in SharedSecondaryInputs.
-            foreach (var (toolName, overrides) in ToolInputVisibility.PrimaryOverrides)
-            {
-                Assert.True(toolsByName.TryGetValue(toolName, out var tool), $"Unknown tool '{toolName}' in PrimaryOverrides.");
-                var declared = (JObject)tool!["inputSchema"]!["properties"]!;
-                foreach (string input in overrides)
-                {
-                    Assert.True(declared.ContainsKey(input), $"{toolName}.{input} in PrimaryOverrides is not declared in tool_definitions.json.");
-                    Assert.Contains(input, ToolInputVisibility.SharedSecondaryInputs);
                 }
             }
 

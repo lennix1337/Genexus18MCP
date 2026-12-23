@@ -106,8 +106,6 @@ namespace GxMcp.Gateway
             "genexus_navigation"
         };
 
-        internal const string UnprunedProfileOption = "unpruned";
-
         public static string ResolveActiveProfile(string? configuredProfile = null)
         {
             string? envProfile = global::System.Environment.GetEnvironmentVariable("GXMCP_PROFILE");
@@ -125,21 +123,17 @@ namespace GxMcp.Gateway
         }
 
         public static JArray Filter(JArray tools, string? profile)
-            => Filter(tools, profile, includeSecondaryInputs: false);
-
-        public static JArray Filter(JArray tools, string? profile, bool includeSecondaryInputs)
         {
             if (tools == null || tools.Count == 0) return new JArray();
 
             var allowlist = GetAllowlist(profile);
             var tokens = (profile ?? string.Empty).Split(new[] { ',', '+', '|', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
             bool includeActionEffects = tokens.Length == 0 || tokens.Any(token => string.Equals(token, "all", StringComparison.OrdinalIgnoreCase));
-            bool hideSecondaryInputs = !includeSecondaryInputs && !tokens.Any(token => string.Equals(token, UnprunedProfileOption, StringComparison.OrdinalIgnoreCase));
             return allowlist == null
-                ? Compact(tools, hideSecondaryInputs: hideSecondaryInputs, includeActionEffects: includeActionEffects)
+                ? Compact(tools, hideSecondaryInputs: false, includeActionEffects: includeActionEffects)
                 : Compact(
                     tools.OfType<JObject>().Where(tool => allowlist.Contains(tool["name"]?.ToString() ?? string.Empty)),
-                    hideSecondaryInputs: hideSecondaryInputs);
+                    hideSecondaryInputs: true);
         }
 
         /// <summary>Core tools plus those of the enabled adaptive groups, then the meta tool.</summary>
@@ -254,7 +248,21 @@ namespace GxMcp.Gateway
                     }
                     else if (string.Equals(prop.Name, "inputSchema", StringComparison.Ordinal))
                     {
-                        compacted[prop.Name] = CloneCompactedSchema(prop.Value, hiddenProps, isTopLevelSchema: true);
+                        var schema = CloneCompactedSchema(prop.Value, hiddenProps, isTopLevelSchema: true);
+                        if (string.Equals(toolName, "genexus_lifecycle", StringComparison.OrdinalIgnoreCase)
+                            && prop.Value["properties"] is JObject sourceProperties
+                            && schema["properties"] is JObject publishedProperties)
+                        {
+                            // Reconciliation requires independently observed evidence; truncating
+                            // these descriptions can obscure the recovery fence's requirements.
+                            foreach (string name in new[] { "operationKey", "operationTool", "confirmed", "verification", "observedTargetIds", "observedRevision" })
+                            {
+                                if (sourceProperties[name]?["description"] is JToken description
+                                    && publishedProperties[name] is JObject published)
+                                    published["description"] = description.DeepClone();
+                            }
+                        }
+                        compacted[prop.Name] = schema;
                     }
                     else
                     {

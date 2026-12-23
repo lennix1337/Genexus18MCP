@@ -28,9 +28,29 @@
             "description": "mode=linter: apply automatic fixes to…",
             "type": "boolean"
           },
+          "format": {
+            "description": "mode=dependency_heatmap: ascii adds…",
+            "enum": [
+              "json",
+              "ascii"
+            ],
+            "type": "string"
+          },
           "kb": {
             "description": "KB alias.",
             "type": "string"
+          },
+          "maxBytes": {
+            "description": "mode=context: maximum UTF-8 bytes for…",
+            "type": "integer"
+          },
+          "maxCallers": {
+            "description": "mode=callers: callers to scan in this…",
+            "type": "integer"
+          },
+          "maxSourceBytes": {
+            "description": "mode=callers: UTF-8 bytes of caller…",
+            "type": "integer"
           },
           "mode": {
             "enum": [
@@ -58,6 +78,19 @@
           },
           "name": {
             "type": "string"
+          },
+          "top": {
+            "description": "mode=code_metrics: maximum results…",
+            "type": "integer"
+          },
+          "waitForIndex": {
+            "default": true,
+            "description": "mode=impact: block up to 30s for Ready…",
+            "type": "boolean"
+          },
+          "waitTimeoutMs": {
+            "description": "mode=impact: maximum index wait in…",
+            "type": "integer"
           }
         },
         "required": [
@@ -147,10 +180,18 @@
             "description": "Baseline name under .gx/api-baselines/…",
             "type": "string"
           },
+          "content": {
+            "description": "Alias of spec for import_openapi.",
+            "type": "string"
+          },
           "dryRun": {
             "default": true,
             "description": "routes_clone/routes_update: preview…",
             "type": "boolean"
+          },
+          "expectedVersion": {
+            "description": "versionToken returned by the preceding…",
+            "type": "string"
           },
           "kb": {
             "description": "KB alias.",
@@ -159,6 +200,19 @@
           "name": {
             "description": "Baseline name (action=snapshot).",
             "type": "string"
+          },
+          "operation": {
+            "description": "Operation value carried by the reused…",
+            "type": "string"
+          },
+          "pathPrefix": {
+            "description": "Folder prefix filter…",
+            "type": "string"
+          },
+          "rollbackOnFailure": {
+            "default": true,
+            "description": "Restore the complete API snapshot when…",
+            "type": "boolean"
           },
           "routes": {
             "items": {
@@ -201,6 +255,18 @@
           },
           "targetPrefix": {
             "description": "Target method/path prefix, e.g. reverse.",
+            "type": "string"
+          },
+          "title": {
+            "description": "export_openapi: OpenAPI info.title.",
+            "type": "string"
+          },
+          "version": {
+            "description": "export_openapi: OpenAPI info.version.",
+            "type": "string"
+          },
+          "versionToken": {
+            "description": "Backward-compatible alias for…",
             "type": "string"
           }
         },
@@ -276,8 +342,20 @@
             "description": "Caption for add_user_action.",
             "type": "string"
           },
+          "confirmTitle": {
+            "description": "Confirmation dialog title.",
+            "type": "string"
+          },
+          "confirmation": {
+            "description": "Confirmation message prompt.",
+            "type": "string"
+          },
           "containerName": {
             "description": "Form-level action container name,…",
+            "type": "string"
+          },
+          "description": {
+            "description": "Action tooltip / description text.",
             "type": "string"
           },
           "dryRun": {
@@ -285,8 +363,16 @@
             "description": "Alias for mode=diagnose. When true,…",
             "type": "boolean"
           },
+          "enabledWhen": {
+            "description": "Condition expression for action…",
+            "type": "string"
+          },
           "group": {
             "description": "Action group name (e.g. TableActions).",
+            "type": "string"
+          },
+          "icon": {
+            "description": "Action icon name or class.",
             "type": "string"
           },
           "kb": {
@@ -314,6 +400,11 @@
             "description": "Installed pattern name or GUID.…",
             "type": "string"
           },
+          "position": {
+            "description": "zero-based index among actions in group.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "procedure": {
             "description": "Target Procedure to execute on action…",
             "type": "string"
@@ -322,6 +413,32 @@
             "default": false,
             "description": "Re-run on an existing instance. Refused…",
             "type": "boolean"
+          },
+          "rollbackOnFailure": {
+            "default": true,
+            "description": "On a failed write or post-save…",
+            "type": "boolean"
+          },
+          "selection": {
+            "description": "Execution scope: current (single…",
+            "enum": [
+              "current",
+              "multiple"
+            ],
+            "type": "string"
+          },
+          "settings": {
+            "description": "Pattern-instance settings tree.",
+            "type": "object"
+          },
+          "validate": {
+            "default": false,
+            "description": "apply mode only: optionally build the…",
+            "type": "boolean"
+          },
+          "visibleWhen": {
+            "description": "Not supported by WWP actions; refused.",
+            "type": "string"
           }
         },
         "required": [
@@ -481,6 +598,23 @@
             ],
             "type": "string"
           },
+          "auth": {
+            "description": "preview only.",
+            "type": "object"
+          },
+          "browsers": {
+            "description": "cross only.",
+            "items": {
+              "enum": [
+                "chrome",
+                "firefox",
+                "safari",
+                "webkit"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
           "buildFirst": {
             "description": "preview only.",
             "type": "boolean"
@@ -492,8 +626,40 @@
             },
             "type": "array"
           },
+          "click": {
+            "description": "preview only.",
+            "type": "string"
+          },
+          "diffBaseline": {
+            "description": "preview only.",
+            "type": "boolean"
+          },
+          "emulate": {
+            "description": "preview only.",
+            "enum": [
+              "iPhone12",
+              "iPhone15Pro",
+              "iPadPro",
+              "Pixel7",
+              "desktop1920",
+              "desktop1280"
+            ],
+            "type": "string"
+          },
+          "fill": {
+            "description": "preview only.",
+            "type": "object"
+          },
+          "inlineImage": {
+            "description": "preview+capture screenshot: also return…",
+            "type": "boolean"
+          },
           "kb": {
             "description": "KB alias.",
+            "type": "string"
+          },
+          "launcher": {
+            "description": "preview only.",
             "type": "string"
           },
           "mode": {
@@ -508,9 +674,27 @@
             "description": "WebPanel name.",
             "type": "string"
           },
+          "network": {
+            "description": "preview only.",
+            "enum": [
+              "fast",
+              "slow3g",
+              "fast3g",
+              "offline"
+            ],
+            "type": "string"
+          },
+          "parms": {
+            "description": "preview only.",
+            "type": "object"
+          },
           "updateBaseline": {
             "description": "preview only.",
             "type": "boolean"
+          },
+          "waitMs": {
+            "description": "preview only.",
+            "type": "integer"
           }
         },
         "required": [
@@ -614,21 +798,45 @@
             ],
             "type": "string"
           },
+          "baseVersion": {
+            "description": "versionToken.",
+            "type": "string"
+          },
           "dryRun": {
             "default": true,
             "description": "Preview by default; false persists.",
             "type": "boolean"
+          },
+          "entityKey": {
+            "description": "Entity key.",
+            "type": "string"
           },
           "force": {
             "default": false,
             "description": "Recover ALL workers, even responsive…",
             "type": "boolean"
           },
+          "guid": {
+            "description": "GUID.",
+            "type": "string"
+          },
           "name": {
             "description": "Fenced object.",
             "type": "string"
           },
-          "operationId": "<operation-id>"
+          "operationId": "<operation-id>",
+          "part": {
+            "description": "Part.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Path.",
+            "type": "string"
+          },
+          "type": {
+            "description": "Type.",
+            "type": "string"
+          }
         },
         "type": "object"
       },
@@ -745,6 +953,10 @@
             "description": "template.",
             "type": "object"
           },
+          "baseVersion": {
+            "description": "Optimistic concurrency versionToken for…",
+            "type": "string"
+          },
           "basedOn": {
             "description": "object Domain/Attribute: existing…",
             "type": "string"
@@ -761,6 +973,10 @@
             "description": "object Domain/Attribute: primitive…",
             "type": "string"
           },
+          "decimals": {
+            "description": "object Domain/Attribute.",
+            "type": "integer"
+          },
           "description": {
             "description": "Human-readable description / title of…",
             "type": "string"
@@ -768,6 +984,25 @@
           "dryRun": {
             "description": "popup/save_as/template/object.",
             "type": "boolean"
+          },
+          "enumValues": {
+            "description": "object Domain enum.",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "expectedVersion": {
+            "description": "object_atomic update: optimistic…",
+            "type": "string"
+          },
+          "firstItem": {
+            "description": "object SDT/Transaction: seed item/key…",
+            "type": "string"
+          },
+          "firstItemType": {
+            "description": "object SDT/Transaction: seed item/key…",
+            "type": "string"
           },
           "folder": {
             "description": "object|object_atomic: Folder name, path…",
@@ -780,6 +1015,10 @@
           "imageUrl": {
             "description": "object Image: http(s) URL.",
             "type": "string"
+          },
+          "includePatternInstance": {
+            "description": "save_as.",
+            "type": "boolean"
           },
           "kb": {
             "description": "KB alias.",
@@ -810,9 +1049,17 @@
             "description": "save_as.",
             "type": "string"
           },
+          "objectType": {
+            "description": "Legacy alias for type when creating an…",
+            "type": "string"
+          },
           "overwrite": {
             "description": "save_as.",
             "type": "boolean"
+          },
+          "parentPath": {
+            "description": "object|object_atomic: destination path…",
+            "type": "string"
           },
           "parms": {
             "description": "object_atomic: parameter entries…",
@@ -829,12 +1076,20 @@
             "description": "object_atomic: object-level properties…",
             "type": "object"
           },
+          "rollbackOnFailure": {
+            "description": "Issue #60: with action=object and…",
+            "type": "boolean"
+          },
           "rules": {
             "description": "object_atomic: rule lines (e.g.…",
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "signed": {
+            "description": "object Domain.",
+            "type": "boolean"
           },
           "source": {
             "description": "object_atomic: Source part text. Send…",
@@ -861,6 +1116,17 @@
             "default": false,
             "description": "object_atomic: allow updating existing…",
             "type": "boolean"
+          },
+          "validate": {
+            "description": "object_atomic: run the inline Specify…",
+            "type": "boolean"
+          },
+          "validationMode": {
+            "description": "Issue #60: with action=object, run the…",
+            "enum": [
+              "specify"
+            ],
+            "type": "string"
           },
           "variables": {
             "description": "object_atomic: one object per variable…",
@@ -982,6 +1248,10 @@
             "description": "Required for action=delete when…",
             "type": "boolean"
           },
+          "dataStore": {
+            "description": "Existing GeneXus data store category…",
+            "type": "string"
+          },
           "dataViewName": {
             "description": "Data View name associated with the…",
             "type": "string"
@@ -991,8 +1261,21 @@
             "description": "Forces every action to remain…",
             "type": "boolean"
           },
+          "expectedVersion": {
+            "description": "Optimistic concurrency token returned…",
+            "type": "string"
+          },
           "kb": {
             "description": "KB alias.",
+            "type": "string"
+          },
+          "rollbackOnFailure": {
+            "default": true,
+            "description": "Atomic SDK rollback is always enforced;…",
+            "type": "boolean"
+          },
+          "schema": {
+            "description": "Existing physical schema.",
             "type": "string"
           },
           "table": {
@@ -1002,6 +1285,10 @@
           "transaction": {
             "description": "Root-only Transaction name.",
             "type": "string"
+          },
+          "updatable": {
+            "default": true,
+            "type": "boolean"
           }
         },
         "required": [
@@ -1121,10 +1408,37 @@
             ],
             "type": "string"
           },
+          "dataStore": {
+            "description": "records_*: existing active-environment…",
+            "type": "string"
+          },
+          "dataStoreAlias": {
+            "description": "records_query: profile alias; no…",
+            "type": "string"
+          },
+          "databaseManagedFields": {
+            "description": "records_*: reviewed trigger-maintained…",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "deep": {
+            "description": "reorg_impact/reorg_preview only: run…",
+            "type": "boolean"
+          },
           "dryRun": {
             "default": true,
             "description": "records_insert/update: validate and…",
             "type": "boolean"
+          },
+          "expectedCount": {
+            "description": "records_update: defaults to exactly one…",
+            "type": "integer"
+          },
+          "expectedVersion": {
+            "description": "records_*: v2 token from the matching…",
+            "type": "string"
           },
           "fields": {
             "description": "records_query: optional root-attribute…",
@@ -1132,6 +1446,26 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "format": {
+            "description": "optimize_report only.",
+            "enum": [
+              "json",
+              "markdown"
+            ],
+            "type": "string"
+          },
+          "includeExecutionPlan": {
+            "description": "sql_navigation.",
+            "type": "boolean"
+          },
+          "includeIndexAdvisor": {
+            "description": "sql_navigation.",
+            "type": "boolean"
+          },
+          "includeSubordinated": {
+            "description": "sql_ddl only.",
+            "type": "boolean"
           },
           "inputPath": {
             "description": "translations_import: CSV path.",
@@ -1150,6 +1484,10 @@
             ],
             "type": "string"
           },
+          "levelNumber": {
+            "description": "sql_navigation only.",
+            "type": "integer"
+          },
           "limit": {
             "description": "records_query: 1-1000; default 100.",
             "type": "integer"
@@ -1157,6 +1495,19 @@
           "name": {
             "description": "Object/transaction/type name.",
             "type": "string"
+          },
+          "rollbackOnFailure": {
+            "default": true,
+            "description": "records_*: default true; validation…",
+            "type": "boolean"
+          },
+          "rows": {
+            "description": "sample_data: 1-1000; default 5.",
+            "type": "integer"
+          },
+          "timeoutSeconds": {
+            "description": "records_*: command timeout, 1-60…",
+            "type": "integer"
           },
           "transaction": {
             "description": "records_*: root-level Transaction name.",
@@ -1177,6 +1528,10 @@
           "values": {
             "description": "records_insert/update: typed attribute…",
             "type": "object"
+          },
+          "versionToken": {
+            "description": "records_*: alias of expectedVersion.",
+            "type": "string"
           },
           "where": {
             "description": "records_query/update: equality filters…",
@@ -1207,6 +1562,10 @@
             "default": false,
             "description": "When true, returns the resolved object…",
             "type": "boolean"
+          },
+          "expectedVersion": {
+            "description": "Optional optimistic-concurrency token…",
+            "type": "string"
           },
           "kb": {
             "description": "KB alias.",
@@ -1286,6 +1645,12 @@
           "kb": {
             "description": "KB alias.",
             "type": "string"
+          },
+          "maxDepth": {
+            "description": "Relation hops from the root (default 3).",
+            "maximum": 6,
+            "minimum": 1,
+            "type": "integer"
           },
           "name": {
             "description": "Transaction or Table name.",
@@ -1379,6 +1744,19 @@
       "description": "Edit object part. name or targets (exclusive). mode: full|patch|ops. dryRun first. async=true returns an operationId for lifecycle polling. Full guidance: genexus://kb/tool-help/genexus_edit",
       "inputSchema": {
         "properties": {
+          "async": {
+            "description": "Run as a background job. Result returns…",
+            "type": "boolean"
+          },
+          "autoDeclareVariables": {
+            "default": false,
+            "description": "When true, scans updated source for…",
+            "type": "boolean"
+          },
+          "baseVersion": {
+            "description": "Optimistic concurrency: the…",
+            "type": "string"
+          },
           "changeSet": {
             "properties": {
               "action": {
@@ -1431,11 +1809,24 @@
             ],
             "type": "object"
           },
+          "concurrencyPolicy": {
+            "default": "warn",
+            "description": "warn (default) or fail_if_open if open…",
+            "enum": [
+              "warn",
+              "fail_if_open"
+            ],
+            "type": "string"
+          },
           "confirm": {
             "description": "Skip ordinary prompts in auto.",
             "type": "boolean"
           },
           "content": {
+            "type": "string"
+          },
+          "contentPath": {
+            "description": "mode=full, instead of content: absolute…",
             "type": "string"
           },
           "context": {
@@ -1444,6 +1835,30 @@
           },
           "dryRun": {
             "type": "boolean"
+          },
+          "estimated_seconds": {
+            "description": "When async=true, expected runtime used…",
+            "type": "integer"
+          },
+          "expectedCount": {
+            "type": "integer"
+          },
+          "expectedVersion": {
+            "description": "Concurrency alias of baseVersion;…",
+            "type": "string"
+          },
+          "forceWrite": {
+            "default": false,
+            "description": "WebForm only: persist despite SDK…",
+            "type": "boolean"
+          },
+          "includePersistedText": {
+            "description": "Full text; default false.",
+            "type": "boolean"
+          },
+          "indentation": {
+            "description": "Top-level alias of patch.indentation,…",
+            "type": "object"
           },
           "kb": {
             "description": "KB alias.",
@@ -1455,6 +1870,10 @@
               "patch",
               "ops"
             ],
+            "type": "string"
+          },
+          "module": {
+            "description": "mode=ops: Transaction module for…",
             "type": "string"
           },
           "name": {
@@ -1568,6 +1987,27 @@
             },
             "type": "object"
           },
+          "replaceAll": {
+            "description": "patch mode only. Apply to ALL…",
+            "type": "boolean"
+          },
+          "requireObjectSave": {
+            "default": false,
+            "description": "Full Source requires transactional…",
+            "type": "boolean"
+          },
+          "return_post_state": {
+            "description": "Omit post_state.diff (default true).",
+            "type": "boolean"
+          },
+          "rollbackOnFailure": {
+            "description": "Explicit rollback only. Full Source…",
+            "type": "boolean"
+          },
+          "scope": {
+            "description": "Top-level alias of patch.scope, honored…",
+            "type": "object"
+          },
           "targets": {
             "description": "Multi-target Source/Rules writes. Each…",
             "items": {
@@ -1607,6 +2047,35 @@
               "only"
             ],
             "type": "string"
+          },
+          "validationMode": {
+            "description": "specify (Issue #60): run the inline…",
+            "enum": [
+              "specify",
+              "native"
+            ],
+            "type": "string"
+          },
+          "verbose": {
+            "description": "Add ±15-line slices to post_state.",
+            "type": "boolean"
+          },
+          "verifyMode": {
+            "description": "Omitted: semantic for Structure and…",
+            "enum": [
+              "semantic",
+              "normalized",
+              "exact"
+            ],
+            "type": "string"
+          },
+          "verifyRollback": {
+            "type": "boolean"
+          },
+          "visualVerify": {
+            "default": false,
+            "description": "Post-edit headless screenshot +…",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -1623,12 +2092,29 @@
       "description": "Edit + rebuild callers in one call. Returns edit diff + impact + a build block that may include taskId/pollTarget for lifecycle follow-up. Full guidance: genexus://kb/tool-help/genexus_edit_and_build",
       "inputSchema": {
         "properties": {
+          "buildIncludeCallees": {
+            "default": "direct",
+            "enum": [
+              "none",
+              "direct",
+              "transitive"
+            ],
+            "type": "string"
+          },
+          "buildPlanCap": {
+            "default": 200,
+            "type": "integer"
+          },
           "content": {
             "description": "New content. For mode=patch may be…",
             "type": "string"
           },
           "dryRun": {
             "default": false,
+            "type": "boolean"
+          },
+          "includePersistedText": {
+            "description": "Full text; default false.",
             "type": "boolean"
           },
           "mode": {
@@ -1650,9 +2136,37 @@
           "patch": {
             "description": "Same shape as genexus_edit.patch.…"
           },
+          "rollbackOnFailure": {
+            "default": true,
+            "type": "boolean"
+          },
           "type": {
             "description": "Disambiguates ambiguous names.",
             "type": "string"
+          },
+          "validate": {
+            "default": false,
+            "type": "boolean"
+          },
+          "validationMode": {
+            "default": "specify",
+            "enum": [
+              "specify"
+            ],
+            "type": "string"
+          },
+          "visualVerify": {
+            "default": false,
+            "description": "Post-edit headless screenshot +…",
+            "type": "boolean"
+          },
+          "waitForIndex": {
+            "default": true,
+            "type": "boolean"
+          },
+          "waitTimeoutMs": {
+            "default": 30000,
+            "type": "integer"
           }
         },
         "required": [
@@ -1716,6 +2230,10 @@
             ],
             "type": "string"
           },
+          "baseVersion": {
+            "description": "Version token from the preceding…",
+            "type": "string"
+          },
           "caption": {
             "description": "add_textblock/add_button: caption text.",
             "type": "string"
@@ -1739,8 +2257,20 @@
             "description": "add_button: event name; accepts EventA…",
             "type": "string"
           },
+          "format": {
+            "description": "add_textblock: format (Text or HTML).",
+            "enum": [
+              "Text",
+              "HTML"
+            ],
+            "type": "string"
+          },
           "kb": {
             "description": "KB alias.",
+            "type": "string"
+          },
+          "legend": {
+            "description": "wrap_in_fieldset: legend text for the…",
             "type": "string"
           },
           "name": {
@@ -1750,6 +2280,15 @@
           "parent": {
             "description": "Parent control ID to insert the new…",
             "type": "string"
+          },
+          "position": {
+            "description": "first|last|after:<id>",
+            "type": "string"
+          },
+          "rollbackOnFailure": {
+            "default": true,
+            "description": "Request a guarded pre-write snapshot…",
+            "type": "boolean"
           },
           "visible": {
             "description": "set_visibility: visibility state (true…",
@@ -1841,6 +2380,10 @@
             "description": "define_api only: force flag passed to…",
             "type": "boolean"
           },
+          "forceTableCreation": {
+            "description": "deploy only: force GAM table creation.",
+            "type": "boolean"
+          },
           "kb": {
             "description": "KB alias.",
             "type": "string"
@@ -1916,6 +2459,10 @@
             "description": "Absolute path or KB-relative path used…",
             "type": "string"
           },
+          "baseVersion": {
+            "description": "Optimistic token returned by list or a…",
+            "type": "string"
+          },
           "dryRun": {
             "default": false,
             "description": "Force add/remove to remain read-only.",
@@ -1932,6 +2479,11 @@
           "kb": {
             "description": "KB alias.",
             "type": "string"
+          },
+          "rollbackOnFailure": {
+            "default": true,
+            "description": "Restore and verify the complete prior…",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2050,6 +2602,14 @@
             ],
             "type": "string"
           },
+          "apply": {
+            "description": "update: apply changes into local KB…",
+            "type": "boolean"
+          },
+          "async": {
+            "description": "update/commit: run as a background job…",
+            "type": "boolean"
+          },
           "buildId": {
             "description": "pipeline_output: build id to fetch…",
             "type": "integer"
@@ -2066,6 +2626,10 @@
             "description": "KB alias.",
             "type": "string"
           },
+          "limit": {
+            "description": "history only; default 10, max 200.",
+            "type": "integer"
+          },
           "message": {
             "description": "commit: commit comment.",
             "type": "string"
@@ -2077,6 +2641,19 @@
           "rebuild": {
             "description": "pipeline_run: full rebuild instead of…",
             "type": "boolean"
+          },
+          "runTests": {
+            "description": "pipeline_run: run tests as part of the…",
+            "type": "boolean"
+          },
+          "strategy": {
+            "description": "resolve: which version wins — mine…",
+            "enum": [
+              "mine",
+              "theirs",
+              "automerge"
+            ],
+            "type": "string"
           },
           "target": {
             "description": "lock: object name to lock.",
@@ -2116,6 +2693,10 @@
             ],
             "type": "string"
           },
+          "entityKey": {
+            "description": "Object entity key.",
+            "type": "string"
+          },
           "guid": {
             "description": "Object GUID.",
             "type": "string"
@@ -2123,6 +2704,18 @@
           "kb": {
             "description": "KB alias.",
             "type": "string"
+          },
+          "maxDepth": {
+            "description": "Default 2.",
+            "maximum": 6,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxNodes": {
+            "description": "Default 200.",
+            "maximum": 2000,
+            "minimum": 1,
+            "type": "integer"
           },
           "name": {
             "description": "Object name; a name shared by several…",
@@ -2134,6 +2727,10 @@
           },
           "type": {
             "description": "Object type, to narrow a bare name.",
+            "type": "string"
+          },
+          "typeFilter": {
+            "description": "Only report objects of this type; the…",
             "type": "string"
           },
           "whatIf": {
@@ -2155,6 +2752,10 @@
       "description": "Use this for a compact object snapshot: metadata, variables, structure, signature and navigation context. Modular objects accept persisted GUID, EntityKey, or path in addition to name/type. Full guidance: genexus://kb/tool-help/genexus_inspect",
       "inputSchema": {
         "properties": {
+          "entityKey": {
+            "description": "Typed GeneXus EntityKey from…",
+            "type": "string"
+          },
           "guid": {
             "description": "Persisted object GUID from…",
             "type": "string"
@@ -2187,8 +2788,21 @@
             "description": "Module/folder-qualified object path…",
             "type": "string"
           },
+          "projection": {
+            "description": "Token budget.…",
+            "enum": [
+              "minimal",
+              "standard",
+              "verbose"
+            ],
+            "type": "string"
+          },
           "type": {
             "type": "string"
+          },
+          "verbose": {
+            "description": "Include verbose diagnostic fields.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -2332,6 +2946,10 @@
             ],
             "type": "string"
           },
+          "async": {
+            "description": "Run a batch Object Text operation as a…",
+            "type": "boolean"
+          },
           "confirm": {
             "description": "delete_kb_objects: required for a real…",
             "type": "boolean"
@@ -2348,6 +2966,10 @@
             "description": "text_mirror_set_references:…",
             "type": "boolean"
           },
+          "forceSave": {
+            "description": "text import: force the official…",
+            "type": "boolean"
+          },
           "format": {
             "description": "Object Text export/import format.…",
             "enum": [
@@ -2355,6 +2977,30 @@
               "native"
             ],
             "type": "string"
+          },
+          "full": {
+            "description": "text_mirror_catchup: reconcile the…",
+            "type": "boolean"
+          },
+          "ignore": {
+            "description": "list_text_files/validate_text_in_memory…",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "importMissingReferences": {
+            "description": "native import: include…",
+            "type": "boolean"
+          },
+          "includeBase64": {
+            "description": "include Base64 response",
+            "type": "boolean"
+          },
+          "includeChildren": {
+            "default": true,
+            "description": "filesystem parity: recurse into child…",
+            "type": "boolean"
           },
           "includeContent": {
             "description": "asset_find: inline file content.",
@@ -2364,13 +3010,47 @@
             "description": "native export/import: include…",
             "type": "boolean"
           },
+          "includeModuleMetadata": {
+            "default": true,
+            "description": "native export: emit deterministic…",
+            "type": "boolean"
+          },
+          "includeModulePackages": {
+            "description": "native export: copy matching official…",
+            "type": "boolean"
+          },
+          "includePersistedText": {
+            "description": "Full text; default false.",
+            "type": "boolean"
+          },
+          "includeReferences": {
+            "description": "Alias of includeDependencies for native…",
+            "type": "boolean"
+          },
+          "includeTableProjections": {
+            "description": "native export: emit official SDK Table…",
+            "type": "boolean"
+          },
           "includeVisualParts": {
             "description": "native export/import: include…",
+            "type": "boolean"
+          },
+          "indentString": {
+            "description": "native export: optional prefix applied…",
+            "type": "string"
+          },
+          "initialSync": {
+            "description": "text_mirror_start: schedule a full…",
             "type": "boolean"
           },
           "inputPath": {
             "description": "import_part: source file;…",
             "type": "string"
+          },
+          "intervalMs": {
+            "description": "text_mirror_start: debounce/poll…",
+            "minimum": 250,
+            "type": "integer"
           },
           "kb": {
             "description": "KB alias.",
@@ -2383,6 +3063,10 @@
           "listOnly": {
             "description": "filesystem parity: return the resolved…",
             "type": "boolean"
+          },
+          "maxBytes": {
+            "description": "inline limit",
+            "type": "integer"
           },
           "mode": {
             "description": "native export mode. all writes every…",
@@ -2424,9 +3108,31 @@
             "description": "asset/screenshot_publish/ocr: file…",
             "type": "string"
           },
+          "pathPrefix": {
+            "description": "Object Text KB object-path prefix…",
+            "type": "string"
+          },
           "pattern": {
             "description": "asset_find: glob pattern.",
             "type": "string"
+          },
+          "relativeRoot": {
+            "description": "asset_find: root for relative paths.",
+            "type": "string"
+          },
+          "rollbackOnFailure": {
+            "default": true,
+            "description": "native multi-part import: restore parts…",
+            "type": "boolean"
+          },
+          "skip": {
+            "description": "filesystem parity: skip this many…",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stopOnError": {
+            "description": "filesystem parity: stop after the first…",
+            "type": "boolean"
           },
           "targets": {
             "description": "Object Text selector array. Items may…",
@@ -2506,6 +3212,15 @@
           "destination": {
             "description": "Parent node path for move_node.",
             "type": "string"
+          },
+          "expectedVersion": {
+            "description": "Version from inspect, tree, or preview;…",
+            "type": "string"
+          },
+          "index": {
+            "description": "Optional destination child index for…",
+            "minimum": 0,
+            "type": "integer"
           },
           "kb": {
             "description": "Explicit KB alias.",
@@ -2641,6 +3356,31 @@
             "description": "KB alias. open: auto from path basename…",
             "type": "string"
           },
+          "dbName": {
+            "description": "create only: target database name…",
+            "type": "string"
+          },
+          "dbPassword": {
+            "description": "create only: database password for SQL…",
+            "type": "string"
+          },
+          "dbServer": {
+            "description": "create only: SQL Server instance name…",
+            "type": "string"
+          },
+          "dbUser": {
+            "description": "create only: database user for SQL…",
+            "type": "string"
+          },
+          "driver": {
+            "description": "open only: per-KB driver override. Use…",
+            "enum": [
+              "native-sdk",
+              "dotnet-reflection",
+              "com-gxpublic"
+            ],
+            "type": "string"
+          },
           "dryRun": {
             "description": "create only: preview KB creation plan…",
             "type": "boolean"
@@ -2649,16 +3389,40 @@
             "description": "Environment name/folder (required for…",
             "type": "string"
           },
+          "installationPath": {
+            "description": "open only: per-KB GeneXus…",
+            "type": "string"
+          },
           "kb": {
             "description": "KB alias for environment actions;…",
+            "type": "string"
+          },
+          "major": {
+            "description": "open/create: target GeneXus major…",
             "type": "string"
           },
           "name": {
             "description": "Object name (required for set_startup)…",
             "type": "string"
           },
+          "openAfterCreate": {
+            "description": "create only: automatically open the KB…",
+            "type": "boolean"
+          },
           "path": {
             "description": "Absolute KB path (required for create…",
+            "type": "string"
+          },
+          "persist": {
+            "description": "Persist KB to config.json for create…",
+            "type": "boolean"
+          },
+          "sdkPath": {
+            "description": "create only: explicit GeneXus SDK…",
+            "type": "string"
+          },
+          "template": {
+            "description": "create only: generator template path or…",
             "type": "string"
           }
         },
@@ -2684,6 +3448,12 @@
           },
           "kbB": {
             "type": "string"
+          },
+          "maxObjects": {
+            "default": 50000,
+            "description": "Maximum objects enumerated per side.…",
+            "minimum": 1,
+            "type": "integer"
           },
           "mode": {
             "default": "content",
@@ -2785,6 +3555,14 @@
             ],
             "type": "string"
           },
+          "autoUpdate": {
+            "description": "set_active.",
+            "type": "boolean"
+          },
+          "backupModel": {
+            "description": "freeze.",
+            "type": "boolean"
+          },
           "description": {
             "description": "New version/branch description…",
             "type": "string"
@@ -2793,12 +3571,31 @@
             "description": "changed_objects frozen baseline; revert…",
             "type": "string"
           },
+          "includeEnvironments": {
+            "description": "branch.",
+            "type": "boolean"
+          },
           "kb": {
             "description": "KB alias.",
             "type": "string"
           },
+          "limit": {
+            "description": "limit.",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
           "name": {
             "description": "New version/branch name (freeze/branch).",
+            "type": "string"
+          },
+          "offset": {
+            "description": "offset.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "parentVersion": {
+            "description": "Parent version name (freeze/branch).…",
             "type": "string"
           },
           "targetVersion": {
@@ -2912,6 +3709,26 @@
             ],
             "type": "string"
           },
+          "after": {
+            "description": "Place/move after this report control.",
+            "type": "string"
+          },
+          "alignment": {
+            "description": "Optional report text alignment.",
+            "type": "string"
+          },
+          "appendPrintToSource": {
+            "description": "add_printblock: also insert `print…",
+            "type": "boolean"
+          },
+          "baseVersion": {
+            "description": "Version token from get_tree; required…",
+            "type": "string"
+          },
+          "below": {
+            "description": "Place/move below this report control.",
+            "type": "string"
+          },
           "binding": {
             "description": "add_report_control: variable (&Name) or…",
             "type": "string"
@@ -2954,6 +3771,10 @@
             "description": "add/move/remove_report_control: stable…",
             "type": "string"
           },
+          "controlType": {
+            "description": "Optional native report control type…",
+            "type": "string"
+          },
           "currentName": {
             "description": "rename_printblock: existing printblock…",
             "type": "string"
@@ -2961,6 +3782,18 @@
           "dryRun": {
             "description": "Preview report-control mutation without…",
             "type": "boolean"
+          },
+          "font": {
+            "description": "Optional report font token.",
+            "type": "string"
+          },
+          "fontName": {
+            "description": "Optional report font family.",
+            "type": "string"
+          },
+          "fontSize": {
+            "description": "Optional report font size.",
+            "type": "string"
           },
           "height": {
             "description": "add_printblock: height of the new…",
@@ -2986,12 +3819,20 @@
             "description": "Report control X/left coordinate.",
             "type": "number"
           },
+          "limit": {
+            "description": "find_controls/list_controls: maximum…",
+            "type": "integer"
+          },
           "name": {
             "description": "Target object name (WebPanel,…",
             "type": "string"
           },
           "newName": {
             "description": "rename_printblock: new printblock name.",
+            "type": "string"
+          },
+          "picture": {
+            "description": "Optional image/report picture token.",
             "type": "string"
           },
           "printBlockName": {
@@ -3006,6 +3847,11 @@
             "description": "find_controls: search query matching…",
             "type": "string"
           },
+          "rollbackOnFailure": {
+            "default": true,
+            "description": "Request rollback on verification…",
+            "type": "boolean"
+          },
           "top": {
             "description": "Report control Y/top coordinate.",
             "type": "number"
@@ -3016,6 +3862,14 @@
           },
           "width": {
             "description": "Report control width.",
+            "type": "number"
+          },
+          "x": {
+            "description": "Alias for left.",
+            "type": "number"
+          },
+          "y": {
+            "description": "Alias for top.",
             "type": "number"
           }
         },
@@ -3187,12 +4041,32 @@
             ],
             "type": "string"
           },
+          "buildPlanCap": {
+            "description": "Build: max nodes before…",
+            "type": "integer"
+          },
+          "callerCap": {
+            "description": "compile_check: max callers to pull into…",
+            "type": "integer"
+          },
+          "callers": {
+            "description": "compile_check: expand transitive…",
+            "type": "boolean"
+          },
           "code": {
             "description": "validate: in-memory code to check…",
             "type": "string"
           },
+          "compact": {
+            "description": "Status: counts + top-10 errors (default…",
+            "type": "boolean"
+          },
           "confirm": {
             "description": "Skip ordinary prompts in auto.",
+            "type": "boolean"
+          },
+          "confirmed": {
+            "description": "reconcile: must be true after independently reading the affected target; this never authorizes a retry with the same key.",
             "type": "boolean"
           },
           "deploy": {
@@ -3208,9 +4082,43 @@
             "description": "Build: target environment name/folder.…",
             "type": "string"
           },
+          "estimated_seconds": {
+            "description": "Build: <20 sync, >=20 async (default…",
+            "type": "integer"
+          },
+          "expectedVersion": {
+            "description": "specify_only: refuse if the object's…",
+            "type": "string"
+          },
+          "fastIncremental": {
+            "description": "build: experimental fast incremental…",
+            "type": "boolean"
+          },
           "force": {
             "description": "Index: full SDK rescan (clears…",
             "type": "boolean"
+          },
+          "freshness": {
+            "description": "Status: freshness target for the wait.…",
+            "enum": [
+              "current",
+              "stale",
+              "refreshing"
+            ],
+            "type": "string"
+          },
+          "includeCallees": {
+            "description": "Build: expand call graph so callees…",
+            "enum": [
+              "none",
+              "direct",
+              "transitive"
+            ],
+            "type": "string"
+          },
+          "jobId": {
+            "description": "Legacy alias for job_id.",
+            "type": "string"
           },
           "job_id": {
             "description": "Gateway operation id or Worker task id…",
@@ -3224,6 +4132,17 @@
             "description": "validate-kb: maximum number of…",
             "type": "integer"
           },
+          "log_limit": {
+            "description": "status/result: log lines per page.",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "log_offset": {
+            "description": "status/result: 0-based log line to page…",
+            "minimum": 0,
+            "type": "integer"
+          },
           "mode": {
             "description": "With action=build: compile_check…",
             "enum": [
@@ -3235,21 +4154,52 @@
             "description": "build: Slack/Discord webhook URL to…",
             "type": "string"
           },
+          "observedRevision": {
+            "description": "reconcile: revision/version observed by an independent read; must match the durable revision fence.",
+            "type": "string"
+          },
+          "observedTargetIds": {
+            "description": "reconcile: target names observed by an independent read; send one name as a single-item array. Must match the durable target fence.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "operationKey": {
-            "description": "inspect/reconcile: original idempotency…",
+            "description": "inspect/reconcile: original idempotency key; journal lookup is hash-scoped to the resolved KB.",
             "type": "string"
           },
           "operationTool": {
-            "description": "inspect/reconcile: canonical mutating…",
+            "description": "inspect/reconcile: canonical mutating tool that owns the idempotency key, e.g. genexus_edit.",
             "type": "string"
           },
           "outputDir": {
             "description": "reorg_script: absolute folder outside…",
             "type": "string"
           },
+          "page": {
+            "description": "status/result: 1-based page number for…",
+            "type": "integer"
+          },
+          "pageSize": {
+            "description": "status/result: page size for paginated…",
+            "type": "integer"
+          },
+          "page_size": {
+            "description": "status/result: snake_case alias for…",
+            "type": "integer"
+          },
           "part": {
             "description": "validate: specific object part to check…",
             "type": "string"
+          },
+          "since": {
+            "description": "Status: prior _meta.snapshot for…",
+            "type": "string"
+          },
+          "skipFullDeploy": {
+            "description": "build: skip full deployment stage to…",
+            "type": "boolean"
           },
           "snapshotPath": {
             "description": "snapshots-restore: path to pattern…",
@@ -3263,8 +4213,24 @@
             "description": "specify_only: GUID of the object to…",
             "type": "string"
           },
+          "until": {
+            "description": "Status wait stop condition: change…",
+            "enum": [
+              "change",
+              "terminal"
+            ],
+            "type": "string"
+          },
+          "verification": {
+            "description": "reconcile: short operator/model verification statement. Only a hash is persisted; source and KB content are never journaled.",
+            "type": "string"
+          },
           "wait": {
             "description": "Status block, 0-600s. With a build…",
+            "type": "integer"
+          },
+          "wait_seconds": {
+            "description": "Status/build long-poll cap, 0-600s.",
             "type": "integer"
           },
           "wait_until_done": {
@@ -3318,6 +4284,11 @@
       "description": "List objects with pagination. Feed nextOffset until hasMore=false. Every item exposes its persisted GUID and path; verbose=true also exposes the typed EntityKey when available. Full guidance: genexus://kb/tool-help/genexus_list_objects",
       "inputSchema": {
         "properties": {
+          "axiCompact": {
+            "default": true,
+            "description": "Compact projection (default true).",
+            "type": "boolean"
+          },
           "cursor": {
             "description": "Opaque token from prior nextCursor. Use…",
             "type": "string"
@@ -3326,6 +4297,14 @@
             "description": "Substring on description.",
             "type": "string"
           },
+          "filter": {
+            "description": "Legacy: name OR description. Prefer…",
+            "type": "string"
+          },
+          "inline_read_top": {
+            "description": "0-3. Inline reads of top N.",
+            "type": "integer"
+          },
           "kb": {
             "description": "KB alias.",
             "type": "string"
@@ -3333,15 +4312,38 @@
           "limit": {
             "type": "integer"
           },
+          "modifiedBefore": {
+            "description": "ISO-8601 UTC. Only items with…",
+            "type": "string"
+          },
           "nameFilter": {
             "description": "Substring on name.",
             "type": "string"
           },
+          "offset": {
+            "type": "integer"
+          },
           "parent": {
+            "type": "string"
+          },
+          "parentPath": {
             "type": "string"
           },
           "pathPrefix": {
             "description": "Folder prefix, e.g. 'Root Module/X/'.",
+            "type": "string"
+          },
+          "projection": {
+            "description": "minimal=name+type+lastUpdate;…",
+            "enum": [
+              "minimal",
+              "standard",
+              "verbose"
+            ],
+            "type": "string"
+          },
+          "since": {
+            "description": "ISO-8601 UTC. Only items with…",
             "type": "string"
           },
           "sort": {
@@ -3354,6 +4356,10 @@
           },
           "typeFilter": {
             "type": "string"
+          },
+          "verbose": {
+            "description": "Full item shape.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -3438,8 +4444,19 @@
             "description": "promote: friction text to promote into…",
             "type": "string"
           },
+          "tags": {
+            "description": "labels for filtering.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "target": {
             "description": "object name this memory is about.",
+            "type": "string"
+          },
+          "type": {
+            "description": "object type this memory is about.",
             "type": "string"
           }
         },
@@ -3465,8 +4482,19 @@
             "description": "true (default): report-only, no SDK…",
             "type": "boolean"
           },
+          "ignoreConflicts": {
+            "description": "2-way merge only: let the SDK…",
+            "type": "boolean"
+          },
           "kb": {
             "description": "KB alias.",
+            "type": "string"
+          },
+          "mode": {
+            "description": "Only 'objects' is supported.",
+            "enum": [
+              "objects"
+            ],
             "type": "string"
           },
           "objectBase": {
@@ -3598,6 +4626,10 @@
             "description": "install/install_builtin/update: when…",
             "type": "boolean"
           },
+          "filter": {
+            "description": "search_modules_in_servers: module…",
+            "type": "string"
+          },
           "kb": {
             "description": "KB alias.",
             "type": "string"
@@ -3610,9 +4642,17 @@
             "description": "install: absolute path to a .opc module…",
             "type": "string"
           },
+          "outputDirectory": {
+            "description": "Alias of outputPath for package.",
+            "type": "string"
+          },
           "outputPath": {
             "description": "package: output directory; publish:…",
             "type": "string"
+          },
+          "preserveConfiguration": {
+            "description": "add_modules_server: preserve the…",
+            "type": "boolean"
           },
           "rebuild": {
             "description": "package: include a rebuild before…",
@@ -3620,6 +4660,16 @@
           },
           "server": {
             "description": "restore/search_modules_in_servers:…",
+            "type": "string"
+          },
+          "serverType": {
+            "description": "add_modules_server: native ServerType.",
+            "enum": [
+              "Directory",
+              "Nexus",
+              "NexusNuGet",
+              "ModuleServer"
+            ],
             "type": "string"
           },
           "source": {
@@ -3705,6 +4755,10 @@
       "description": "Read-only context of one object: identity from the index, callers/callees with coverage (fieldTrust partial means not read), and its data model (ER diagram for a Transaction/Table)… Full guidance: genexus://kb/tool-help/genexus_object_context",
       "inputSchema": {
         "properties": {
+          "entityKey": {
+            "description": "Object entity key.",
+            "type": "string"
+          },
           "guid": {
             "description": "Object GUID.",
             "type": "string"
@@ -3712,6 +4766,18 @@
           "kb": {
             "description": "KB alias.",
             "type": "string"
+          },
+          "maxDepth": {
+            "description": "Default 1.",
+            "maximum": 6,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxNodes": {
+            "description": "Default 100.",
+            "maximum": 2000,
+            "minimum": 1,
+            "type": "integer"
           },
           "name": {
             "description": "Object name; a name shared by several…",
@@ -3774,8 +4840,20 @@
             ],
             "type": "string"
           },
+          "baseVersion": {
+            "description": "set/move: opaque concurrency token from…",
+            "type": "string"
+          },
           "control": {
             "description": "Optional layout control (name, att:<id>…",
+            "type": "string"
+          },
+          "destKind": {
+            "description": "move: disambiguate when a Folder and…",
+            "enum": [
+              "Folder",
+              "Module"
+            ],
             "type": "string"
           },
           "destination": {
@@ -3786,11 +4864,39 @@
             "description": "set/move: preview without persisting.",
             "type": "boolean"
           },
+          "expectedVersion": {
+            "description": "set: versionToken from an authoritative…",
+            "type": "string"
+          },
+          "expressions": {
+            "description": "With control +…",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "folder": {
+            "description": "move: destination alias with Folder…",
+            "type": "string"
+          },
           "kb": {
             "description": "KB alias.",
             "type": "string"
           },
+          "module": {
+            "description": "move: destination alias with Module…",
+            "type": "string"
+          },
           "name": {
+            "type": "string"
+          },
+          "projection": {
+            "description": "action=get: minimal, standard or full…",
+            "enum": [
+              "minimal",
+              "standard",
+              "full"
+            ],
             "type": "string"
           },
           "properties": {
@@ -3810,6 +4916,22 @@
           },
           "query": {
             "description": "get: substring or * wildcard filter for…",
+            "type": "string"
+          },
+          "reconcileTimedOutWrite": {
+            "description": "get: fresh typed read; clear timeout…",
+            "type": "boolean"
+          },
+          "refresh": {
+            "description": "get: fresh read.",
+            "type": "boolean"
+          },
+          "rollbackOnFailure": {
+            "description": "set: required true; restore and verify…",
+            "type": "boolean"
+          },
+          "targetModule": {
+            "description": "move: typed alias for a Module…",
             "type": "string"
           },
           "targets": {
@@ -3835,6 +4957,13 @@
             "description": "Optional object type disambiguator;…",
             "type": "string"
           },
+          "validationMode": {
+            "description": "set: run inline Specify (Spec+Gen, no…",
+            "enum": [
+              "specify"
+            ],
+            "type": "string"
+          },
           "value": {
             "type": "string"
           }
@@ -3856,9 +4985,28 @@
       "description": "Search objects in the active KB by the prefixes name:, type:, usedby:, parent:, parentPath: and description:; name:\"X\" (or bare quoted \"X\") demands an exact-name match. Full guidance: genexus://kb/tool-help/genexus_query",
       "inputSchema": {
         "properties": {
+          "axiCompact": {
+            "default": true,
+            "description": "Compact projection (default true).",
+            "type": "boolean"
+          },
           "cursor": {
             "description": "Opaque token from prior nextCursor. Use…",
             "type": "string"
+          },
+          "cursors": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Per-KB continuation: map each alias in…",
+            "type": "object"
+          },
+          "domainFilter": {
+            "type": "string"
+          },
+          "exactMatch": {
+            "description": "Require an exact object-name match.",
+            "type": "boolean"
           },
           "fields": {
             "description": "Field names to return; only name and…",
@@ -3866,6 +5014,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "inline_read_top": {
+            "description": "0-3. Inline reads of top N.",
+            "type": "integer"
           },
           "kb": {
             "description": "KB alias.",
@@ -3881,7 +5033,27 @@
           "limit": {
             "type": "integer"
           },
+          "maxConcurrency": {
+            "description": "Federation only: KBs searched in…",
+            "type": "integer"
+          },
+          "maxTotalResults": {
+            "description": "Federation only: total results across…",
+            "type": "integer"
+          },
+          "modifiedBefore": {
+            "description": "ISO-8601 UTC. Only items with…",
+            "type": "string"
+          },
+          "perKbTimeoutMs": {
+            "description": "Federation only: per-KB deadline in ms…",
+            "type": "integer"
+          },
           "query": {
+            "type": "string"
+          },
+          "since": {
+            "description": "ISO-8601 UTC. Only items with…",
             "type": "string"
           },
           "sort": {
@@ -3913,16 +5085,30 @@
       "description": "Read object code and metadata; omitting 'part' (RECOMMENDED) returns the COMPLETE object in 1 call, tailored to its type. Full guidance: genexus://kb/tool-help/genexus_read",
       "inputSchema": {
         "properties": {
+          "entityKey": {
+            "description": "Typed GeneXus EntityKey from…",
+            "type": "string"
+          },
           "guid": {
             "description": "Persisted object GUID from…",
+            "type": "string"
+          },
+          "ifUnchangedSince": {
+            "description": "Opaque contentToken from a previous…",
             "type": "string"
           },
           "kb": {
             "description": "KB alias.",
             "type": "string"
           },
+          "limit": {
+            "type": "integer"
+          },
           "name": {
             "type": "string"
+          },
+          "offset": {
+            "type": "integer"
           },
           "part": {
             "description": "DataSelector:…",
@@ -3938,6 +5124,11 @@
           "path": {
             "description": "Module/folder-qualified object path…",
             "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "description": "Bypass response caches, invalidate the…",
+            "type": "boolean"
           },
           "targets": {
             "items": {
@@ -4000,6 +5191,10 @@
             "description": "crystallize: proposed name from…",
             "type": "string"
           },
+          "minRepetitions": {
+            "description": "suggest_macro: threshold (default 3).",
+            "type": "integer"
+          },
           "name": {
             "description": "Recipe key (latest version), 'name@v1'…",
             "type": "string"
@@ -4011,6 +5206,10 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "windowMinutes": {
+            "description": "suggest_macro: history window (default…",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -4083,6 +5282,10 @@
             "description": "ExtractProcedure/ExtractSubroutine:…",
             "type": "string"
           },
+          "controlAttribute": {
+            "description": "WWPSetCondition: control or attribute…",
+            "type": "string"
+          },
           "dryRun": {
             "default": false,
             "description": "When true, returns what would be…",
@@ -4110,6 +5313,10 @@
           },
           "target": {
             "description": "Primary object or symbol to refactor.",
+            "type": "string"
+          },
+          "type": {
+            "description": "RenameObject: object type (e.g.…",
             "type": "string"
           },
           "value": {
@@ -4145,6 +5352,9 @@
             "default": false,
             "description": "When true, returns the resolved URL…",
             "type": "boolean"
+          },
+          "gamSession": {
+            "description": "'auto' (use GXMCP_GAM_USER/PASS env) or…"
           },
           "kb": {
             "description": "KB alias.",
@@ -4233,6 +5443,10 @@
               "capabilities"
             ],
             "type": "string"
+          },
+          "outputDir": {
+            "description": "Absolute path for mode=surface. Default…",
+            "type": "string"
           }
         },
         "type": "object"
@@ -4250,21 +5464,57 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "argMatches": {
+            "description": "Positional arg index to expected…",
+            "type": "object"
+          },
           "callee": {
             "description": "Method/function name (qualified or…",
             "type": "string"
+          },
+          "caseSensitive": {
+            "type": "boolean"
           },
           "cursor": {
             "description": "Opaque continuation token from…",
             "type": "string"
           },
+          "entityKey": {
+            "description": "Typed GeneXus EntityKey from…",
+            "type": "string"
+          },
+          "fields": {
+            "description": "Whole-field metadata match (returns…",
+            "items": {
+              "enum": [
+                "source",
+                "caption",
+                "description",
+                "parmNames",
+                "webForm",
+                "formula"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
           "guid": {
             "description": "Persisted object GUID from…",
             "type": "string"
           },
+          "includeComments": {
+            "type": "boolean"
+          },
+          "inline_read_top": {
+            "description": "0-3. Inline reads of top N distinct…",
+            "type": "integer"
+          },
           "kb": {
             "description": "KB alias.",
             "type": "string"
+          },
+          "maxResults": {
+            "type": "integer"
           },
           "objectName": {
             "description": "Exact object name(s): a comma-separated…",
@@ -4291,6 +5541,14 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "startIndex": {
+            "description": "Legacy object-boundary resume. For a…",
+            "type": "integer"
+          },
+          "timeoutMs": {
+            "description": "Wall-clock budget (default 30000),…",
+            "type": "integer"
           },
           "typeFilter": {
             "type": "string"
@@ -4341,12 +5599,24 @@
             ],
             "type": "string"
           },
+          "entityKey": {
+            "description": "audit_object: object entity key.",
+            "type": "string"
+          },
+          "guid": {
+            "description": "audit_object: object GUID.",
+            "type": "string"
+          },
           "kb": {
             "description": "KB alias.",
             "type": "string"
           },
           "name": {
             "description": "audit_object: object name.",
+            "type": "string"
+          },
+          "path": {
+            "description": "audit_object: object path.",
             "type": "string"
           },
           "type": {
@@ -4463,8 +5733,16 @@
             ],
             "type": "string"
           },
+          "after": {
+            "description": "move_attribute: place attribute after…",
+            "type": "string"
+          },
           "attribute": {
             "description": "move_attribute: existing attribute to…",
+            "type": "string"
+          },
+          "baseVersion": {
+            "description": "Optimistic-concurrency token for…",
             "type": "string"
           },
           "before": {
@@ -4475,6 +5753,10 @@
             "default": false,
             "description": "update_visual/move_attribute/create_ind…",
             "type": "boolean"
+          },
+          "expectedVersion": {
+            "description": "Alias of baseVersion for update_visual;…",
+            "type": "string"
           },
           "itemPath": {
             "description": "get_item_property/set_item_property:…",
@@ -4491,6 +5773,17 @@
             "description": "move_attribute: root (default) or an…",
             "type": "string"
           },
+          "levelPath": {
+            "description": "move_attribute: nested level path, e.g.…",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "module": {
+            "description": "update_visual/move_attribute optional:…",
+            "type": "string"
+          },
           "name": {
             "description": "Object name. update_visual: Transaction…",
             "type": "string"
@@ -4499,12 +5792,29 @@
             "description": "update_visual…",
             "type": "object"
           },
+          "position": {
+            "description": "move_attribute: zero-based final…",
+            "minimum": 0,
+            "type": "integer"
+          },
           "property": {
             "description": "get_item_property/set_item_property:…",
             "type": "string"
           },
+          "rollbackOnFailure": {
+            "default": true,
+            "description": "update_visual, move_attribute and…",
+            "type": "boolean"
+          },
           "type": {
             "description": "Optional object type disambiguator…",
+            "type": "string"
+          },
+          "validationMode": {
+            "description": "Explicitly run the inline Specify pass…",
+            "enum": [
+              "specify"
+            ],
             "type": "string"
           },
           "value": {
@@ -4583,17 +5893,51 @@
             "description": "watch_event: event name to match in…",
             "type": "string"
           },
+          "filterCorrelation": {
+            "description": "logs: filter by correlation/operation…",
+            "type": "string"
+          },
+          "grep": {
+            "description": "logs: substring filter on log lines.",
+            "type": "string"
+          },
           "kb": {
             "description": "KB alias.",
             "type": "string"
+          },
+          "last": {
+            "description": "executions/watch_event: max results.",
+            "type": "integer"
           },
           "message": {
             "description": "friction_append: description of the…",
             "type": "string"
           },
+          "n": {
+            "description": "friction_tail: number of recent lines…",
+            "type": "integer"
+          },
           "path": {
             "description": "profile_*: path to the GeneXus profiler…",
             "type": "string"
+          },
+          "severity": {
+            "description": "friction_append: severity level.",
+            "enum": [
+              "info",
+              "warn",
+              "error",
+              "critical"
+            ],
+            "type": "string"
+          },
+          "since": {
+            "description": "learning_report/logs: ISO-8601 start…",
+            "type": "string"
+          },
+          "tail": {
+            "description": "logs: number of tail lines from…",
+            "type": "integer"
           },
           "target": {
             "description": "executions/watch_event: object name to…",
@@ -4601,6 +5945,14 @@
           },
           "tool": {
             "description": "friction_append: tool name that…",
+            "type": "string"
+          },
+          "top": {
+            "description": "profile_hotspots: top-N hottest…",
+            "type": "integer"
+          },
+          "until": {
+            "description": "learning_report: ISO-8601 end time…",
             "type": "string"
           }
         },
@@ -4686,6 +6038,10 @@
             ],
             "type": "string"
           },
+          "async": {
+            "description": "export|inspect: returns…",
+            "type": "boolean"
+          },
           "confirm": {
             "description": "import with dryRun=false: required.",
             "type": "boolean"
@@ -4697,6 +6053,11 @@
           "file": {
             "description": "inspect/import: absolute .xpz path.",
             "type": "string"
+          },
+          "includeDependencies": {
+            "default": false,
+            "description": "export: compute transitive dependency…",
+            "type": "boolean"
           },
           "kb": {
             "description": "KB alias.",
@@ -4712,6 +6073,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "type": {
+            "description": "export: disambiguate object type.",
+            "type": "string"
           }
         },
         "required": [
@@ -4766,6 +6131,10 @@
             ],
             "type": "string"
           },
+          "async": {
+            "description": "Run as a background job. Result returns…",
+            "type": "boolean"
+          },
           "basedOn": {
             "description": "Domain name, or Attribute:<name> for an…",
             "type": "string"
@@ -4778,20 +6147,68 @@
             "description": "add/modify optional: declare the…",
             "type": "boolean"
           },
+          "dataType": {
+            "description": "modify alias for the replacement type;…",
+            "type": "string"
+          },
+          "decimals": {
+            "description": "add/modify optional: overrides decimals…",
+            "type": "integer"
+          },
+          "description": {
+            "description": "modify: new variable Description (empty…",
+            "type": "string"
+          },
+          "dimensionSizes": {
+            "description": "add/modify optional: positive sizes in…",
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "type": "array"
+          },
+          "dimensions": {
+            "description": "add/modify optional: fixed-size…",
+            "maximum": 2,
+            "minimum": 1,
+            "type": "integer"
+          },
           "dryRun": {
             "default": false,
             "description": "Validate and return the typed diff…",
+            "type": "boolean"
+          },
+          "estimated_seconds": {
+            "description": "When async=true, expected runtime used…",
+            "type": "integer"
+          },
+          "expectedVersion": {
+            "description": "Optimistic-concurrency token for an…",
+            "type": "string"
+          },
+          "includePersistedText": {
+            "description": "Full text; default false.",
             "type": "boolean"
           },
           "kb": {
             "description": "KB alias.",
             "type": "string"
           },
+          "length": {
+            "description": "add/modify optional: overrides the…",
+            "type": "integer"
+          },
           "module": {
             "description": "Module owning objectName. Required to…",
             "type": "string"
           },
           "name": {
+            "type": "string"
+          },
+          "newTypeName": {
+            "description": "modify alias for the replacement type;…",
             "type": "string"
           },
           "objectName": {
@@ -4805,8 +6222,20 @@
             ],
             "type": "string"
           },
+          "rollbackOnFailure": {
+            "default": true,
+            "description": "Object-backed variables always snapshot…",
+            "type": "boolean"
+          },
           "typeName": {
             "description": "Primitive…",
+            "type": "string"
+          },
+          "validationMode": {
+            "description": "Explicitly run the inline Specify pass…",
+            "enum": [
+              "specify"
+            ],
             "type": "string"
           },
           "varName": {
@@ -4959,13 +6388,33 @@
             ],
             "type": "string"
           },
+          "async": {
+            "description": "history_get/list/diff, diff,…",
+            "type": "boolean"
+          },
           "at": {
             "description": "time_travel: ISO-8601 or commit sha.",
             "type": "string"
           },
+          "context": {
+            "description": "blame/history_diff: lines of context.",
+            "type": "integer"
+          },
+          "discard": {
+            "description": "history_restore: true for IDE 'Discard…",
+            "type": "boolean"
+          },
           "dryRun": {
             "description": "history_restore/undo: preview without…",
             "type": "boolean"
+          },
+          "estimated_seconds": {
+            "description": "async=true: expected duration used as…",
+            "type": "integer"
+          },
+          "expectedVersion": {
+            "description": "Required for history_restore of an…",
+            "type": "string"
           },
           "filePath": {
             "description": "blame: absolute or KB-relative file…",
@@ -4974,6 +6423,10 @@
           "kb": {
             "description": "KB alias.",
             "type": "string"
+          },
+          "last": {
+            "description": "undo: default 1, max 20.",
+            "type": "integer"
           },
           "left": {
             "description": "diff: left-side text or snapshot label.",
@@ -4999,8 +6452,16 @@
             "description": "Object part name, e.g. Source, Rules,…",
             "type": "string"
           },
+          "partName": {
+            "description": "Legacy alias for part on history…",
+            "type": "string"
+          },
           "right": {
             "description": "diff: right-side text or snapshot label.",
+            "type": "string"
+          },
+          "snapshot": {
+            "description": "history_restore: snapshot label or path…",
             "type": "string"
           },
           "toVersionId": {
@@ -5105,9 +6566,29 @@
             ],
             "type": "string"
           },
+          "dir": {
+            "description": "Explicit KB directory path override.",
+            "type": "string"
+          },
+          "format": {
+            "default": "xml",
+            "description": "Output format: toon (~40% savings,…",
+            "enum": [
+              "xml",
+              "json",
+              "toon",
+              "mermaid"
+            ],
+            "type": "string"
+          },
           "from": {
             "description": "Source symbol name for path action…",
             "type": "string"
+          },
+          "full": {
+            "default": false,
+            "description": "Bypass token budget clipping and output…",
+            "type": "boolean"
           },
           "kb": {
             "description": "KB alias or directory path (defaults to…",
@@ -5131,6 +6612,10 @@
           "to": {
             "description": "Target symbol name for path action…",
             "type": "string"
+          },
+          "token_budget": {
+            "description": "Maximum token budget cap (default 1200).",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -5165,6 +6650,9 @@
             ],
             "type": "string"
           },
+          "count": {
+            "type": "integer"
+          },
           "spareCount": {
             "type": "integer"
           }
@@ -5187,9 +6675,17 @@
             "description": "KB alias to reload when more than one…",
             "type": "string"
           },
+          "drainTimeoutMs": {
+            "description": "Soft only; default 30000.",
+            "type": "integer"
+          },
           "force": {
             "description": "Bypass drain; gateway kills + respawns.…",
             "type": "boolean"
+          },
+          "kb": {
+            "description": "Alias of alias.",
+            "type": "string"
           },
           "mode": {
             "enum": [
@@ -5269,12 +6765,32 @@
             "description": "Filter attribute name (required for…",
             "type": "string"
           },
+          "caption": {
+            "description": "Display caption for the button…",
+            "type": "string"
+          },
+          "condition": {
+            "description": "Optional condition expression to…",
+            "type": "string"
+          },
           "conditions": {
             "description": "Filter conditions added with the…",
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "default": {
+            "description": "Optional default value expression of…",
+            "type": "string"
+          },
+          "description": {
+            "description": "Optional description of the filter…",
+            "type": "string"
+          },
+          "domain": {
+            "description": "Optional Domain for the filter…",
+            "type": "string"
           },
           "dryRun": {
             "default": false,
@@ -5283,6 +6799,10 @@
           },
           "kb": {
             "description": "KB alias.",
+            "type": "string"
+          },
+          "level": {
+            "description": "Target level name or id in the WorkWith…",
             "type": "string"
           },
           "name": {
@@ -5474,12 +6994,28 @@
             "description": "Action name. add_user_action derives…",
             "type": "string"
           },
+          "after": {
+            "description": "add_table/move_control: place after…",
+            "type": "string"
+          },
           "attribute": {
             "description": "add_grid_attribute/move_grid_column:…",
             "type": "string"
           },
+          "baseVersion": {
+            "description": "Optimistic-concurrency token returned…",
+            "type": "string"
+          },
+          "basicType": {
+            "description": "add_grid_variable: basic type, only…",
+            "type": "string"
+          },
           "before": {
             "description": "move_grid_column/add_grid_variable:…",
+            "type": "string"
+          },
+          "buttonClass": {
+            "description": "add/update: theme button class.",
             "type": "string"
           },
           "callObject": {
@@ -5585,8 +7121,32 @@
             "description": "add_user_action: form-level action…",
             "type": "string"
           },
+          "controlKind": {
+            "description": "move_control: kind of the control when…",
+            "enum": [
+              "textBlock",
+              "variable",
+              "attribute"
+            ],
+            "type": "string"
+          },
           "controlName": {
             "description": "Tab ControlName; move_control: the…",
+            "type": "string"
+          },
+          "controlType": {
+            "description": "replace_web_component_with_user_action:…",
+            "enum": [
+              "DropDownComponent"
+            ],
+            "type": "string"
+          },
+          "deleteAction": {
+            "description": "add_grid: add a UDelete image action to…",
+            "type": "boolean"
+          },
+          "description": {
+            "description": "add/update: tooltip or description.",
             "type": "string"
           },
           "dryRun": {
@@ -5595,6 +7155,25 @@
           },
           "enabledWhen": {
             "description": "Availability condition stored verbatim;…",
+            "type": "string"
+          },
+          "entityKey": {
+            "type": "string"
+          },
+          "expectedVersion": {
+            "description": "Alias for baseVersion.",
+            "type": "string"
+          },
+          "expectedVersions": {
+            "description": "regenerate_derived: token per…",
+            "type": "object"
+          },
+          "fromGroup": {
+            "description": "move_action: source group (optional;…",
+            "type": "string"
+          },
+          "gridName": {
+            "description": "add_grid grid control name. Variable…",
             "type": "string"
           },
           "gridPath": {
@@ -5613,6 +7192,14 @@
             "description": "replace_web_component_with_user_action:…",
             "type": "string"
           },
+          "icon": {
+            "description": "add/update: button icon.",
+            "type": "string"
+          },
+          "includeInPanel": {
+            "description": "add_table: render the table as a panel.",
+            "type": "boolean"
+          },
           "kb": {
             "description": "KB alias.",
             "type": "string"
@@ -5626,6 +7213,16 @@
             ],
             "type": "string"
           },
+          "length": {
+            "description": "add_grid_variable: length, only when…",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "limit": {
+            "description": "Settings nodes per page; offset=0,…",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "description": "Transaction, WebPanel, or…",
             "type": "string"
@@ -5634,12 +7231,29 @@
             "description": "Settings node path returned by…",
             "type": "string"
           },
+          "numberOfColumns": {
+            "description": "add_table: columns of the new table…",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "panelTitle": {
+            "description": "add_table: panel title (implies…",
+            "type": "string"
+          },
           "parameters": {
             "description": "add_user_action with callObject:…",
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "popup": {
+            "description": "add_user_action with callObject: open…",
+            "type": "boolean"
           },
           "position": {
             "description": "add_grid_variable: zero-based column…",
@@ -5656,6 +7270,11 @@
           "property": {
             "description": "Exact SDK property name.",
             "type": "string"
+          },
+          "rollbackOnFailure": {
+            "default": true,
+            "description": "On a failed write or post-save…",
+            "type": "boolean"
           },
           "scope": {
             "description": "regenerate_derived: helpers (default)…",
@@ -5709,6 +7328,14 @@
             "description": "move_action: destination group (created…",
             "type": "string"
           },
+          "trigger": {
+            "description": "DropDownComponent trigger.",
+            "enum": [
+              "Click",
+              "Hover"
+            ],
+            "type": "string"
+          },
           "userActionName": {
             "description": "replace_web_component_with_user_action:…",
             "type": "string"
@@ -5718,6 +7345,23 @@
           },
           "variable": {
             "description": "add_grid_variable: variable (column)…",
+            "type": "string"
+          },
+          "variableReference": {
+            "description": "Deprecated, optional: the column is…",
+            "type": "string"
+          },
+          "versionToken": {
+            "description": "Backward-compatible alias for…",
+            "type": "string"
+          },
+          "webComponentLoad": {
+            "description": "DropDownComponent load timing.",
+            "enum": [
+              "On Web Panel load",
+              "On first click",
+              "On every click"
+            ],
             "type": "string"
           }
         },
