@@ -185,7 +185,7 @@ namespace GxMcp.Shared
         {
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "/nologo /verbosity:normal /t:RunTests \"{0}\" \"/p:KBPath={1}\" \"/p:TestObjects={2}\" \"/p:JUnitTestFilePath={3}\"",
+                "/nologo /verbosity:normal /t:RunTests \"{0}\" \"/p:KBPath={1}\" \"/p:TestObjects={2}\" \"/p:JUnitTestFilePath={3}\" \"/p:ResultsFile={3}.source.xml\"",
                 gxTestProject, kbPath, target.Replace(',', ';'), reportPath);
         }
 

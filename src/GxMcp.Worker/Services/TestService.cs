@@ -138,6 +138,7 @@ namespace GxMcp.Worker.Services
                     finally
                     {
                         if (File.Exists(reportPath)) File.Delete(reportPath);
+                        if (File.Exists(reportPath + ".source.xml")) File.Delete(reportPath + ".source.xml");
                     }
                 }
 

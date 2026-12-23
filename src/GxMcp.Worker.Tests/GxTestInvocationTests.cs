@@ -45,6 +45,7 @@ namespace GxMcp.Worker.Tests
             Assert.Contains("\"/p:KBPath=C:\\KBs\\KbTeste\"", args);
             Assert.Contains("\"/p:TestObjects=TestA;TestB\"", args);
             Assert.Contains("\"/p:JUnitTestFilePath=C:\\Temp\\run.xml\"", args);
+            Assert.Contains("\"/p:ResultsFile=C:\\Temp\\run.xml.source.xml\"", args);
         }
 
         [Fact]
