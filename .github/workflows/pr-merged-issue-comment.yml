@@ -16,13 +16,15 @@ on:
   pull_request:
     types: [closed]
 
-permissions:
-  issues: write
+permissions: {}
 
 jobs:
   comment:
     if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
     steps:
       - name: Comment on referenced issues
         env:
