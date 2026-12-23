@@ -110,9 +110,9 @@ namespace GxMcp.Gateway.Tests
 
                 var results = GxTestSupport.ParseResults(
                     new[] { "TestPass", "TestFail", "TestError", "TestSkip" },
-                    stdout: "MSBuild output",
+                    stdout: "UnitTest 'TestPass' ... FAILED: stale text\nUnitTest 'TestFail' ... PASSED",
                     stderr: string.Empty,
-                    exitCode: 1,
+                    exitCode: 0,
                     elapsedMs: 2000,
                     reportFiles: new[] { reportPath });
 
@@ -170,7 +170,7 @@ namespace GxMcp.Gateway.Tests
                     new[] { "CalcTaxTest", "CalcDiscountTest" },
                     stdout,
                     stderr: string.Empty,
-                    exitCode: 1,
+                    exitCode: 0,
                     elapsedMs: 300,
                     reportFiles: new[] { corruptXml });
 
@@ -189,7 +189,7 @@ namespace GxMcp.Gateway.Tests
         }
 
         [Fact]
-        public void ParseResults_falls_back_to_coarse_msbuild_status_when_no_structured_artifacts_exist()
+        public void ParseResults_requires_individual_results_and_a_successful_exit()
         {
             var passed = GxTestSupport.ParseResults(
                 new[] { "LegacyTest" },
@@ -200,12 +200,17 @@ namespace GxMcp.Gateway.Tests
                 reportFiles: null);
 
             Assert.Single(passed);
-            Assert.Equal("passed", passed[0].Status);
+            Assert.Equal("errored", passed[0].Status);
             Assert.Equal(500, passed[0].DurationMs);
-            Assert.Null(passed[0].Message);
+            Assert.Contains("No individual result", passed[0].Message);
 
             var envelope = GxTestSupport.BuildStructuredResponse(passed, "Tests execution succeeded", "", 1, 500);
-            Assert.Equal("Success", envelope["status"]?.ToString());
+            Assert.Equal("Failed", envelope["status"]?.ToString());
+
+            var nonzero = GxTestSupport.ParseResults(
+                new[] { "TestA", "TestB" }, "UnitTest 'TestA' ... PASSED\nPassed: 1", "", 1, 100);
+            Assert.All(nonzero, result => Assert.NotEqual("passed", result.Status));
+            Assert.Contains("No individual result", nonzero[1].Message);
 
             var failed = GxTestSupport.ParseResults(
                 new[] { "LegacyFail" },
@@ -216,7 +221,7 @@ namespace GxMcp.Gateway.Tests
                 reportFiles: null);
 
             Assert.Single(failed);
-            Assert.Equal("failed", failed[0].Status);
+            Assert.Equal("errored", failed[0].Status);
             Assert.Contains("Assertion failed", failed[0].Message);
         }
     }

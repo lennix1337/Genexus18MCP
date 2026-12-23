@@ -42,7 +42,7 @@ suite("GxTestController - Native Test Explorer", () => {
     assert.deepStrictEqual(extractFolderSegments({ name: "RootTest" }), []);
   });
 
-  test("parseStructuredTestResponse parses per-test statuses, coarse fallback, and GXtestNotInstalled", () => {
+  test("parseStructuredTestResponse requires individual results and reports GXtestNotInstalled", () => {
     const structured = parseStructuredTestResponse(
       {
         status: "Failed",
@@ -64,7 +64,14 @@ suite("GxTestController - Native Test Explorer", () => {
       { status: "Success", output: "Tests execution succeeded" },
       ["LegacyTest"],
     );
-    assert.strictEqual(coarse.results.get("legacytest")?.status, "passed");
+    assert.strictEqual(coarse.results.get("legacytest")?.status, "errored");
+    assert.match(coarse.results.get("legacytest")?.message ?? "", /No individual result/);
+    const partial = parseStructuredTestResponse(
+      { status: "Success", results: [{ name: "TestA", status: "passed" }] },
+      ["TestA", "TestB"],
+    );
+    assert.strictEqual(partial.results.get("testa")?.status, "passed");
+    assert.strictEqual(partial.results.get("testb")?.status, "errored");
 
     const missing = parseStructuredTestResponse(
       {
@@ -159,7 +166,7 @@ suite("GxTestController - Native Test Explorer", () => {
       assert.strictEqual(tool, "genexus_test");
       mcpCalls.push(args);
       const targets: string[] = Array.isArray(args.targets) ? args.targets : [args.name];
-      // Cancel right after the first batch completes so remaining batches are skipped
+      // Cancel before the response is delivered, so no test is marked passed.
       if (mcpCalls.length === 1) {
         cts.cancel();
       }
@@ -191,9 +198,9 @@ suite("GxTestController - Native Test Explorer", () => {
       assert.strictEqual(mcpCalls.length, 1, "Must stop remaining batches once cancelled");
       assert.strictEqual(summary.cancelled, true);
       assert.strictEqual(summary.total, 12);
-      assert.strictEqual(summary.failed, 1);
-      assert.ok(summary.passed > 0, "Expected passed tests from first batch");
-      assert.ok(summary.skipped > 0, "Expected remaining batch tests marked skipped");
+      assert.strictEqual(summary.failed, 0);
+      assert.strictEqual(summary.passed, 0);
+      assert.strictEqual(summary.skipped, summary.total);
       assert.strictEqual(
         summary.passed + summary.failed + summary.errored + summary.skipped,
         summary.total,

@@ -38,12 +38,13 @@ namespace GxMcp.Worker.Tests
         [Fact]
         public void The_tests_run_through_the_RunTests_target_with_a_semicolon_list()
         {
-            string args = TestService.BuildGxTestArguments(@"C:\GX\GXtest.msbuild", @"C:\KBs\KbTeste", "TestA,TestB");
+            string args = TestService.BuildGxTestArguments(@"C:\GX\GXtest.msbuild", @"C:\KBs\KbTeste", "TestA,TestB", @"C:\Temp\run.xml");
 
             Assert.Contains("/t:RunTests", args);
             Assert.Contains("\"C:\\GX\\GXtest.msbuild\"", args);
             Assert.Contains("\"/p:KBPath=C:\\KBs\\KbTeste\"", args);
             Assert.Contains("\"/p:TestObjects=TestA;TestB\"", args);
+            Assert.Contains("\"/p:JUnitTestFilePath=C:\\Temp\\run.xml\"", args);
         }
 
         [Fact]

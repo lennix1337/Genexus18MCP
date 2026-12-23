@@ -226,20 +226,14 @@ export function parseStructuredTestResponse(
     }
   }
 
-  // Coarse fallback for any requested target not present in structured results
-  const coarsePassed = response?.status === "Success" && !response?.isError && !response?.error;
-  const fallbackMessage = coarsePassed
-    ? undefined
-    : (typeof response?.error === "string" && response.error) ||
-      (typeof response?.message === "string" && response.message) ||
-      (outputText ? outputText.split(/\r?\n/).slice(-5).join("\n") : "Test failed. Check GXtest output.");
+  const fallbackMessage = "No individual result returned for this test.";
 
   for (const name of requestedNames) {
     const key = name.toLowerCase();
     if (!results.has(key)) {
       results.set(key, {
         name,
-        status: coarsePassed ? "passed" : "failed",
+        status: "errored",
         durationMs: 0,
         message: fallbackMessage,
       });
@@ -643,6 +637,13 @@ export class GxTestController implements vscode.Disposable {
               summary.errored++;
             }
             continue;
+          }
+
+          if (token.isCancellationRequested) {
+            summary.cancelled = true;
+            this.markRemainingSkipped(run, batches.slice(batchIndex), summary);
+            writeOutput("[GXtest] Test run cancelled.");
+            break;
           }
 
           const parsed = parseStructuredTestResponse(response, targetNames);

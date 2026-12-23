@@ -90,13 +90,13 @@ namespace GxMcp.Worker.Services
                     // batch target list is validated by IsSafeTestTarget, so it is safe as a property.
                     Logger.Info(string.Format("Running GXtest via MSBuild for {0}...", batchTargetArg));
 
-                    DateTime batchStartUtc = DateTime.UtcNow;
+                    string reportPath = Path.Combine(Path.GetTempPath(), "gxmcp-gxtest-" + Guid.NewGuid().ToString("N") + ".xml");
                     var batchStopwatch = Stopwatch.StartNew();
 
                     var startInfo = new ProcessStartInfo
                     {
                         FileName = msbuildPath,
-                        Arguments = BuildGxTestArguments(gxTestProject, kbPath, batchTargetArg),
+                        Arguments = BuildGxTestArguments(gxTestProject, kbPath, batchTargetArg, reportPath),
                         WorkingDirectory = gxPath,
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,
@@ -104,35 +104,41 @@ namespace GxMcp.Worker.Services
                         CreateNoWindow = true
                     };
 
-                    string stdout;
-                    string stderr;
-                    int exitCode;
-                    using (var process = Process.Start(startInfo))
+                    try
                     {
-                        var stderrTask = Task.Run(() => process.StandardError.ReadToEnd());
-                        stdout = process.StandardOutput.ReadToEnd();
-                        stderr = stderrTask.GetAwaiter().GetResult();
-                        process.WaitForExit();
-                        exitCode = process.ExitCode;
+                        string stdout;
+                        string stderr;
+                        int exitCode;
+                        using (var process = Process.Start(startInfo))
+                        {
+                            var stderrTask = Task.Run(() => process.StandardError.ReadToEnd());
+                            stdout = process.StandardOutput.ReadToEnd();
+                            stderr = stderrTask.GetAwaiter().GetResult();
+                            process.WaitForExit();
+                            exitCode = process.ExitCode;
+                        }
+
+                        batchStopwatch.Stop();
+
+                        if (combinedStdout.Length > 0 && !string.IsNullOrEmpty(stdout)) combinedStdout.AppendLine();
+                        combinedStdout.Append(stdout);
+
+                        if (combinedStderr.Length > 0 && !string.IsNullOrEmpty(stderr)) combinedStderr.AppendLine();
+                        combinedStderr.Append(stderr);
+
+                        var batchResults = GxTestSupport.ParseResults(
+                            batch,
+                            stdout,
+                            stderr,
+                            exitCode,
+                            batchStopwatch.ElapsedMilliseconds,
+                            new[] { reportPath });
+                        allResults.AddRange(batchResults);
                     }
-
-                    batchStopwatch.Stop();
-
-                    if (combinedStdout.Length > 0 && !string.IsNullOrEmpty(stdout)) combinedStdout.AppendLine();
-                    combinedStdout.Append(stdout);
-
-                    if (combinedStderr.Length > 0 && !string.IsNullOrEmpty(stderr)) combinedStderr.AppendLine();
-                    combinedStderr.Append(stderr);
-
-                    var reportFiles = DiscoverRecentReportFiles(kbPath, batchStartUtc);
-                    var batchResults = GxTestSupport.ParseResults(
-                        batch,
-                        stdout,
-                        stderr,
-                        exitCode,
-                        batchStopwatch.ElapsedMilliseconds,
-                        reportFiles);
-                    allResults.AddRange(batchResults);
+                    finally
+                    {
+                        if (File.Exists(reportPath)) File.Delete(reportPath);
+                    }
                 }
 
                 totalStopwatch.Stop();
@@ -153,41 +159,6 @@ namespace GxMcp.Worker.Services
             }
         }
 
-        private static IReadOnlyList<string> DiscoverRecentReportFiles(string kbPath, DateTime sinceUtc)
-        {
-            var found = new List<string>();
-            if (string.IsNullOrWhiteSpace(kbPath)) return found;
-
-            try
-            {
-                string resultsDir = Path.Combine(kbPath, "TestResults");
-                if (!Directory.Exists(resultsDir)) return found;
-
-                DateTime threshold = sinceUtc.AddSeconds(-2);
-                foreach (var file in Directory.EnumerateFiles(resultsDir, "*.*", SearchOption.AllDirectories))
-                {
-                    string ext = Path.GetExtension(file) ?? string.Empty;
-                    if (!ext.Equals(".xml", StringComparison.OrdinalIgnoreCase)
-                        && !ext.Equals(".json", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    DateTime lastWriteUtc = File.GetLastWriteTimeUtc(file);
-                    if (lastWriteUtc >= threshold)
-                    {
-                        found.Add(file);
-                    }
-                }
-            }
-            catch
-            {
-                // Defensive: report discovery must never fail the test run.
-            }
-
-            return found;
-        }
-
         /// <summary>The GXtest project a GeneXus install ships, or null when GXtest is not installed.</summary>
         internal static string ResolveGxTestProject(string gxPath)
         {
@@ -196,9 +167,9 @@ namespace GxMcp.Worker.Services
             return File.Exists(project) ? project : null;
         }
 
-        internal static string BuildGxTestArguments(string gxTestProject, string kbPath, string target)
+        internal static string BuildGxTestArguments(string gxTestProject, string kbPath, string target, string reportPath)
         {
-            return GxTestSupport.BuildGxTestArguments(gxTestProject, kbPath, target);
+            return GxTestSupport.BuildGxTestArguments(gxTestProject, kbPath, target, reportPath);
         }
     }
 }

@@ -181,18 +181,12 @@ namespace GxMcp.Shared
             return batches;
         }
 
-        internal static string BuildGxTestArguments(string gxTestProject, string kbPath, string target)
+        internal static string BuildGxTestArguments(string gxTestProject, string kbPath, string target, string reportPath)
         {
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "/nologo /verbosity:normal /t:RunTests \"{0}\" \"/p:KBPath={1}\" \"/p:TestObjects={2}\"",
-                gxTestProject, kbPath, target.Replace(',', ';'));
-        }
-
-        internal static bool IsCoarseSuccess(string? stdout)
-        {
-            if (string.IsNullOrEmpty(stdout)) return false;
-            return stdout!.Contains("Tests execution succeeded") || stdout.Contains("Passed: 1");
+                "/nologo /verbosity:normal /t:RunTests \"{0}\" \"/p:KBPath={1}\" \"/p:TestObjects={2}\" \"/p:JUnitTestFilePath={3}\"",
+                gxTestProject, kbPath, target.Replace(',', ';'), reportPath);
         }
 
         internal static IReadOnlyList<GxTestResultEntry> ParseResults(
@@ -248,7 +242,6 @@ namespace GxMcp.Shared
             }
 
             var results = new List<GxTestResultEntry>();
-            bool coarseSuccess = IsCoarseSuccess(stdout);
             string? fallbackFailure = ExtractFallbackFailureMessage(stdout, stderr, exitCode);
             long fallbackDuration = requestedTargets.Count > 0 && elapsedMs > 0
                 ? Math.Max(0, elapsedMs / requestedTargets.Count)
@@ -263,9 +256,9 @@ namespace GxMcp.Shared
                     results.Add(new GxTestResultEntry
                     {
                         Name = target,
-                        Status = NormalizeStatus(found.Status),
+                        Status = exitCode != 0 && NormalizeStatus(found.Status) == StatusPassed ? StatusErrored : NormalizeStatus(found.Status),
                         DurationMs = found.DurationMs >= 0 ? found.DurationMs : 0,
-                        Message = found.Message
+                        Message = exitCode != 0 && NormalizeStatus(found.Status) == StatusPassed ? fallbackFailure : found.Message
                     });
                 }
                 else
@@ -273,9 +266,9 @@ namespace GxMcp.Shared
                     results.Add(new GxTestResultEntry
                     {
                         Name = target,
-                        Status = coarseSuccess ? StatusPassed : (exitCode != 0 && !string.IsNullOrWhiteSpace(stderr) ? StatusErrored : StatusFailed),
+                        Status = StatusErrored,
                         DurationMs = fallbackDuration,
-                        Message = coarseSuccess ? null : fallbackFailure
+                        Message = "No individual result returned for this test. " + fallbackFailure
                     });
                 }
             }
@@ -285,6 +278,11 @@ namespace GxMcp.Shared
             {
                 if (!matchedKeys.Contains(kvp.Key))
                 {
+                    if (exitCode != 0 && NormalizeStatus(kvp.Value.Status) == StatusPassed)
+                    {
+                        kvp.Value.Status = StatusErrored;
+                        kvp.Value.Message = fallbackFailure;
+                    }
                     results.Add(kvp.Value);
                 }
             }
