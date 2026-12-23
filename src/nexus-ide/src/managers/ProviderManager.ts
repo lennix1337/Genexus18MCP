@@ -15,6 +15,7 @@ import { GxCodeLensProvider } from "../codeLensProvider";
 import { GxReferenceProvider } from "../referenceProvider";
 import { GxCallHierarchyProvider } from "../callHierarchyProvider";
 import { GxInlayHintsProvider } from "../inlayHintsProvider";
+import { GxFoldingRangeProvider } from "../foldingRangeProvider";
 import {
   AUTO_FIX_PREVIEW_SCHEME,
   AiAutoFixPreviewProvider,
@@ -106,6 +107,10 @@ export class ProviderManager {
         this.inlayHintsProvider,
       ),
       this.inlayHintsProvider,
+      vscode.languages.registerFoldingRangeProvider(
+        "genexus",
+        new GxFoldingRangeProvider(),
+      ),
     );
 
     this.registerHistoryProvider();
