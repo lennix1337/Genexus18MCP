@@ -222,7 +222,7 @@ namespace GxMcp.Shared
                         {
                             if (!string.IsNullOrWhiteSpace(entry.Name))
                             {
-                                parsedByName[entry.Name] = entry;
+                                AddOrAggregate(parsedByName, entry);
                             }
                         }
                     }
@@ -250,6 +250,7 @@ namespace GxMcp.Shared
             var matchedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var target in requestedTargets)
             {
+                matchedKeys.Add(target);
                 if (TryFindParsedEntry(parsedByName, target, out var found) && found != null)
                 {
                     matchedKeys.Add(found.Name);
@@ -305,21 +306,17 @@ namespace GxMcp.Shared
                 if (string.IsNullOrWhiteSpace(name)) continue;
 
                 long durationMs = ParseDurationMs((string?)tc.Attribute("time") ?? (string?)tc.Attribute("duration") ?? (string?)tc.Attribute("elapsedTime"), defaultSeconds: true);
-                var failure = tc.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("failure", StringComparison.OrdinalIgnoreCase));
-                var error = tc.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("error", StringComparison.OrdinalIgnoreCase));
+                var failures = tc.Elements().Where(e => e.Name.LocalName.Equals("failure", StringComparison.OrdinalIgnoreCase)).ToList();
+                var errors = tc.Elements().Where(e => e.Name.LocalName.Equals("error", StringComparison.OrdinalIgnoreCase)).ToList();
                 var skipped = tc.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("skipped", StringComparison.OrdinalIgnoreCase));
 
                 string status;
                 string? message = null;
-                if (error != null)
+                if (errors.Count > 0 || failures.Count > 0)
                 {
-                    status = StatusErrored;
-                    message = CombineMessage((string?)error.Attribute("message"), error.Value);
-                }
-                else if (failure != null)
-                {
-                    status = StatusFailed;
-                    message = CombineMessage((string?)failure.Attribute("message"), failure.Value);
+                    status = errors.Count > 0 ? StatusErrored : StatusFailed;
+                    foreach (var detail in errors.Concat(failures))
+                        message = CombineMessage(message, CombineMessage((string?)detail.Attribute("message"), detail.Value));
                 }
                 else if (skipped != null)
                 {
@@ -459,13 +456,13 @@ namespace GxMcp.Shared
                 long durationMs = ParseMatchedDuration(match.Groups["dur"].Value, match.Groups["unit"].Value);
                 string? msg = match.Groups["msg"].Success ? match.Groups["msg"].Value.Trim() : null;
 
-                entries[name] = new GxTestResultEntry
+                AddOrAggregate(entries, new GxTestResultEntry
                 {
                     Name = name,
                     Status = status,
                     DurationMs = durationMs,
                     Message = status == StatusPassed || string.IsNullOrWhiteSpace(msg) ? null : msg
-                };
+                });
             }
 
             return entries.Values.ToList();
@@ -550,28 +547,48 @@ namespace GxMcp.Shared
             }
         }
 
+        private static void AddOrAggregate(Dictionary<string, GxTestResultEntry> entries, GxTestResultEntry incoming)
+        {
+            if (!entries.TryGetValue(incoming.Name, out var existing))
+            {
+                entries.Add(incoming.Name, incoming);
+                return;
+            }
+
+            if (StatusRank(incoming.Status) > StatusRank(existing.Status))
+                existing.Status = NormalizeStatus(incoming.Status);
+            existing.DurationMs = existing.DurationMs > long.MaxValue - incoming.DurationMs
+                ? long.MaxValue : existing.DurationMs + incoming.DurationMs;
+            existing.Message = CombineMessage(existing.Message, incoming.Message);
+        }
+
+        private static int StatusRank(string status)
+        {
+            switch (NormalizeStatus(status))
+            {
+                case StatusErrored: return 3;
+                case StatusFailed: return 2;
+                case StatusSkipped: return 1;
+                default: return 0;
+            }
+        }
+
         private static bool TryFindParsedEntry(
             Dictionary<string, GxTestResultEntry> parsedByName,
             string target,
             out GxTestResultEntry? entry)
         {
-            if (parsedByName.TryGetValue(target, out entry)) return true;
+            if (target.IndexOf('.') >= 0 && parsedByName.TryGetValue(target, out entry)) return true;
 
-            // Match qualified names like "Module.TestName" against "TestName"
-            int dot = target.LastIndexOf('.');
-            if (dot >= 0 && dot + 1 < target.Length)
+            string shortName = target.Substring(target.LastIndexOf('.') + 1);
+            var matches = parsedByName.Where(kvp =>
+                string.Equals(kvp.Key, shortName, StringComparison.OrdinalIgnoreCase)
+                || kvp.Key.EndsWith("." + shortName, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count == 1 && (target.IndexOf('.') < 0
+                || string.Equals(matches[0].Key, shortName, StringComparison.OrdinalIgnoreCase)))
             {
-                string shortName = target.Substring(dot + 1);
-                if (parsedByName.TryGetValue(shortName, out entry)) return true;
-            }
-
-            foreach (var kvp in parsedByName)
-            {
-                if (kvp.Key.EndsWith("." + target, StringComparison.OrdinalIgnoreCase))
-                {
-                    entry = kvp.Value;
-                    return true;
-                }
+                entry = matches[0].Value;
+                return true;
             }
 
             entry = null;

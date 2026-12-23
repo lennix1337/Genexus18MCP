@@ -222,7 +222,15 @@ export function parseStructuredTestResponse(
         typeof entry.message === "string" && entry.message.trim().length > 0
           ? entry.message.trim()
           : undefined;
-      results.set(name.toLowerCase(), { name, status, durationMs, message });
+      const key = name.toLowerCase();
+      const previous = results.get(key);
+      const rank: Record<GxTestResultStatus, number> = { passed: 0, skipped: 1, failed: 2, errored: 3 };
+      results.set(key, previous ? {
+        name: previous.name,
+        status: rank[status] > rank[previous.status] ? status : previous.status,
+        durationMs: previous.durationMs + durationMs,
+        message: [previous.message, message].filter(Boolean).join("\n") || undefined,
+      } : { name, status, durationMs, message });
     }
   }
 

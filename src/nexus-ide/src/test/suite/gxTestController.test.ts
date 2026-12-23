@@ -60,6 +60,15 @@ suite("GxTestController - Native Test Explorer", () => {
     assert.strictEqual(structured.results.get("testb")?.status, "failed");
     assert.strictEqual(structured.results.get("testb")?.message, "Expected 10 got 5");
 
+    const duplicates = parseStructuredTestResponse({ results: [
+      { name: "TestA", status: "failed", durationMs: 5, message: "first" },
+      { name: "testa", status: "errored", durationMs: 7, message: "second" },
+      { name: "TestA", status: "passed", durationMs: 11 },
+    ] }, ["TestA"]);
+    assert.deepStrictEqual(duplicates.results.get("testa"), {
+      name: "TestA", status: "errored", durationMs: 23, message: "first\nsecond",
+    });
+
     const coarse = parseStructuredTestResponse(
       { status: "Success", output: "Tests execution succeeded" },
       ["LegacyTest"],

@@ -142,6 +142,25 @@ namespace GxMcp.Gateway.Tests
                 Assert.Equal(1, envelope["summary"]?["failed"]?.Value<int>());
                 Assert.Equal(1, envelope["summary"]?["errored"]?.Value<int>());
                 Assert.Equal(1, envelope["summary"]?["skipped"]?.Value<int>());
+
+                File.WriteAllText(reportPath, @"<testsuites><testsuite name=""Standalone test results"">
+  <testcase name=""Repeated"" time=""0.1""><failure message=""first"" /></testcase>
+  <testcase name=""Repeated"" time=""0.2""><error message=""second"" /></testcase>
+  <testcase name=""Repeated"" time=""0.3"" status=""OK"" />
+  <testcase name=""Skipped"" time=""0.1""><skipped /></testcase>
+  <testcase name=""Skipped"" time=""0.2"" status=""OK"" />
+  <testcase name=""A.Shared"" status=""OK"" />
+  <testcase name=""B.Shared"" status=""OK"" />
+</testsuite></testsuites>");
+                var duplicates = GxTestSupport.ParseResults(
+                    new[] { "Repeated", "Skipped", "Shared" }, "", "", 0, 0, new[] { reportPath });
+                Assert.Equal("errored", duplicates[0].Status);
+                Assert.Equal(600, duplicates[0].DurationMs);
+                Assert.Contains("first", duplicates[0].Message);
+                Assert.Contains("second", duplicates[0].Message);
+                Assert.Equal("skipped", duplicates[1].Status);
+                Assert.Equal(300, duplicates[1].DurationMs);
+                Assert.Equal("errored", duplicates[2].Status);
             }
             finally
             {
@@ -181,6 +200,14 @@ namespace GxMcp.Gateway.Tests
                 Assert.Equal("failed", results[1].Status);
                 Assert.Equal(45, results[1].DurationMs);
                 Assert.Equal("Expected 20 got 15", results[1].Message);
+
+                var repeated = GxTestSupport.ParseResults(new[] { "CalcTaxTest" },
+                    "UnitTest 'CalcTaxTest' ... FAILED (45 ms): failure\nUnitTest 'CalcTaxTest' ... PASSED (180 ms)",
+                    "", 0, 225);
+                Assert.Single(repeated);
+                Assert.Equal("failed", repeated[0].Status);
+                Assert.Equal(225, repeated[0].DurationMs);
+                Assert.Equal("failure", repeated[0].Message);
             }
             finally
             {
