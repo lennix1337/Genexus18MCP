@@ -23,7 +23,7 @@ const OPEN_PATTERNS: ReadonlyArray<{ kind: BlockKind; regex: RegExp }> = [
   { kind: "sub", regex: /^sub\b/i },
   { kind: "for", regex: /^for\s+each\b/i },
   { kind: "for", regex: /^for\b(?!\s*\()/i },
-  { kind: "if", regex: /^if\b(?!\s*\()/i },
+  { kind: "if", regex: /^if\b/i },
   { kind: "docase", regex: /^do\s+case\b/i },
   { kind: "dowhile", regex: /^do\s+while\b/i },
   { kind: "new", regex: /^new\b(?!\s*\()/i },
