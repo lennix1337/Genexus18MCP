@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using GxMcp.Common.SharedHost;
 using Newtonsoft.Json;
 
 namespace GxMcp.Gateway
@@ -110,6 +111,9 @@ namespace GxMcp.Gateway
                 }
                 else
                 {
+                    // The record on disk may come from an earlier process that had this PID. Its start time
+                    // would make other gateways treat this live master as dead, so always publish our own.
+                    current.ProcessStartTimeUtcTicks = GetCurrentProcessStartTimeUtcTicks();
                     current.UpdatedUtc = DateTime.UtcNow;
                 }
 
@@ -152,8 +156,30 @@ namespace GxMcp.Gateway
                 return false;
             }
 
-            return IsProcessAlive(lease.ProcessId);
+            return IsProcessAlive(lease.ProcessId) && IsRecordedProcess(lease);
         }
+
+        // Windows reuses PIDs quickly, so a live PID alone does not prove that the gateway which wrote the
+        // lease is still running: the start time has to match too. A lease without a start time (written by an
+        // older version) and a live process whose start time cannot be read keep the PID-only answer, because
+        // taking over from a live master is worse than waiting for the lease to go stale.
+        private static bool IsRecordedProcess(GatewayLeaseRecord lease)
+        {
+            if (lease.ProcessStartTimeUtcTicks <= 0) return true;
+
+            var probe = new ProcessIdentity().Probe(lease.ProcessId);
+            return probe.Status switch
+            {
+                ProcessProbeStatus.NotRunning => false,
+                ProcessProbeStatus.Running =>
+                    SharedHostRecordClassifier.SameMillisecond(lease.ProcessStartTimeUtcTicks, probe.StartTimeUtcTicks),
+                _ => true
+            };
+        }
+
+        // Zero when unreadable, which other gateways handle as a lease without a start time.
+        private static long GetCurrentProcessStartTimeUtcTicks() =>
+            new ProcessIdentity().Probe(Environment.ProcessId).StartTimeUtcTicks;
 
         internal static bool IsProcessAlive(int processId)
         {
@@ -183,6 +209,7 @@ namespace GxMcp.Gateway
             {
                 InstanceKey = instanceKey,
                 ProcessId = Environment.ProcessId,
+                ProcessStartTimeUtcTicks = GetCurrentProcessStartTimeUtcTicks(),
                 HttpPort = config.Server?.HttpPort ?? 0,
                 KBPath = kbPath,
                 ProgramDir = programDir,
@@ -383,6 +410,10 @@ namespace GxMcp.Gateway
 
         [JsonProperty("processId")]
         public int ProcessId { get; set; }
+
+        // Zero in leases written before this field existed: those are still judged by PID alone.
+        [JsonProperty("processStartTimeUtcTicks")]
+        public long ProcessStartTimeUtcTicks { get; set; }
 
         [JsonProperty("httpPort")]
         public int HttpPort { get; set; }
