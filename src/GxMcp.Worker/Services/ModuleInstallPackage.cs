@@ -139,7 +139,9 @@ namespace GxMcp.Worker.Services
                 visiting.Add(key);
                 foreach (var dep in package.Metadata.Dependencies)
                 {
-                    var child = Resolve(new[] { Path.GetDirectoryName(package.FilePath), modules }, dep.Name, dep.Version, dep.MinimumVersion, dep.MaximumVersion, warnings);
+                    // A declared range governs; Version is then the release the package was built against.
+                    bool ranged = !string.IsNullOrEmpty(dep.MinimumVersion) || !string.IsNullOrEmpty(dep.MaximumVersion);
+                    var child = Resolve(new[] { Path.GetDirectoryName(package.FilePath), modules }, dep.Name, ranged ? null : dep.Version, dep.MinimumVersion, dep.MaximumVersion, warnings);
                     if (ParseGuid(child.Metadata.ID) != dep.Guid) Fail("ModuleDependencyConflict", "A dependency package has a different identity.");
                     visit(child);
                 }
