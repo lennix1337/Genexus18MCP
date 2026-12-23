@@ -2,8 +2,7 @@
 
 ## Unreleased
 
-<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / - **`genexus_module` `action=install` no longer fails when the package is already in the SDK module cache.** The Worker held the cached `.opc` open while the SDK deleted and recopied it, so the SDK's cache upload returned null and the install stopped with `ModuleCacheStagingFailed`.
-`### Internal`
+<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / `### Internal`
      subsection of THIS `## Unreleased` section, not under a published `## v...` heading. -->
 
 ### Added
@@ -35,6 +34,7 @@
 
 ### Fixed
 
+- **`genexus_module` `action=install` no longer fails when the package is already in the SDK module cache.** The Worker held the cached `.opc` open while the SDK deleted and recopied it, so the SDK's cache upload returned null and the install stopped with `ModuleCacheStagingFailed`.
 - **`genexus_module` `action=install` accepts a newer dependency when the package declares a version range.** A dependency's `Version` was required exactly even with `MinimumVersion`, so GXtest 4.18.8 (GeneXus 4.8.4 or later) failed with `ModulePackageNotFound` on an SDK that ships GeneXus 4.10.
 - **Bounded `ImpactAnalyzer` BFS expansion and capped per-request SDK caller fallbacks in `GraphToolsService`.** `ImpactAnalyzer.Analyze` now stops expanding as soon as `TruncatedByNodes` or depth-boundary `TruncatedByDepth` is reached and passes a depth-boundary signal so frontier checks stay index-only. `CallerGraphService.TryGetCallers` now classifies lookup results as `Found`, `EmptyEnriched`, `EmptyUnenriched`, `Ambiguous`, or `Unindexed` (leaving `GetCallers` unchanged), letting `GraphToolsService.RunImpact` skip synchronous SDK fallbacks on depth-boundary leaves, non-root ambiguous bare names (reporting `fieldTrust: "partial:ambiguous"` when skipped), and non-root enriched zero-caller entries while preserving root-node SDK fallback using the resolved root object type (covering homonymous Transaction/Table pairs). `GraphToolsService.TryGetSdkCallers` now accepts an optional object type filter, deduplicates `r.From` keys before calling `kb.DesignModel.Objects.Get`, and deduplicates caller names via a case-insensitive `HashSet<string>`, and `RunImpact` memoizes SDK fallback lookups per request with a cap of `MaxSdkFallbackNodesPerRequest = 10` nodes that reports `fieldTrust: "partial:sdk-fallback-capped"` and a coverage note when hit.
 - **Nexus IDE webview retry buttons and Portuguese error states now satisfy WCAG 2.2 SC 2.5.3 (Label in Name) and SC 3.1.2 (Language of Parts).** Aligned `#btn-retry-save` in `StructureView` (`Retry Save for structure`) and `#btn-retry-render` in `DiagramView` (`Retry Render for diagram`) so each `aria-label` starts verbatim with its visible button text; extended `retryableErrorPage` in `webviewHtml.ts` with optional escaped `messageLang` (emitted on `#error-message` when differing from document `lang`) and `retryingLabel` (used for the button text and polite live-region announcement while retrying) while omitting `aria-label` when a custom `retryLabel` is supplied without `retryAriaLabel`; updated `HistoryView` error cards to render `<html lang="pt-BR">` with Portuguese retry labels; and marked Portuguese fallback error messages in `DiagramView` and `LayoutView` with `lang="pt-BR"`.
