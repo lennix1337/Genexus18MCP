@@ -1,20 +1,16 @@
 import * as vscode from "vscode";
-import { GxFileSystemProvider, TYPE_SUFFIX } from "./gxFileSystem";
+import { GxFileSystemProvider } from "./gxFileSystem";
 import { GxUriParser } from "./utils/GxUriParser";
 import { Logger } from "./utils/Logger";
 import { isVariableToken } from "./utils/GxVariableToken";
-import { isAbortError } from "./utils/cancellation";
-
-// Cap on how many direct callers we deep-scan for call-site `fromRanges`.
-// Callers beyond the cap still appear in the tree with object-level `(0, 0)` range.
-const MAX_DEEP_SCAN = 50;
-
-// Keep each batched `genexus_read` at or below the Gateway's `results.Count > 10`
-// array-trimming threshold (matching referenceProvider.ts).
-const BATCH_READ_CHUNK_SIZE = 10;
-
-// Timeout aligned with fetching up to 10 object sources in one batched MCP call.
-const BATCH_READ_TIMEOUT_MS = 30000;
+import { isAbortError, linkCancellationToken } from "./utils/cancellation";
+import {
+  BATCH_READ_TIMEOUT_MS,
+  decodeGxSource,
+  scanGxObjectSourcesInBatches,
+  scanSourceRanges,
+  toGxTargetName,
+} from "./utils/GxSourceBatchScanner";
 
 // Timeout for single-hop `genexus_impact` and `queryObjects` lookups.
 const IMPACT_TIMEOUT_MS = 15000;
@@ -42,10 +38,6 @@ interface LocalBlock {
 interface ImpactAffectedNode {
   name: string;
   type: string;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function stripLineComment(lineText: string): string {
@@ -79,24 +71,6 @@ function mapObjectTypeToSymbolKind(objectType?: string): vscode.SymbolKind {
 
 function zeroRange(): vscode.Range {
   return new vscode.Range(0, 0, 0, 0);
-}
-
-function linkCancellationToken(token?: vscode.CancellationToken): {
-  signal: AbortSignal;
-  dispose: () => void;
-} {
-  const controller = new AbortController();
-  const sub =
-    typeof token?.onCancellationRequested === "function"
-      ? token.onCancellationRequested(() => controller.abort())
-      : undefined;
-  if (token?.isCancellationRequested) {
-    controller.abort();
-  }
-  return {
-    signal: controller.signal,
-    dispose: () => sub?.dispose(),
-  };
 }
 
 export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
@@ -229,42 +203,33 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
       const callers = this.extractAffectedNodes(payload);
       if (callers.length === 0) return [];
 
-      const toScan = callers.slice(0, MAX_DEEP_SCAN);
-      const overflow = callers.slice(MAX_DEEP_SCAN);
-
-      if (overflow.length > 0) {
-        Logger.info(
-          `[Nexus IDE] Call Hierarchy incoming for '${item.name}': ${callers.length} caller(s) found, deep-scanning only the first ${MAX_DEEP_SCAN}. ${overflow.length} caller(s) reported at object-level range only.`,
-        );
-      }
-
-      const incomingCalls: vscode.CallHierarchyIncomingCall[] = [];
-
-      for (let offset = 0; offset < toScan.length; offset += BATCH_READ_CHUNK_SIZE) {
-        if (token?.isCancellationRequested) return [];
-        const chunk = toScan.slice(offset, offset + BATCH_READ_CHUNK_SIZE);
-        const chunkCalls = await this.resolveIncomingChunk(
-          chunk,
-          item.name,
-          signal,
-          token,
-        );
-        if (token?.isCancellationRequested) return [];
-        incomingCalls.push(...chunkCalls);
-      }
+      const scanned = await scanGxObjectSourcesInBatches({
+        provider: this.provider,
+        items: callers,
+        targetName: item.name,
+        signal,
+        token,
+        onOverflow: (totalCount, overflowCount, maxDeepScan) => {
+          Logger.info(
+            `[Nexus IDE] Call Hierarchy incoming for '${item.name}': ${totalCount} caller(s) found, deep-scanning only the first ${maxDeepScan}. ${overflowCount} caller(s) reported at object-level range only.`,
+          );
+        },
+        onChunkError: (chunkSize, error) => {
+          Logger.warn(
+            `[Nexus IDE] Failed to fetch batch source for ${chunkSize} object(s) while resolving Call Hierarchy callers of '${item.name}': ${error}`,
+          );
+        },
+      });
 
       if (token?.isCancellationRequested) return [];
 
-      for (const caller of overflow) {
-        incomingCalls.push(
+      return scanned.map(
+        ({ item: caller, ranges }) =>
           new vscode.CallHierarchyIncomingCall(
             this.toKbCallHierarchyItem(caller),
-            [zeroRange()],
+            ranges,
           ),
-        );
-      }
-
-      return incomingCalls;
+      );
     } catch (e) {
       if (isAbortError(e) || token?.isCancellationRequested) {
         return [];
@@ -312,7 +277,7 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
 
       return callees.map((callee) => {
         const fromRanges = callerSource
-          ? this.scanSourceRanges(callerSource, callee.name)
+          ? scanSourceRanges(callerSource, callee.name)
           : [zeroRange()];
         return new vscode.CallHierarchyOutgoingCall(
           this.toKbCallHierarchyItem(callee),
@@ -768,95 +733,6 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
     );
   }
 
-  private toTargetName(type: string | undefined, name: string): string {
-    return type && TYPE_SUFFIX[type] ? `${type}:${name}` : name;
-  }
-
-  private decodeSource(item: any): string | undefined {
-    if (!item || item.error || typeof item.source !== "string") {
-      return undefined;
-    }
-    return item.isBase64
-      ? Buffer.from(item.source, "base64").toString("utf8")
-      : item.source;
-  }
-
-  private scanSourceRanges(source: string, targetName: string): vscode.Range[] {
-    const lines = source.split(/\r?\n/);
-    const lineRegex = new RegExp(`\\b${escapeRegExp(targetName)}\\b`, "gi");
-    const ranges: vscode.Range[] = [];
-
-    lines.forEach((lineText: string, lineIndex: number) => {
-      lineRegex.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = lineRegex.exec(lineText)) !== null) {
-        const start = new vscode.Position(lineIndex, match.index);
-        const end = new vscode.Position(lineIndex, match.index + match[0].length);
-        ranges.push(new vscode.Range(start, end));
-      }
-    });
-
-    return ranges.length > 0 ? ranges : [zeroRange()];
-  }
-
-  private async resolveIncomingChunk(
-    chunk: ImpactAffectedNode[],
-    calleeName: string,
-    signal: AbortSignal | undefined,
-    token: vscode.CancellationToken,
-  ): Promise<vscode.CallHierarchyIncomingCall[]> {
-    const entries = chunk.map((caller) => ({
-      caller,
-      target: this.toTargetName(caller.type, caller.name),
-      item: this.toKbCallHierarchyItem(caller),
-    }));
-    const targets = entries.map((entry) => entry.target);
-
-    try {
-      const response = await this.provider.callMcpTool(
-        "genexus_read",
-        { targets, part: "Source" },
-        BATCH_READ_TIMEOUT_MS,
-        signal,
-      );
-
-      if (token?.isCancellationRequested) return [];
-
-      const resultsByObject = new Map<string, any>();
-      if (response && Array.isArray(response.results)) {
-        for (const resultItem of response.results) {
-          if (resultItem && typeof resultItem.object === "string") {
-            const key = resultItem.object.toLowerCase();
-            if (!resultsByObject.has(key)) {
-              resultsByObject.set(key, resultItem);
-            }
-          }
-        }
-      }
-
-      return entries.map((entry) => {
-        const readItem =
-          resultsByObject.get(entry.target.toLowerCase()) ??
-          resultsByObject.get(entry.caller.name.toLowerCase());
-        const source = this.decodeSource(readItem);
-        const fromRanges = source
-          ? this.scanSourceRanges(source, calleeName)
-          : [zeroRange()];
-        return new vscode.CallHierarchyIncomingCall(entry.item, fromRanges);
-      });
-    } catch (e) {
-      if (isAbortError(e) || token?.isCancellationRequested) {
-        throw e;
-      }
-      Logger.warn(
-        `[Nexus IDE] Failed to fetch batch source for ${targets.length} object(s) while resolving Call Hierarchy callers of '${calleeName}': ${e}`,
-      );
-      return entries.map(
-        (entry) => new vscode.CallHierarchyIncomingCall(entry.item, [zeroRange()]),
-      );
-    }
-  }
-
   private async loadItemSourceText(
     item: vscode.CallHierarchyItem,
     signal: AbortSignal | undefined,
@@ -871,7 +747,7 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
 
     if (token?.isCancellationRequested) return undefined;
 
-    const target = this.toTargetName(item.detail, item.name);
+    const target = toGxTargetName(item.detail, item.name);
     try {
       const response = await this.provider.callMcpTool(
         "genexus_read",
@@ -882,9 +758,9 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
       if (token?.isCancellationRequested) return undefined;
 
       if (response && Array.isArray(response.results) && response.results.length > 0) {
-        return this.decodeSource(response.results[0]);
+        return decodeGxSource(response.results[0]);
       }
-      return this.decodeSource(response);
+      return decodeGxSource(response);
     } catch (e) {
       if (isAbortError(e) || token?.isCancellationRequested) {
         throw e;
