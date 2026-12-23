@@ -181,12 +181,12 @@ namespace GxMcp.Shared
             return batches;
         }
 
-        internal static string BuildGxTestArguments(string gxTestProject, string kbPath, string target, string reportPath)
+        internal static string BuildGxTestArguments(string gxTestProject, string kbPath, string reportPath)
         {
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "/nologo /verbosity:normal /t:RunTests \"{0}\" \"/p:KBPath={1}\" \"/p:TestObjects={2}\" \"/p:JUnitTestFilePath={3}\" \"/p:ResultsFile={3}.source.xml\"",
-                gxTestProject, kbPath, target.Replace(',', ';'), reportPath);
+                "/nologo /verbosity:normal /t:RunTests \"{0}\" \"/p:KBPath={1}\" \"/p:JUnitTestFilePath={2}\" \"/p:ResultsFile={2}.source.xml\"",
+                gxTestProject, kbPath, reportPath);
         }
 
         internal static IReadOnlyList<GxTestResultEntry> ParseResults(

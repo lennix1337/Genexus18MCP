@@ -87,7 +87,9 @@ namespace GxMcp.Worker.Services
                 {
                     string batchTargetArg = string.Join(";", batch);
                     // GXtest's own project opens the KB and runs RunTests with its defaults; each
-                    // batch target list is validated by IsSafeTestTarget, so it is safe as a property.
+                    // batch target list is validated by IsSafeTestTarget.
+                    // It goes in the environment: a /p: value splits at ';' (MSB1006) and an escaped
+                    // %3B reaches RunTests as one object named "A;B".
                     Logger.Info(string.Format("Running GXtest via MSBuild for {0}...", batchTargetArg));
 
                     string reportPath = Path.Combine(Path.GetTempPath(), "gxmcp-gxtest-" + Guid.NewGuid().ToString("N") + ".xml");
@@ -96,13 +98,14 @@ namespace GxMcp.Worker.Services
                     var startInfo = new ProcessStartInfo
                     {
                         FileName = msbuildPath,
-                        Arguments = BuildGxTestArguments(gxTestProject, kbPath, batchTargetArg, reportPath),
+                        Arguments = BuildGxTestArguments(gxTestProject, kbPath, reportPath),
                         WorkingDirectory = gxPath,
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,
                         UseShellExecute = false,
                         CreateNoWindow = true
                     };
+                    startInfo.EnvironmentVariables["TestObjects"] = batchTargetArg;
 
                     try
                     {
@@ -168,9 +171,9 @@ namespace GxMcp.Worker.Services
             return File.Exists(project) ? project : null;
         }
 
-        internal static string BuildGxTestArguments(string gxTestProject, string kbPath, string target, string reportPath)
+        internal static string BuildGxTestArguments(string gxTestProject, string kbPath, string reportPath)
         {
-            return GxTestSupport.BuildGxTestArguments(gxTestProject, kbPath, target, reportPath);
+            return GxTestSupport.BuildGxTestArguments(gxTestProject, kbPath, reportPath);
         }
     }
 }
