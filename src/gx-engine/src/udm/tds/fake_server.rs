@@ -118,18 +118,23 @@ impl FakeServer {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let name = path.clone();
-        Self::run(format!("np:{path}"), script, move |context| async move {
+        Self::run(format!("np:{path}"), script, move |context| {
+            // Created before `run` returns: a client that finds no pipe fails at once.
             let mut server = ServerOptions::new()
                 .first_pipe_instance(true)
                 .create(&name)
                 .expect("create pipe");
-            while !context.stop.load(Ordering::Relaxed) {
-                if let Ok(Ok(())) =
-                    tokio::time::timeout(Duration::from_millis(20), server.connect()).await
-                {
-                    let connected =
-                        std::mem::replace(&mut server, ServerOptions::new().create(&name).unwrap());
-                    tokio::spawn(context.clone().serve(connected));
+            async move {
+                while !context.stop.load(Ordering::Relaxed) {
+                    if let Ok(Ok(())) =
+                        tokio::time::timeout(Duration::from_millis(20), server.connect()).await
+                    {
+                        let connected = std::mem::replace(
+                            &mut server,
+                            ServerOptions::new().create(&name).unwrap(),
+                        );
+                        tokio::spawn(context.clone().serve(connected));
+                    }
                 }
             }
         })
@@ -164,8 +169,9 @@ impl FakeServer {
                 .build()
                 .expect("fake server runtime");
             runtime.block_on(async move {
+                let serving = accept(context);
                 ready.send(()).expect("test is waiting");
-                accept(context).await
+                serving.await
             });
         });
         listening.recv().expect("fake server started");
