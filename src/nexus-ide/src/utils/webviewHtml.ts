@@ -634,6 +634,9 @@ export function webviewA11yClientScript(): string {
       function ariaLabelAttr(label) {
         return 'aria-label="' + esc(label) + '"';
       }
+      function srOnlySpan(text) {
+        return '<span class="sr-only">' + esc(text) + '</span>';
+      }
       function editableCellAttrs(isEditable, label) {
         if (!isEditable) return '';
         return 'contenteditable="true" role="textbox" ' + ariaLabelAttr(label);
@@ -660,7 +663,7 @@ export function webviewA11yClientScript(): string {
         row.appendChild(valContainer);
         return row;
       }
-      return { esc, ariaLabelAttr, editableCellAttrs, createControlId, createLabeledPropertyRow };
+      return { esc, ariaLabelAttr, srOnlySpan, editableCellAttrs, createControlId, createLabeledPropertyRow };
     })();
   `;
 }

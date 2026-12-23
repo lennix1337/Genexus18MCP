@@ -105,6 +105,15 @@ suite("Webviews - shared accessibility helpers and markup", () => {
       `aria-label="Type for &quot;Customer&lt;Id&gt;&quot;"`,
     );
     assert.strictEqual(
+      a11y.srOnlySpan("Primary key attribute, depth 1: "),
+      `<span class="sr-only">Primary key attribute, depth 1: </span>`,
+    );
+    assert.strictEqual(
+      a11y.srOnlySpan(`<a "b" 'c' &>`),
+      `<span class="sr-only">&lt;a &quot;b&quot; &#39;c&#39; &amp;&gt;</span>`,
+    );
+    assert.strictEqual(a11y.srOnlySpan(null), `<span class="sr-only"></span>`);
+    assert.strictEqual(
       a11y.editableCellAttrs(true, `Name for "Attr"`),
       `contenteditable="true" role="textbox" aria-label="Name for &quot;Attr&quot;"`,
     );
@@ -191,6 +200,210 @@ suite("Webviews - shared accessibility helpers and markup", () => {
       "expected StructureView to measure and observe thead height",
     );
     assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(html), "StructureView must not emit inline handlers");
+  });
+
+  test("StructureView renders visually hidden key, type, and depth semantics and hides indent spacers", () => {
+    const renderStructureHtml = (isReadOnly: boolean, structure: unknown, filterValue?: string): string => {
+      const html = StructureView.getHtml("Invoice", isReadOnly, CSP_SOURCE, NONCE);
+      const scriptMatch = /<script\b[^>]*>([\s\S]*?)<\/script>/i.exec(html);
+      assert.ok(scriptMatch, "expected inline script in StructureView HTML");
+
+      const listenersById = new Map<string, Map<string, Array<(e: any) => void>>>();
+      const elementsById = new Map<string, Record<string, any>>();
+      const makeEl = (id: string) => {
+        const elListeners = new Map<string, Array<(e: any) => void>>();
+        listenersById.set(id, elListeners);
+        const el: Record<string, any> = {
+          id,
+          innerHTML: "",
+          textContent: "",
+          className: "",
+          value: "",
+          hidden: false,
+          style: { setProperty() {}, removeProperty() {} },
+          classList: { toggle() {}, add() {}, remove() {} },
+          contains: () => false,
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus() {},
+          addEventListener(type: string, fn: (e: any) => void) {
+            const list = elListeners.get(type) ?? [];
+            list.push(fn);
+            elListeners.set(type, list);
+          },
+        };
+        elementsById.set(id, el);
+        return el;
+      };
+
+      const contentEl = makeEl("content");
+      const filterInput = makeEl("filter-input");
+      for (const id of [
+        "status",
+        "webview-live-status",
+        "webview-live-alert",
+        "delete-confirm-banner",
+        "delete-confirm-message",
+        "btn-confirm-delete",
+        "btn-cancel-delete",
+        "undo-banner",
+        "undo-banner-message",
+        "btn-undo-delete",
+        "btn-dismiss-undo",
+        "save-error-banner",
+        "save-error-message",
+        "btn-retry-save",
+        "btn-dismiss-error",
+      ]) {
+        makeEl(id);
+      }
+      if (!isReadOnly) {
+        makeEl("btn-add-attr");
+        makeEl("btn-add-level");
+        makeEl("btn-save");
+      }
+
+      const tableContainer = makeEl("table-container");
+      const windowListeners = new Map<string, Array<(e: any) => void>>();
+      const win = {
+        addEventListener(type: string, fn: (e: any) => void) {
+          const list = windowListeners.get(type) ?? [];
+          list.push(fn);
+          windowListeners.set(type, list);
+        },
+      };
+      const doc = {
+        activeElement: null,
+        getElementById: (id: string) => elementsById.get(id) ?? null,
+        querySelector: (selector: string) => (selector === ".table-container" ? tableContainer : null),
+        addEventListener() {},
+      };
+
+      vm.runInNewContext(scriptMatch[1], {
+        window: win,
+        document: doc,
+        console,
+        setTimeout,
+        acquireVsCodeApi: () => ({ postMessage() {} }),
+      });
+
+      for (const fn of windowListeners.get("message") ?? []) {
+        fn({ data: { type: "update", structure } });
+      }
+      if (filterValue !== undefined) {
+        filterInput.value = filterValue;
+        for (const fn of listenersById.get("filter-input")?.get("input") ?? []) {
+          fn({ target: filterInput });
+        }
+      }
+      return String(contentEl.innerHTML);
+    };
+
+    const sampleStructure = {
+      children: [
+        { name: "InvoiceId", type: "Numeric(8)", isKey: true, isLevel: false },
+        { name: "InvoiceDate", type: "Date", isKey: false, isLevel: false },
+        {
+          name: "Lines",
+          isLevel: true,
+          children: [
+            { name: "LineId", type: "Numeric(4)", isKey: true, isLevel: false },
+            { name: "LineAmount", type: "Numeric(10.2)", isKey: false, isLevel: false },
+          ],
+        },
+      ],
+    };
+
+    const readOnlyRows = renderStructureHtml(true, sampleStructure);
+    assert.ok(
+      readOnlyRows.includes(
+        `<span class="sr-only">Primary key attribute, depth 1: </span><span class="editable" data-field="name">InvoiceId</span>`,
+      ),
+      "read-only primary key attribute must announce key status and depth outside [data-field=\"name\"]",
+    );
+    assert.ok(
+      readOnlyRows.includes(
+        `<span class="sr-only">Attribute, depth 1: </span><span class="editable" data-field="name">InvoiceDate</span>`,
+      ),
+      "read-only non-key attribute must announce attribute type and depth",
+    );
+    assert.ok(
+      readOnlyRows.includes(
+        `<span class="sr-only">Level, depth 1: </span><span class="editable" data-field="name">Lines</span>`,
+      ),
+      "level row must announce level type and depth",
+    );
+    assert.ok(
+      readOnlyRows.includes(
+        `<td class="item-name-cell"><span class="indent" aria-hidden="true"></span><span class="icon key-icon" aria-hidden="true">`,
+      ),
+      "nested read-only key row must hide indent spacer and decorative key icon",
+    );
+    assert.ok(
+      readOnlyRows.includes(
+        `<span class="sr-only">Primary key attribute, depth 2: </span><span class="editable" data-field="name">LineId</span>`,
+      ),
+      "nested read-only primary key attribute must announce depth 2",
+    );
+    assert.ok(
+      readOnlyRows.includes(
+        `<span class="sr-only">Attribute, depth 2: </span><span class="editable" data-field="name">LineAmount</span>`,
+      ),
+      "nested read-only attribute must announce depth 2",
+    );
+    assert.ok(
+      !readOnlyRows.includes(`<span class="indent"></span>`),
+      "indent spacers must always carry aria-hidden=\"true\"",
+    );
+
+    const filteredReadOnlyRows = renderStructureHtml(true, sampleStructure, "LineId");
+    assert.ok(
+      !filteredReadOnlyRows.includes(`>Lines<`),
+      "parent level should be filtered out when only child matches",
+    );
+    assert.ok(
+      filteredReadOnlyRows.includes(
+        `<span class="sr-only">Primary key attribute, depth 2: </span><span class="editable" data-field="name">LineId</span>`,
+      ),
+      "filtered child row must preserve true hierarchy depth",
+    );
+
+    const editableRows = renderStructureHtml(false, sampleStructure);
+    assert.ok(
+      !editableRows.includes("Primary key attribute"),
+      "editable rows must omit Primary key from .sr-only because toggle-key button exposes aria-pressed",
+    );
+    assert.ok(
+      editableRows.includes(
+        `aria-pressed="true" aria-label="Toggle primary key for InvoiceId"`,
+      ),
+      "editable primary key row must expose aria-pressed=\"true\" on toggle-key button",
+    );
+    assert.ok(
+      editableRows.includes(
+        `<span class="sr-only">Attribute, depth 1: </span><span class="editable" data-field="name" contenteditable="true" role="textbox" aria-label="Name for InvoiceId">InvoiceId</span>`,
+      ),
+      "editable attribute must place .sr-only sibling before [data-field=\"name\"]",
+    );
+    assert.ok(
+      editableRows.includes(
+        `<span class="sr-only">Level, depth 1: </span><span class="editable" data-field="name" contenteditable="true" role="textbox" aria-label="Name for Lines">Lines</span>`,
+      ),
+      "editable level row must announce level type and depth",
+    );
+    assert.ok(
+      editableRows.includes(
+        `<span class="indent" aria-hidden="true"></span><button type="button" class="icon key-icon" data-action="toggle-key" aria-pressed="true" aria-label="Toggle primary key for LineId">`,
+      ) &&
+        editableRows.includes(
+          `<span class="sr-only">Attribute, depth 2: </span><span class="editable" data-field="name" contenteditable="true" role="textbox" aria-label="Name for LineId">LineId</span>`,
+        ),
+      "nested editable key attribute must hide indent spacer and announce depth 2",
+    );
+    assert.ok(
+      !editableRows.includes(`<span class="indent"></span>`),
+      "editable indent spacers must always carry aria-hidden=\"true\"",
+    );
   });
 
   test("HistoryView renders revision-specific escaped aria-label on each diff button", () => {
