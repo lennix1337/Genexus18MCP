@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / `### Internal`
+<!-- Next release: put new entries under a `### Added` / `### Changed` / `### Fixed` / - **`genexus_module` `action=install` no longer fails when the package is already in the SDK module cache.** The Worker held the cached `.opc` open while the SDK deleted and recopied it, so the SDK's cache upload returned null and the install stopped with `ModuleCacheStagingFailed`.
+`### Internal`
      subsection of THIS `## Unreleased` section, not under a published `## v...` heading. -->
 
 ### Added
