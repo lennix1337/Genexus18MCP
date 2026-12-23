@@ -106,7 +106,7 @@ namespace GxMcp.Gateway
             "genexus_navigation"
         };
 
-        internal const string UnprunedToken = "unpruned";
+        internal const string UnprunedProfileOption = "unpruned";
 
         public static string ResolveActiveProfile(string? configuredProfile = null)
         {
@@ -134,7 +134,7 @@ namespace GxMcp.Gateway
             var allowlist = GetAllowlist(profile);
             var tokens = (profile ?? string.Empty).Split(new[] { ',', '+', '|', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
             bool includeActionEffects = tokens.Length == 0 || tokens.Any(token => string.Equals(token, "all", StringComparison.OrdinalIgnoreCase));
-            bool hideSecondaryInputs = !includeSecondaryInputs && !tokens.Any(token => string.Equals(token, UnprunedToken, StringComparison.OrdinalIgnoreCase));
+            bool hideSecondaryInputs = !includeSecondaryInputs && !tokens.Any(token => string.Equals(token, UnprunedProfileOption, StringComparison.OrdinalIgnoreCase));
             return allowlist == null
                 ? Compact(tools, hideSecondaryInputs: hideSecondaryInputs, includeActionEffects: includeActionEffects)
                 : Compact(
