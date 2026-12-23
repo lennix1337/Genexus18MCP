@@ -106,45 +106,7 @@ namespace GxMcp.Gateway
             "genexus_navigation"
         };
 
-        /// <summary>
-        /// Inputs left out of the schema published by every profile except <c>all</c>.
-        /// They stay in <c>tool_definitions.json</c>, so the Gateway validates and
-        /// dispatches them as before and <c>genexus://kb/tool-help/&lt;tool&gt;</c> still
-        /// documents them: only the list a model reads to pick arguments gets shorter.
-        /// Listed here are aliases of an input that stays published, tuning caps,
-        /// paging and wait refinements, verification overrides and experimental flags.
-        /// Never list a required input or the only input an action takes.
-        /// </summary>
-        internal static readonly IReadOnlyDictionary<string, string[]> AdvancedInputs =
-            new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["genexus_edit"] = new[]
-                {
-                    "expectedVersion", "indentation", "scope", "estimated_seconds", "includePersistedText",
-                    "return_post_state", "verbose", "verifyRollback", "verifyMode", "requireObjectSave",
-                    "forceWrite", "concurrencyPolicy", "visualVerify", "contentPath"
-                },
-                ["genexus_lifecycle"] = new[]
-                {
-                    "jobId", "page_size", "buildPlanCap", "callerCap", "fastIncremental", "skipFullDeploy",
-                    "notifyOnFailure", "log_limit", "log_offset", "page", "pageSize", "since", "until",
-                    "freshness", "estimated_seconds", "expectedVersion"
-                },
-                ["genexus_io"] = new[]
-                {
-                    "includeModuleMetadata", "includeModulePackages", "includeTableProjections", "indentString",
-                    "includeReferences", "importMissingReferences", "forceSave", "listOnly", "skip", "stopOnError",
-                    "intervalMs", "initialSync", "full", "includePersistedText", "relativeRoot", "ignore",
-                    "pathPrefix", "includeChildren"
-                },
-                ["genexus_create"] = new[] { "objectType", "updateExisting", "parentPath" }
-            };
-
-        private static readonly Dictionary<string, HashSet<string>> AdvancedInputSets =
-            AdvancedInputs.ToDictionary(
-                kvp => kvp.Key,
-                kvp => new HashSet<string>(kvp.Value, StringComparer.Ordinal),
-                StringComparer.OrdinalIgnoreCase);
+        internal const string UnprunedToken = "unpruned";
 
         public static string ResolveActiveProfile(string? configuredProfile = null)
         {
@@ -163,18 +125,21 @@ namespace GxMcp.Gateway
         }
 
         public static JArray Filter(JArray tools, string? profile)
+            => Filter(tools, profile, includeSecondaryInputs: false);
+
+        public static JArray Filter(JArray tools, string? profile, bool includeSecondaryInputs)
         {
             if (tools == null || tools.Count == 0) return new JArray();
 
             var allowlist = GetAllowlist(profile);
-            // No allowlist means `all` (or an unknown profile, which fails open): the complete surface.
             var tokens = (profile ?? string.Empty).Split(new[] { ',', '+', '|', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
             bool includeActionEffects = tokens.Length == 0 || tokens.Any(token => string.Equals(token, "all", StringComparison.OrdinalIgnoreCase));
+            bool hideSecondaryInputs = !includeSecondaryInputs && !tokens.Any(token => string.Equals(token, UnprunedToken, StringComparison.OrdinalIgnoreCase));
             return allowlist == null
-                ? Compact(tools, hideAdvancedInputs: false, includeActionEffects: includeActionEffects)
+                ? Compact(tools, hideSecondaryInputs: hideSecondaryInputs, includeActionEffects: includeActionEffects)
                 : Compact(
                     tools.OfType<JObject>().Where(tool => allowlist.Contains(tool["name"]?.ToString() ?? string.Empty)),
-                    hideAdvancedInputs: true);
+                    hideSecondaryInputs: hideSecondaryInputs);
         }
 
         /// <summary>Core tools plus those of the enabled adaptive groups, then the meta tool.</summary>
@@ -184,7 +149,7 @@ namespace GxMcp.Gateway
             foreach (var name in extraToolNames) allowlist.Add(name);
             var result = Compact(
                 tools.OfType<JObject>().Where(t => allowlist.Contains(t["name"]?.ToString() ?? string.Empty)),
-                hideAdvancedInputs: true);
+                hideSecondaryInputs: true);
             result.Add(AdaptiveTools.BuildMetaToolDefinition());
             return result;
         }
@@ -258,7 +223,7 @@ namespace GxMcp.Gateway
             return profiles;
         }
 
-        private static JArray Compact(IEnumerable<JToken> tools, bool hideAdvancedInputs, bool includeActionEffects = false)
+        private static JArray Compact(IEnumerable<JToken> tools, bool hideSecondaryInputs, bool includeActionEffects = false)
         {
             var result = new JArray();
             foreach (JToken tool in tools)
@@ -270,10 +235,8 @@ namespace GxMcp.Gateway
                 }
 
                 string? toolName = definition["name"]?.ToString();
-                HashSet<string>? hiddenProps = hideAdvancedInputs
-                    && !string.IsNullOrEmpty(toolName)
-                    && AdvancedInputSets.TryGetValue(toolName, out var hidden)
-                    ? hidden
+                HashSet<string>? hiddenProps = hideSecondaryInputs
+                    ? ToolInputVisibility.ResolveHiddenInputs(definition)
                     : null;
 
                 var compacted = new JObject();
@@ -441,7 +404,8 @@ namespace GxMcp.Gateway
                 {
                     if (child is not JProperty property) continue;
                     string propName = property.Name;
-                    if (string.Equals(propName, "examples", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(propName, "examples", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(propName, ToolInputVisibility.VisibilityAnnotationKey, StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }

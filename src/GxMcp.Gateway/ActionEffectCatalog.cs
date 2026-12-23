@@ -342,6 +342,50 @@ namespace GxMcp.Gateway
             return payload;
         }
 
+        /// <summary>
+        /// Returns the set of parameter names referenced by any modifier in
+        /// <c>_meta["gxmcp/actionEffects"]</c> for <paramref name="toolDefinition"/>,
+        /// or <c>null</c> when the tool has no action-effect modifiers.
+        /// </summary>
+        internal static HashSet<string>? GetModifierParams(JObject toolDefinition)
+        {
+            string? toolName = toolDefinition["name"]?.ToString();
+            if (string.IsNullOrWhiteSpace(toolName)) return null;
+
+            var actionEnum = toolDefinition["inputSchema"]?["properties"]?["action"]?["enum"] as JArray;
+            if (actionEnum == null || actionEnum.Count == 0) return null;
+
+            HashSet<string>? modifierParams = null;
+
+            if (CustomModifiers.TryGetValue(toolName!, out var custom))
+            {
+                modifierParams = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < custom.Length; i++)
+                {
+                    modifierParams.Add(custom[i].Param);
+                }
+            }
+
+            for (int i = 0; i < actionEnum.Count; i++)
+            {
+                string action = actionEnum[i].ToString();
+                var baseEffects = BaseEffectsFor(toolName!, action);
+                if (!baseEffects.Contains(Write)) continue;
+
+                string key = toolName! + ":" + action;
+                if (DefaultDryRunTrueActions.Contains(key)
+                    || OperationClassifier.PreviewCapableActions.Contains(key)
+                    || ExtraDryRunPreviewActions.Contains(key))
+                {
+                    modifierParams ??= new HashSet<string>(StringComparer.Ordinal);
+                    modifierParams.Add("dryRun");
+                    break;
+                }
+            }
+
+            return modifierParams;
+        }
+
         private static List<string> BaseEffectsFor(string toolName, string action)
         {
             string key = toolName + ":" + action;

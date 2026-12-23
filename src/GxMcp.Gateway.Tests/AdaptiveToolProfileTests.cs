@@ -120,6 +120,7 @@ namespace GxMcp.Gateway.Tests
 
         [Theory]
         [InlineData("all")]
+        [InlineData("all+unpruned")]
         [InlineData("core")]
         [InlineData("standard")]
         public async Task ToolsList_NonAdaptiveProfiles_DoNotContainTheMetaTool(string profile)
@@ -132,11 +133,11 @@ namespace GxMcp.Gateway.Tests
                 var tools = Assert.IsType<JArray>(response?["result"]?["tools"]);
                 Assert.DoesNotContain(AdaptiveTools.MetaToolName, ListedNames(response));
 
-                if (profile == "all")
+                if (profile == "all" || profile == "all+unpruned")
                 {
                     Assert.Equal(60, tools.Count);
                     var edit = Assert.Single(tools.OfType<JObject>(), t => t["name"]?.ToString() == "genexus_edit");
-                    Assert.True(((JObject)edit["inputSchema"]!["properties"]!).ContainsKey("forceWrite"));
+                    Assert.Equal(profile == "all+unpruned", ((JObject)edit["inputSchema"]!["properties"]!).ContainsKey("forceWrite"));
                     var lifecycle = Assert.Single(tools.OfType<JObject>(), t => t["name"]?.ToString() == "genexus_lifecycle");
                     Assert.NotNull(lifecycle["_meta"]?["gxmcp/actionEffects"]);
                 }

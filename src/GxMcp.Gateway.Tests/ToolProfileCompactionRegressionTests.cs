@@ -101,7 +101,65 @@ namespace GxMcp.Gateway.Tests
 
             var allFiltered = ToolProfileFilter.Filter(tools, "all");
             var allProps = (JObject)allFiltered[0]["inputSchema"]!["properties"]!;
-            Assert.NotNull(allProps["forceWrite"]);
+            Assert.Null(allProps["forceWrite"]);
+
+            var unprunedFiltered = ToolProfileFilter.Filter(tools, "all+unpruned");
+            var unprunedProps = (JObject)unprunedFiltered[0]["inputSchema"]!["properties"]!;
+            Assert.NotNull(unprunedProps["forceWrite"]);
+        }
+
+        [Fact]
+        public void CloneCompactedSchema_StripsVisibilityAnnotationWithoutMutatingSource()
+        {
+            var tools = new JArray
+            {
+                new JObject
+                {
+                    ["name"] = "genexus_custom_tier_test",
+                    ["description"] = "Test tool for inline visibility annotations.",
+                    ["inputSchema"] = new JObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JObject
+                        {
+                            ["primaryField"] = new JObject
+                            {
+                                ["type"] = "string",
+                                ["description"] = "Primary field",
+                                ["x-visibility"] = "primary"
+                            },
+                            ["secondaryField"] = new JObject
+                            {
+                                ["type"] = "string",
+                                ["description"] = "Secondary field",
+                                ["x-visibility"] = "secondary"
+                            },
+                            ["expectedVersion"] = new JObject
+                            {
+                                ["type"] = "string",
+                                ["description"] = "Overridden to primary",
+                                ["x-visibility"] = "primary"
+                            }
+                        }
+                    }
+                }
+            };
+
+            var pruned = ToolProfileFilter.Filter(tools, "all");
+            var prunedProps = (JObject)pruned[0]["inputSchema"]!["properties"]!;
+            Assert.NotNull(prunedProps["primaryField"]);
+            Assert.Null(prunedProps["primaryField"]!["x-visibility"]);
+            Assert.Null(prunedProps["secondaryField"]);
+            Assert.NotNull(prunedProps["expectedVersion"]);
+            Assert.Null(prunedProps["expectedVersion"]!["x-visibility"]);
+
+            var unpruned = ToolProfileFilter.Filter(tools, "all+unpruned");
+            var unprunedProps = (JObject)unpruned[0]["inputSchema"]!["properties"]!;
+            Assert.NotNull(unprunedProps["secondaryField"]);
+            Assert.Null(unprunedProps["secondaryField"]!["x-visibility"]);
+
+            // Source JArray must remain completely unmutated.
+            Assert.Equal("secondary", tools[0]["inputSchema"]!["properties"]!["secondaryField"]!["x-visibility"]?.ToString());
         }
     }
 }

@@ -356,20 +356,17 @@ namespace GxMcp.Gateway.Tests
         // (+256 bytes each; +322 in "all", which also publishes the action's effects): all 117700 -> 118050
         // (measured 117850), core 25850 -> 26100 (25902), standard 41400 -> 41650 (41468), authoring
         // 70800 -> 71050 (70887), devops 48750 -> 49000 (48825), ui 49900 -> 50200 (50003), db 33850 -> 34100 (33912).
-        [InlineData("all", 118050)]
-        // Every profile except "all" stops publishing the advanced inputs of genexus_edit, genexus_lifecycle,
-        // genexus_io and genexus_create (ToolProfileFilter.AdvancedInputs), so their budgets move down to the new
-        // measured size plus ~170 bytes: core 27250 -> 24550 (measured 24381, was 27188), standard 61000 -> 40100
-        // (39947, was 44724), authoring 72550 -> 69550 (69362, was 72457), devops 53250 -> 48750 (48569, was
-        // 53058), ui 51300 -> 48650 (48478, was 51285), db 40000 -> 32550 (32391, was 35198).
-        // Issue #1129 makes the existing journal/recovery tool reachable in every editing profile.
-        // Measured core=25646, standard=41212, authoring=70631, ui=49747, db=33656 bytes.
-        [InlineData("core", 26100)]
-        [InlineData("standard", 41650)]
-        [InlineData("authoring", 71050)]
-        [InlineData("devops", 49000)]
-        [InlineData("ui", 50200)]
-        [InlineData("db", 34100)]
+        // Declarative input visibility tiers (ToolInputVisibility) prune secondary optional inputs across all 60 tools
+        // in every profile including "all" (while preserving explicit opt-in unpruned mode and full tool-help schemas):
+        // all 118050 -> 87800, core 26100 -> 18950, standard 41650 -> 30250, authoring 71050 -> 51650,
+        // devops 49000 -> 37950, ui 50200 -> 35250, db 34100 -> 24450.
+        [InlineData("all", 87800)]
+        [InlineData("core", 18950)]
+        [InlineData("standard", 30250)]
+        [InlineData("authoring", 51650)]
+        [InlineData("devops", 37950)]
+        [InlineData("ui", 35250)]
+        [InlineData("db", 24450)]
         public void PublishedToolProfileStaysWithinItsByteBudget(string profile, int maxBytes)
         {
             var tools = JArray.Parse(File.ReadAllText(FindToolDefinitionsJson()));
@@ -385,12 +382,11 @@ namespace GxMcp.Gateway.Tests
             var tools = JArray.Parse(File.ReadAllText(FindToolDefinitionsJson()));
             var publishedTools = ToolProfileFilter.Filter(tools, "all");
 
-            // Issue #1113: genexus_wwp (25 actions) grows from 7515 to 8179 bytes with _meta["gxmcp/actionEffects"];
-            // only that tool gets a 8400 ceiling; every other tool keeps the 8000 cap.
+            // Every tool, including genexus_wwp with _meta["gxmcp/actionEffects"], stays under the standard 8000 B cap.
             foreach (JObject tool in publishedTools)
             {
                 int bytes = Encoding.UTF8.GetByteCount(tool.ToString(Formatting.None));
-                int budget = (string?)tool["name"] == "genexus_wwp" ? 8400 : 8000;
+                const int budget = 8000;
                 Assert.True(bytes <= budget, $"Tool '{tool["name"]}' is {bytes} bytes; per-tool budget {budget}.");
             }
         }

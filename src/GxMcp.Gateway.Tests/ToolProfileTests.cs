@@ -334,65 +334,130 @@ namespace GxMcp.Gateway.Tests
         [InlineData("core")]
         [InlineData("standard")]
         [InlineData("standard+db")]
-        public void LeanProfilesPublishNoAdvancedInput_AllAndToolHelpKeepEveryInput(string profile)
+        [InlineData("authoring")]
+        [InlineData("devops")]
+        [InlineData("ui")]
+        [InlineData("db")]
+        [InlineData("all")]
+        public void AllProfilesHideSecondaryInputs_UnprunedAndToolHelpKeepEveryInput(string profile)
         {
             var tools = LoadCanonicalToolDefinitions();
-            var lean = ToolProfileFilter.Filter(tools, profile).OfType<JObject>().ToList();
-            var all = ToolProfileFilter.Filter(tools, "all").OfType<JObject>().ToList();
+            var pruned = ToolProfileFilter.Filter(tools, profile).OfType<JObject>().ToList();
+            var unpruned = ToolProfileFilter.Filter(tools, "all+unpruned").OfType<JObject>().ToList();
+            var explicitUnpruned = ToolProfileFilter.Filter(tools, profile, includeSecondaryInputs: true).OfType<JObject>().ToList();
             int checkedTools = 0;
 
-            foreach (var (toolName, hidden) in ToolProfileFilter.AdvancedInputs)
+            foreach (var published in pruned)
             {
-                var published = lean.FirstOrDefault(t => t["name"]!.ToString() == toolName);
-                if (published == null) continue; // the profile does not carry the tool
+                string toolName = published["name"]!.ToString();
+                var source = tools.OfType<JObject>().Single(t => t["name"]!.ToString() == toolName);
+                var hidden = ToolInputVisibility.ResolveHiddenInputs(source);
+                if (hidden == null || hidden.Count == 0) continue;
                 checkedTools++;
 
-                var leanInputs = (JObject)published["inputSchema"]!["properties"]!;
-                var allInputs = (JObject)all.Single(t => t["name"]!.ToString() == toolName)["inputSchema"]!["properties"]!;
-                var source = (JObject)tools.OfType<JObject>().Single(t => t["name"]!.ToString() == toolName);
+                var prunedInputs = (JObject)published["inputSchema"]!["properties"]!;
+                var unprunedInputs = (JObject)unpruned.Single(t => t["name"]!.ToString() == toolName)["inputSchema"]!["properties"]!;
+                var explicitUnprunedInputs = (JObject)explicitUnpruned.Single(t => t["name"]!.ToString() == toolName)["inputSchema"]!["properties"]!;
                 string help = ToolHelpCatalog.Get(toolName, (JObject)source.DeepClone())!;
 
                 foreach (string input in hidden)
                 {
-                    Assert.False(leanInputs.ContainsKey(input), $"{toolName}.{input} is published by '{profile}'.");
-                    Assert.True(allInputs.ContainsKey(input), $"{toolName}.{input} is missing from 'all'.");
+                    Assert.False(prunedInputs.ContainsKey(input), $"{toolName}.{input} is published by '{profile}'.");
+                    Assert.True(unprunedInputs.ContainsKey(input), $"{toolName}.{input} is missing from 'all+unpruned'.");
+                    Assert.True(explicitUnprunedInputs.ContainsKey(input), $"{toolName}.{input} is missing when includeSecondaryInputs=true.");
                     Assert.Contains("\"" + input + "\"", help);
                 }
 
-                Assert.Equal(allInputs.Count - hidden.Length, leanInputs.Count);
+                Assert.Equal(unprunedInputs.Count - hidden.Count, prunedInputs.Count);
             }
 
-            Assert.True(checkedTools > 0, $"'{profile}' carries none of the tools with advanced inputs.");
+            Assert.True(checkedTools > 0, $"'{profile}' carries none of the tools with secondary inputs.");
         }
 
         [Fact]
-        public void AdaptiveProfilePublishesNoAdvancedInput()
+        public void AdaptiveProfilePublishesNoSecondaryInput()
         {
             var tools = LoadCanonicalToolDefinitions();
-            var edit = ToolProfileFilter.FilterAdaptive(tools, Array.Empty<string>())
-                .OfType<JObject>().Single(t => t["name"]!.ToString() == "genexus_edit");
+            var adaptiveTools = ToolProfileFilter.FilterAdaptive(tools, Array.Empty<string>())
+                .OfType<JObject>()
+                .ToList();
 
-            var inputs = (JObject)edit["inputSchema"]!["properties"]!;
-            Assert.All(ToolProfileFilter.AdvancedInputs["genexus_edit"], input => Assert.False(inputs.ContainsKey(input)));
+            foreach (var published in adaptiveTools)
+            {
+                string toolName = published["name"]!.ToString();
+                var source = tools.OfType<JObject>().FirstOrDefault(t => t["name"]!.ToString() == toolName);
+                if (source == null) continue; // meta tool
+
+                var hidden = ToolInputVisibility.ResolveHiddenInputs(source);
+                if (hidden == null || hidden.Count == 0) continue;
+
+                var inputs = (JObject)published["inputSchema"]!["properties"]!;
+                Assert.All(hidden, input => Assert.False(inputs.ContainsKey(input), $"{toolName}.{input} leaked into adaptive profile."));
+            }
         }
 
         [Fact]
         public void AdvancedInputsAreDeclaredOptionalInputsOfTheirTool()
         {
             var tools = LoadCanonicalToolDefinitions();
+            var toolsByName = tools.OfType<JObject>()
+                .ToDictionary(t => t["name"]!.ToString(), t => t, StringComparer.OrdinalIgnoreCase);
 
-            foreach (var (toolName, hidden) in ToolProfileFilter.AdvancedInputs)
+            // Every per-tool secondary entry must exist in tool_definitions.json, be optional,
+            // and never reference an ActionEffectCatalog modifier parameter.
+            foreach (var (toolName, hidden) in ToolInputVisibility.ToolSecondaryInputs)
             {
-                var schema = (JObject)tools.OfType<JObject>().Single(t => t["name"]!.ToString() == toolName)["inputSchema"]!;
+                Assert.True(toolsByName.TryGetValue(toolName, out var tool), $"Unknown tool '{toolName}' in ToolSecondaryInputs.");
+                var schema = (JObject)tool!["inputSchema"]!;
                 var declared = (JObject)schema["properties"]!;
                 var required = (schema["required"] as JArray)?.Select(t => t.ToString()).ToList() ?? new List<string>();
+                var modifiers = ActionEffectCatalog.GetModifierParams(tool);
 
                 Assert.Equal(hidden.Length, hidden.Distinct(StringComparer.Ordinal).Count());
                 foreach (string input in hidden)
                 {
-                    // A name that is not declared would no longer be validated; a required one could not be sent.
                     Assert.True(declared.ContainsKey(input), $"{toolName}.{input} is not declared in tool_definitions.json.");
                     Assert.DoesNotContain(input, required);
+                    Assert.False(modifiers != null && modifiers.Contains(input),
+                        $"{toolName}.{input} is an ActionEffectCatalog modifier and must remain primary.");
+                }
+            }
+
+            // Every primary override must exist in tool_definitions.json and in SharedSecondaryInputs.
+            foreach (var (toolName, overrides) in ToolInputVisibility.PrimaryOverrides)
+            {
+                Assert.True(toolsByName.TryGetValue(toolName, out var tool), $"Unknown tool '{toolName}' in PrimaryOverrides.");
+                var declared = (JObject)tool!["inputSchema"]!["properties"]!;
+                foreach (string input in overrides)
+                {
+                    Assert.True(declared.ContainsKey(input), $"{toolName}.{input} in PrimaryOverrides is not declared in tool_definitions.json.");
+                    Assert.Contains(input, ToolInputVisibility.SharedSecondaryInputs);
+                }
+            }
+
+            // Resolved hidden inputs across all 60 tools must be declared, optional, never a tool's
+            // sole property, and never an ActionEffectCatalog modifier.
+            foreach (var tool in tools.OfType<JObject>())
+            {
+                string toolName = tool["name"]!.ToString();
+                var schema = (JObject)tool["inputSchema"]!;
+                var declared = (JObject)schema["properties"]!;
+                var required = (schema["required"] as JArray)?.Select(t => t.ToString()).ToList() ?? new List<string>();
+                var modifiers = ActionEffectCatalog.GetModifierParams(tool);
+                var resolved = ToolInputVisibility.ResolveHiddenInputs(tool);
+                if (resolved == null) continue;
+
+                foreach (string input in resolved)
+                {
+                    Assert.True(declared.ContainsKey(input), $"{toolName}.{input} is not declared in tool_definitions.json.");
+                    Assert.DoesNotContain(input, required);
+                    Assert.False(modifiers != null && modifiers.Contains(input),
+                        $"{toolName}.{input} is an ActionEffectCatalog modifier and cannot be hidden.");
+                }
+
+                if (required.Count == 0 && declared.Count > 0)
+                {
+                    Assert.True(resolved.Count < declared.Count, $"{toolName}: cannot hide every input of an actionless/optional-only tool.");
                 }
             }
         }
