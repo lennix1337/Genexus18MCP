@@ -1277,6 +1277,10 @@ namespace GxMcp.Gateway
                 return 600000;
             }
 
+            // A module install imports every object of the package in one SDK call.
+            if (IsModuleInstallation(toolName, args))
+                return 600000;
+
             string? part = args?["part"]?.ToString();
             if (string.Equals(toolName, "genexus_edit", StringComparison.OrdinalIgnoreCase))
             {

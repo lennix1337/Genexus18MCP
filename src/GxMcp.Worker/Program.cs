@@ -640,7 +640,7 @@ namespace GxMcp.Worker
                     };
                     
                     Application.Run(_bridgeForm);
-                }) { IsBackground = true, Name = "SdkWorker", Priority = ThreadPriority.AboveNormal };
+                }, 16 * 1024 * 1024) { IsBackground = true, Name = "SdkWorker", Priority = ThreadPriority.AboveNormal }; // a module import overflows the 1 MB default
                 sdkWorker.SetApartmentState(ApartmentState.STA);
                 sdkWorker.Start();
                 
