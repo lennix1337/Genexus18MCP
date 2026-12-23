@@ -9,13 +9,17 @@ export function createAbortError(message = "Operation cancelled"): Error {
 }
 
 export function isAbortError(error: unknown): boolean {
-  if (!(error instanceof Error)) {
-    return false;
+  if (error instanceof Error) {
+    return (
+      error.name === "AbortError" ||
+      (error as NodeJS.ErrnoException).code === "ABORT_ERR"
+    );
   }
 
   return (
-    error.name === "AbortError" ||
-    (error as NodeJS.ErrnoException).code === "ABORT_ERR"
+    typeof error === "object" &&
+    error !== null &&
+    (error as { code?: unknown }).code === "ABORT_ERR"
   );
 }
 
@@ -43,14 +47,35 @@ export function toAbortSignal(cancellation?: CancellationInput): {
     return { signal: controller.signal, dispose: () => {} };
   }
 
-  const subscription = cancellation.onCancellationRequested(() => {
-    controller.abort();
-  });
+  const subscription =
+    typeof cancellation.onCancellationRequested === "function"
+      ? cancellation.onCancellationRequested(() => {
+          controller.abort();
+        })
+      : undefined;
 
   return {
     signal: controller.signal,
     dispose: () => {
-      subscription.dispose();
+      subscription?.dispose();
     },
+  };
+}
+
+export function linkCancellationToken(token?: vscode.CancellationToken): {
+  signal: AbortSignal;
+  dispose: () => void;
+} {
+  if (token) {
+    const linked = toAbortSignal(token);
+    if (linked.signal) {
+      return { signal: linked.signal, dispose: linked.dispose };
+    }
+  }
+
+  const controller = new AbortController();
+  return {
+    signal: controller.signal,
+    dispose: () => {},
   };
 }
