@@ -345,6 +345,10 @@ jobs:
         shell: pwsh
         run: cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked -- -D warnings
 
+      - name: Lint gx-engine (tds)
+        shell: pwsh
+        run: cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings
+
       - name: Check gx-engine formatting
         shell: pwsh
         run: cargo fmt --manifest-path src/gx-engine/Cargo.toml --check
@@ -367,6 +371,10 @@ jobs:
       - name: Test gx-engine doctests
         shell: pwsh
         run: cargo test --doc --manifest-path src/gx-engine/Cargo.toml --locked
+
+      - name: Test gx-engine (tds)
+        shell: pwsh
+        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --features tds --profile ci
 
       - name: Test gx-engine Python scripts
         shell: pwsh

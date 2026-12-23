@@ -578,6 +578,45 @@ $chainedGxEnginePython = $ci -replace '(?m)^        run: (python -m unittest dis
 Assert-Policy ($chainedGxEnginePython -ne $ci) 'mutation setup: gx-engine Python unit tests were not chained.'
 Assert-Policy (-not (Test-GxEnginePythonTests $chainedGxEnginePython)) 'chaining another command into the gx-engine Python unit test step escaped the CI policy guard.'
 
+function Test-GxEngineTdsSteps([string]$Workflow) {
+    $block = Get-JobBlock $Workflow 'rust-engine'
+    if ($null -eq $block) { return $false }
+    $requiredCommands = @(
+        'cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings',
+        'cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --features tds --profile ci'
+    )
+    $steps = @(Get-WorkflowSteps $block)
+    foreach ($command in $requiredCommands) {
+        $matching = @($steps | Where-Object {
+            if ($_ -match '(?m)^        (if|continue-on-error):') { return $false }
+            $lines = @(Get-StepRunLines $_)
+            $lines.Count -eq 1 -and $lines[0] -eq $command
+        })
+        if ($matching.Count -ne 1) { return $false }
+    }
+    return $true
+}
+
+Assert-Policy (Test-GxEngineTdsSteps $ci) 'the rust-engine lane must run locked gx-engine tds clippy and nextest steps as unconditional standalone steps.'
+$withoutGxEngineTdsClippy = $ci -replace '(?m)^        run: cargo clippy --manifest-path src/gx-engine/Cargo\.toml --all-targets --locked --features tds -- -D warnings\s*$', '        run: Write-Host skipped'
+Assert-Policy ($withoutGxEngineTdsClippy -ne $ci) 'mutation setup: gx-engine tds clippy was not removed.'
+Assert-Policy (-not (Test-GxEngineTdsSteps $withoutGxEngineTdsClippy)) 'removing the gx-engine tds clippy step escaped the CI policy guard.'
+$gatedGxEngineTdsClippy = $ci -replace '(?m)^(      - name: Lint gx-engine \(tds\)\r?\n)(        shell: pwsh)', "`${1}        if: false`n`${2}"
+Assert-Policy ($gatedGxEngineTdsClippy -ne $ci) 'mutation setup: gx-engine tds clippy was not gated.'
+Assert-Policy (-not (Test-GxEngineTdsSteps $gatedGxEngineTdsClippy)) 'gating the gx-engine tds clippy step escaped the CI policy guard.'
+$chainedGxEngineTdsClippy = $ci -replace '(?m)^        run: (cargo clippy --manifest-path src/gx-engine/Cargo\.toml --all-targets --locked --features tds -- -D warnings)\s*$', "        run: |`n          `$1`n          Write-Host done"
+Assert-Policy ($chainedGxEngineTdsClippy -ne $ci) 'mutation setup: gx-engine tds clippy was not chained.'
+Assert-Policy (-not (Test-GxEngineTdsSteps $chainedGxEngineTdsClippy)) 'chaining another command into the gx-engine tds clippy step escaped the CI policy guard.'
+$withoutGxEngineTdsTest = $ci -replace '(?m)^        run: cargo nextest run --manifest-path src/gx-engine/Cargo\.toml --locked --features tds --profile ci\s*$', '        run: Write-Host skipped'
+Assert-Policy ($withoutGxEngineTdsTest -ne $ci) 'mutation setup: gx-engine tds nextest was not removed.'
+Assert-Policy (-not (Test-GxEngineTdsSteps $withoutGxEngineTdsTest)) 'removing the gx-engine tds nextest step escaped the CI policy guard.'
+$gatedGxEngineTdsTest = $ci -replace '(?m)^(      - name: Test gx-engine \(tds\)\r?\n)(        shell: pwsh)', "`${1}        if: false`n`${2}"
+Assert-Policy ($gatedGxEngineTdsTest -ne $ci) 'mutation setup: gx-engine tds nextest was not gated.'
+Assert-Policy (-not (Test-GxEngineTdsSteps $gatedGxEngineTdsTest)) 'gating the gx-engine tds nextest step escaped the CI policy guard.'
+$chainedGxEngineTdsTest = $ci -replace '(?m)^        run: (cargo nextest run --manifest-path src/gx-engine/Cargo\.toml --locked --features tds --profile ci)\s*$', "        run: |`n          `$1`n          Write-Host done"
+Assert-Policy ($chainedGxEngineTdsTest -ne $ci) 'mutation setup: gx-engine tds nextest was not chained.'
+Assert-Policy (-not (Test-GxEngineTdsSteps $chainedGxEngineTdsTest)) 'chaining another command into the gx-engine tds nextest step escaped the CI policy guard.'
+
 # ---- CI time budget ---------------------------------------------------------
 # CI wall time is a budget (CODING_STANDARDS.md, CI time budget). Every job declares a
 # ceiling, and each test lane enforces a per-test limit, so a slow or hung test fails

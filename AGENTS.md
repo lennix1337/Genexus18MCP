@@ -86,6 +86,7 @@ behavior test; an authorized release uses the canonical preflight described in
 Run `.\build.ps1` **last** to preserve the published Worker/x86 fingerprint.
 Run `npm --prefix src/nexus-ide run lint` for local Nexus IDE ESLint validation (zero warnings enforced).
 Run `python -m unittest discover -s src/gx-engine/scripts -v` for local `gx-engine` Python script tests.
+Run `cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings` and `cargo test --manifest-path src/gx-engine/Cargo.toml --locked --features tds` for local `gx-engine` `tds` feature validation.
 Named checks, `ripwire` gating and SDK-compatibility evidence: [`docs/agent-operations.md`](docs/agent-operations.md#build-checks-ripwire-and-sdk-compatibility).
 
 Backend/default changes additionally require the
