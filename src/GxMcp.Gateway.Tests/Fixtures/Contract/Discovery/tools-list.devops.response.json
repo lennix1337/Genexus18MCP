@@ -2087,14 +2087,18 @@
           "name": {
             "type": "string"
           },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Test object names to run in batches."
+          },
           "kb": {
             "type": "string",
             "description": "KB alias."
           }
-        },
-        "required": [
-          "name"
-        ]
+        }
       }
     },
     {

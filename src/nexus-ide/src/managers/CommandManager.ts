@@ -3,6 +3,8 @@ import * as vscode from "vscode";
 import { GxFileSystemProvider, TYPE_SUFFIX } from "../gxFileSystem";
 import { GxTreeProvider, GxTreeItem } from "../gxTreeProvider";
 import { GxDiagnosticProvider } from "../diagnosticProvider";
+import { GxTestController } from "../gxTestController";
+import { BackendManager } from "./BackendManager";
 import { ContextManager } from "./ContextManager";
 import { StructureView } from "../webviews/StructureView";
 import { IndexView } from "../webviews/IndexView";
@@ -97,6 +99,7 @@ export class CommandManager {
     private readonly refreshDiscoverySnapshot?: (
       options?: RefreshDiscoveryOptions,
     ) => Promise<DiscoverySnapshot | null>,
+    private readonly testController?: GxTestController,
   ) {
     this.autoFixPreviewProvider =
       autoFixPreviewProvider ?? new AiAutoFixPreviewProvider();
@@ -1049,15 +1052,64 @@ export class CommandManager {
               objName = GxUriParser.getObjectName(targetUri);
             }
           }
+
           if (!objName) {
+            if (this.testController && this.testController.getAllDiscoveredTests().length > 0) {
+              if (!BackendManager.isWorkspaceTrusted()) {
+                vscode.window.showWarningMessage(
+                  "GXtest execution is disabled in untrusted workspaces. Trust this workspace to run GeneXus tests.",
+                );
+                return;
+              }
+              const outputChannel = this.getOutputChannel("GeneXus Test");
+              outputChannel.show();
+              const summary = await this.testController.runAllTests(outputChannel);
+              if (summary.errorMessage) {
+                vscode.window.showErrorMessage(summary.errorMessage);
+              } else if (summary.failed === 0 && summary.errored === 0 && summary.passed > 0) {
+                vscode.window.showInformationMessage(
+                  `GXtest suite PASSED (${summary.passed}/${summary.total}).`,
+                );
+              } else if (!summary.cancelled) {
+                vscode.window.showErrorMessage(
+                  `GXtest suite finished with ${summary.failed + summary.errored} failure(s). Check Test Explorer or output.`,
+                );
+              }
+              return;
+            }
             vscode.window.showWarningMessage(
               "Open or select a GeneXus object to run unit tests.",
             );
             return;
           }
 
+          if (!BackendManager.isWorkspaceTrusted()) {
+            vscode.window.showWarningMessage(
+              "GXtest execution is disabled in untrusted workspaces. Trust this workspace to run GeneXus tests.",
+            );
+            return;
+          }
+
           const outputChannel = this.getOutputChannel("GeneXus Test");
           outputChannel.show();
+
+          if (this.testController?.findTestItemByName(objName)) {
+            outputChannel.appendLine(`[GXtest] Running test via Test Explorer: ${objName}...`);
+            const summary = await this.testController.runTestByName(objName, outputChannel);
+            if (summary) {
+              if (summary.errorMessage) {
+                vscode.window.showErrorMessage(summary.errorMessage);
+              } else if (summary.failed === 0 && summary.errored === 0 && summary.passed > 0) {
+                vscode.window.showInformationMessage(`Test ${objName} PASSED!`);
+              } else if (!summary.cancelled) {
+                vscode.window.showErrorMessage(
+                  `Test ${objName} FAILED. Check Test Explorer or output.`,
+                );
+              }
+              return;
+            }
+          }
+
           outputChannel.appendLine(`[GXtest] Running tests for: ${objName}...`);
 
           await vscode.window.withProgress(

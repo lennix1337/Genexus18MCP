@@ -1,10 +1,16 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
 using Artech.Architecture.Common.Objects;
 using Artech.Genexus.Common.Objects;
 using Artech.Genexus.Common.Parts;
+using GxMcp.Shared;
 using GxMcp.Worker.Helpers;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Worker.Services
@@ -28,34 +34,27 @@ namespace GxMcp.Worker.Services
         // still escape to be defensive in depth.
         internal static bool IsSafeTestTarget(string target)
         {
-            if (string.IsNullOrWhiteSpace(target)) return false;
-            if (target.Length > 256) return false;
-            // GeneXus object names can include letters, digits, underscore, dot,
-            // and we allow comma/semicolon for "Build With These Only" style
-            // lists. Anything else (especially `<`, `>`, `"`, `'`, `&`) is
-            // disallowed at the entrypoint so it can't reach the XML emitter.
-            foreach (var c in target)
-            {
-                bool ok = char.IsLetterOrDigit(c) || c == '_' || c == '.'
-                       || c == ',' || c == ';' || c == ' ' || c == '-';
-                if (!ok) return false;
-            }
-            return true;
+            return GxTestSupport.IsSafeTestTarget(target);
         }
 
         public string RunTest(string target)
         {
+            return RunTests(target, null);
+        }
+
+        public string RunTests(string target, IEnumerable<string> targets)
+        {
             try
             {
-                if (!IsSafeTestTarget(target))
+                if (!GxTestSupport.TryNormalizeTargets(target, targets, out var normalizedTargets, out var validationError))
                 {
                     return "{\"status\":\"Error\",\"code\":\"InvalidTarget\"," +
-                        "\"error\":\"target contains characters outside the allowed set " +
-                        "(letters, digits, '_', '.', ',', ';', ' ', '-').\"}";
+                        "\"error\":\"" + CommandDispatcher.EscapeJsonString(validationError ?? "Invalid test target.") + "\"}";
                 }
 
+                string targetSummary = string.Join(";", normalizedTargets);
                 var kb = _kbService.GetKB();
-                Logger.Info(string.Format("Preparing to run test: {0}", target));
+                Logger.Info(string.Format("Preparing to run tests: {0}", targetSummary));
 
                 string kbPath = _buildService.GetKBPath();
                 string gxPath = GeneXusInstallPath.Resolve();
@@ -66,7 +65,7 @@ namespace GxMcp.Worker.Services
                         code: "GXtestNotInstalled",
                         message: "GXtest is not installed in " + (gxPath ?? "the GeneXus installation") + " (no GXtest.msbuild), so there is nothing to run the tests with.",
                         hint: "Install GXtest for this GeneXus version. GeneXus X Evolution 3 does not ship it.",
-                        target: target);
+                        target: targetSummary);
                 }
                 string msbuildPath = _buildService.MsBuildPath;
                 if (string.IsNullOrEmpty(msbuildPath) || !File.Exists(msbuildPath))
@@ -75,42 +74,118 @@ namespace GxMcp.Worker.Services
                         code: "MsBuildNotFound",
                         message: "No MSBuild.exe was found to run GXtest.",
                         hint: "Install the .NET Framework 4.x MSBuild or Visual Studio Build Tools.",
-                        target: target);
+                        target: targetSummary);
                 }
 
-                // GXtest's own project opens the KB and runs RunTests with its defaults; the
-                // target list is validated by IsSafeTestTarget, so it is safe as a property.
-                Logger.Info(string.Format("Running GXtest via MSBuild for {0}...", target));
+                var batches = GxTestSupport.BuildTestBatches(normalizedTargets);
+                var allResults = new List<GxTestResultEntry>();
+                var combinedStdout = new StringBuilder();
+                var combinedStderr = new StringBuilder();
+                var totalStopwatch = Stopwatch.StartNew();
 
-                var startInfo = new System.Diagnostics.ProcessStartInfo
+                foreach (var batch in batches)
                 {
-                    FileName = msbuildPath,
-                    Arguments = BuildGxTestArguments(gxTestProject, kbPath, target),
-                    WorkingDirectory = gxPath,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
+                    string batchTargetArg = string.Join(";", batch);
+                    // GXtest's own project opens the KB and runs RunTests with its defaults; each
+                    // batch target list is validated by IsSafeTestTarget, so it is safe as a property.
+                    Logger.Info(string.Format("Running GXtest via MSBuild for {0}...", batchTargetArg));
 
-                using (var process = System.Diagnostics.Process.Start(startInfo))
-                {
-                    string stdout = process.StandardOutput.ReadToEnd();
-                    string stderr = process.StandardError.ReadToEnd();
-                    process.WaitForExit();
+                    DateTime batchStartUtc = DateTime.UtcNow;
+                    var batchStopwatch = Stopwatch.StartNew();
 
-                    bool success = stdout.Contains("Tests execution succeeded") || stdout.Contains("Passed: 1");
-                    
-                    return "{\"status\":\"" + (success ? "Success" : "Failed") + "\", \"output\":\"" + 
-                        CommandDispatcher.EscapeJsonString(stdout) + "\", \"errors\":\"" + 
-                        CommandDispatcher.EscapeJsonString(stderr) + "\"}";
+                    var startInfo = new ProcessStartInfo
+                    {
+                        FileName = msbuildPath,
+                        Arguments = BuildGxTestArguments(gxTestProject, kbPath, batchTargetArg),
+                        WorkingDirectory = gxPath,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+
+                    string stdout;
+                    string stderr;
+                    int exitCode;
+                    using (var process = Process.Start(startInfo))
+                    {
+                        var stderrTask = Task.Run(() => process.StandardError.ReadToEnd());
+                        stdout = process.StandardOutput.ReadToEnd();
+                        stderr = stderrTask.GetAwaiter().GetResult();
+                        process.WaitForExit();
+                        exitCode = process.ExitCode;
+                    }
+
+                    batchStopwatch.Stop();
+
+                    if (combinedStdout.Length > 0 && !string.IsNullOrEmpty(stdout)) combinedStdout.AppendLine();
+                    combinedStdout.Append(stdout);
+
+                    if (combinedStderr.Length > 0 && !string.IsNullOrEmpty(stderr)) combinedStderr.AppendLine();
+                    combinedStderr.Append(stderr);
+
+                    var reportFiles = DiscoverRecentReportFiles(kbPath, batchStartUtc);
+                    var batchResults = GxTestSupport.ParseResults(
+                        batch,
+                        stdout,
+                        stderr,
+                        exitCode,
+                        batchStopwatch.ElapsedMilliseconds,
+                        reportFiles);
+                    allResults.AddRange(batchResults);
                 }
+
+                totalStopwatch.Stop();
+
+                var response = GxTestSupport.BuildStructuredResponse(
+                    allResults,
+                    combinedStdout.ToString(),
+                    combinedStderr.ToString(),
+                    batches.Count,
+                    totalStopwatch.ElapsedMilliseconds);
+
+                return response.ToString(Formatting.None);
             }
             catch (Exception ex)
             {
                 Logger.Error(string.Format("Test execution error: {0}", ex.Message));
                 return "{\"status\":\"Error\",\"message\":\"" + CommandDispatcher.EscapeJsonString(ex.Message) + "\"}";
             }
+        }
+
+        private static IReadOnlyList<string> DiscoverRecentReportFiles(string kbPath, DateTime sinceUtc)
+        {
+            var found = new List<string>();
+            if (string.IsNullOrWhiteSpace(kbPath)) return found;
+
+            try
+            {
+                string resultsDir = Path.Combine(kbPath, "TestResults");
+                if (!Directory.Exists(resultsDir)) return found;
+
+                DateTime threshold = sinceUtc.AddSeconds(-2);
+                foreach (var file in Directory.EnumerateFiles(resultsDir, "*.*", SearchOption.AllDirectories))
+                {
+                    string ext = Path.GetExtension(file) ?? string.Empty;
+                    if (!ext.Equals(".xml", StringComparison.OrdinalIgnoreCase)
+                        && !ext.Equals(".json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    DateTime lastWriteUtc = File.GetLastWriteTimeUtc(file);
+                    if (lastWriteUtc >= threshold)
+                    {
+                        found.Add(file);
+                    }
+                }
+            }
+            catch
+            {
+                // Defensive: report discovery must never fail the test run.
+            }
+
+            return found;
         }
 
         /// <summary>The GXtest project a GeneXus install ships, or null when GXtest is not installed.</summary>
@@ -123,9 +198,7 @@ namespace GxMcp.Worker.Services
 
         internal static string BuildGxTestArguments(string gxTestProject, string kbPath, string target)
         {
-            return string.Format(
-                "/nologo /verbosity:normal /t:RunTests \"{0}\" \"/p:KBPath={1}\" \"/p:TestObjects={2}\"",
-                gxTestProject, kbPath, target.Replace(',', ';'));
+            return GxTestSupport.BuildGxTestArguments(gxTestProject, kbPath, target);
         }
     }
 }

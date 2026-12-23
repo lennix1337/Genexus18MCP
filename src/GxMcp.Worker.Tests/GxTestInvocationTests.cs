@@ -45,5 +45,23 @@ namespace GxMcp.Worker.Tests
             Assert.Contains("\"/p:KBPath=C:\\KBs\\KbTeste\"", args);
             Assert.Contains("\"/p:TestObjects=TestA;TestB\"", args);
         }
+
+        [Fact]
+        public void Large_target_lists_split_into_safe_batches_under_the_256_char_cap()
+        {
+            var targets = new string[16];
+            for (int i = 0; i < targets.Length; i++)
+            {
+                targets[i] = string.Format("UnitTest_OrderValidation_{0:D2}", i + 1);
+            }
+
+            var batches = GxMcp.Shared.GxTestSupport.BuildTestBatches(targets);
+            Assert.True(batches.Count > 1);
+            foreach (var batch in batches)
+            {
+                string joined = string.Join(";", batch);
+                Assert.True(TestService.IsSafeTestTarget(joined));
+            }
+        }
     }
 }

@@ -5979,11 +5979,15 @@
           },
           "name": {
             "type": "string"
+          },
+          "targets": {
+            "description": "Test object names to run in batches.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
-        "required": [
-          "name"
-        ],
         "type": "object"
       },
       "name": "genexus_test"

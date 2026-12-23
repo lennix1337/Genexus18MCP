@@ -1,0 +1,779 @@
+import * as vscode from "vscode";
+import {
+  GxFileSystemProvider,
+  getListObjectsPageMeta,
+} from "./gxFileSystem";
+import { GxUriParser } from "./utils/GxUriParser";
+import { Logger } from "./utils/Logger";
+import { formatMcpErrorMessage } from "./utils/McpErrorFormatter";
+import { BackendManager } from "./managers/BackendManager";
+import { isAbortError, toAbortSignal } from "./utils/cancellation";
+
+export const GX_TEST_CONTROLLER_ID = "nexus-ide.gxtest";
+export const GX_TEST_CONTROLLER_LABEL = "GeneXus GXtest";
+export const GX_TEST_TYPES = ["UnitTest", "WebUITest", "RestTest"] as const;
+export const MAX_TEST_BATCH_CHARS = 256;
+
+const DEFAULT_LIST_PAGE_SIZE = 200;
+const MAX_DISCOVERY_PAGES_PER_TYPE = 50;
+const TEST_EXECUTION_TIMEOUT_MS = 300000;
+
+export type GxTestResultStatus = "passed" | "failed" | "errored" | "skipped";
+
+export interface GxStructuredTestResult {
+  name: string;
+  status: GxTestResultStatus;
+  durationMs: number;
+  message?: string;
+}
+
+export interface GxDiscoveredTestObject {
+  name: string;
+  type: string;
+  folderPath: string[];
+  guid?: string;
+  description?: string;
+}
+
+export interface GxTestItemMetadata {
+  kind: "folder" | "test";
+  name: string;
+  type?: string;
+  folderPath: string[];
+  guid?: string;
+}
+
+export interface GxTestRunSummary {
+  total: number;
+  passed: number;
+  failed: number;
+  errored: number;
+  skipped: number;
+  cancelled: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export function isSafeTestTarget(target: string): boolean {
+  if (!target || target.trim().length === 0 || target.length > MAX_TEST_BATCH_CHARS) {
+    return false;
+  }
+  return /^[A-Za-z0-9_.,;\s-]+$/.test(target);
+}
+
+/**
+ * Splits test object names into bounded batches whose semicolon-joined length
+ * never exceeds `maxBatchChars` (default 256, matching TestService.IsSafeTestTarget).
+ */
+export function buildSafeTestBatches<T>(
+  items: readonly T[],
+  getName: (item: T) => string,
+  maxBatchChars = MAX_TEST_BATCH_CHARS,
+): T[][] {
+  const cap = Math.max(1, Math.min(maxBatchChars, MAX_TEST_BATCH_CHARS));
+  const batches: T[][] = [];
+  let current: T[] = [];
+  let currentLength = 0;
+
+  for (const item of items) {
+    const name = getName(item).trim();
+    if (!name) {
+      continue;
+    }
+    const addedLength = current.length === 0 ? name.length : name.length + 1;
+    if (current.length > 0 && currentLength + addedLength > cap) {
+      batches.push(current);
+      current = [item];
+      currentLength = name.length;
+    } else {
+      current.push(item);
+      currentLength += addedLength;
+    }
+  }
+
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
+}
+
+export function normalizeTestResultStatus(raw: unknown): GxTestResultStatus {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  switch (value) {
+    case "passed":
+    case "pass":
+    case "ok":
+    case "success":
+    case "succeeded":
+      return "passed";
+    case "errored":
+    case "error":
+    case "exception":
+      return "errored";
+    case "skipped":
+    case "skip":
+    case "ignored":
+    case "notrun":
+      return "skipped";
+    default:
+      return "failed";
+  }
+}
+
+export function extractFolderSegments(obj: any): string[] {
+  const rawParentPath =
+    typeof obj?.parentPath === "string" && obj.parentPath.trim().length > 0
+      ? obj.parentPath
+      : typeof obj?.path === "string" && obj.path.trim().length > 0
+        ? obj.path
+        : typeof obj?.parent === "string" && obj.parent.trim().length > 0
+          ? obj.parent
+          : "";
+
+  if (!rawParentPath) {
+    return [];
+  }
+
+  const normalized = rawParentPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  let segments = normalized
+    .split("/")
+    .map((s: string) => s.trim())
+    .filter((s: string) => s.length > 0);
+
+  // If `path` includes the object name as its final segment, drop it so we only keep folder/module segments.
+  const objName = typeof obj?.name === "string" ? obj.name.trim() : "";
+  if (
+    !obj?.parentPath &&
+    objName &&
+    segments.length > 0 &&
+    segments[segments.length - 1].toLowerCase() === objName.toLowerCase()
+  ) {
+    segments = segments.slice(0, -1);
+  }
+
+  // Strip redundant leading "Root Module" container when nested folders exist.
+  if (segments.length > 0 && segments[0].toLowerCase() === "root module") {
+    segments = segments.slice(1);
+  }
+
+  return segments;
+}
+
+export function parseStructuredTestResponse(
+  response: any,
+  requestedNames: readonly string[],
+): {
+  results: Map<string, GxStructuredTestResult>;
+  outputText: string;
+  errorCode?: string;
+  errorMessage?: string;
+} {
+  const results = new Map<string, GxStructuredTestResult>();
+  const rawOutput =
+    typeof response?.output === "string"
+      ? response.output
+      : typeof response?.message === "string"
+        ? response.message
+        : "";
+  const rawErrors = typeof response?.errors === "string" ? response.errors : "";
+  const outputText = [rawOutput, rawErrors].filter((s) => s.length > 0).join("\n");
+
+  const code = typeof response?.code === "string" ? response.code : undefined;
+  const isFatalError =
+    response?.isError === true ||
+    response?.status === "Error" ||
+    code === "GXtestNotInstalled" ||
+    code === "MsBuildNotFound" ||
+    code === "InvalidTarget";
+
+  if (isFatalError) {
+    const baseMsg =
+      (typeof response?.message === "string" && response.message) ||
+      (typeof response?.error === "string" && response.error) ||
+      outputText ||
+      "GXtest execution failed.";
+    const hint = typeof response?.hint === "string" && response.hint.trim().length > 0
+      ? ` ${response.hint.trim()}`
+      : "";
+    const errorMessage = `${baseMsg}${hint}`.trim();
+    for (const name of requestedNames) {
+      results.set(name.toLowerCase(), {
+        name,
+        status: "errored",
+        durationMs: 0,
+        message: errorMessage,
+      });
+    }
+    return { results, outputText: outputText || errorMessage, errorCode: code, errorMessage };
+  }
+
+  if (Array.isArray(response?.results) && response.results.length > 0) {
+    for (const entry of response.results) {
+      const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+      if (!name) {
+        continue;
+      }
+      const status = normalizeTestResultStatus(entry.status);
+      const durationMs =
+        typeof entry.durationMs === "number" && Number.isFinite(entry.durationMs) && entry.durationMs >= 0
+          ? entry.durationMs
+          : 0;
+      const message =
+        typeof entry.message === "string" && entry.message.trim().length > 0
+          ? entry.message.trim()
+          : undefined;
+      results.set(name.toLowerCase(), { name, status, durationMs, message });
+    }
+  }
+
+  // Coarse fallback for any requested target not present in structured results
+  const coarsePassed = response?.status === "Success" && !response?.isError && !response?.error;
+  const fallbackMessage = coarsePassed
+    ? undefined
+    : (typeof response?.error === "string" && response.error) ||
+      (typeof response?.message === "string" && response.message) ||
+      (outputText ? outputText.split(/\r?\n/).slice(-5).join("\n") : "Test failed. Check GXtest output.");
+
+  for (const name of requestedNames) {
+    const key = name.toLowerCase();
+    if (!results.has(key)) {
+      results.set(key, {
+        name,
+        status: coarsePassed ? "passed" : "failed",
+        durationMs: 0,
+        message: fallbackMessage,
+      });
+    }
+  }
+
+  return { results, outputText, errorCode: code };
+}
+
+function formatTerminalOutput(text: string): string {
+  if (!text) {
+    return "";
+  }
+  const normalized = text.replace(/\r?\n/g, "\r\n");
+  return normalized.endsWith("\r\n") ? normalized : `${normalized}\r\n`;
+}
+
+export class GxTestController implements vscode.Disposable {
+  public readonly controller: vscode.TestController;
+  public readonly runProfile: vscode.TestRunProfile;
+
+  private readonly _metadata = new WeakMap<vscode.TestItem, GxTestItemMetadata>();
+  private readonly _testItemsByName = new Map<string, vscode.TestItem>();
+  private readonly _disposables: vscode.Disposable[] = [];
+  private _discoveryInFlight?: Promise<void>;
+  private _hasDiscovered = false;
+
+  constructor(
+    private readonly provider: GxFileSystemProvider,
+    private readonly options?: {
+      controllerId?: string;
+      controllerLabel?: string;
+      testTypes?: readonly string[];
+      isWorkspaceTrusted?: () => boolean;
+    },
+  ) {
+    this.controller = vscode.tests.createTestController(
+      options?.controllerId ?? GX_TEST_CONTROLLER_ID,
+      options?.controllerLabel ?? GX_TEST_CONTROLLER_LABEL,
+    );
+
+    this.controller.resolveHandler = async (item) => {
+      if (!item) {
+        await this.refresh();
+      }
+    };
+
+    this.controller.refreshHandler = async (token) => {
+      await this.refresh(token);
+    };
+
+    this.runProfile = this.controller.createRunProfile(
+      "Run GXtest",
+      vscode.TestRunProfileKind.Run,
+      async (request, token) => {
+        await this.executeRunRequest(request, token);
+      },
+      true,
+    );
+
+    this._disposables.push(this.runProfile, this.controller);
+  }
+
+  public get hasDiscovered(): boolean {
+    return this._hasDiscovered;
+  }
+
+  public getMetadata(item: vscode.TestItem): GxTestItemMetadata | undefined {
+    return this._metadata.get(item);
+  }
+
+  public findTestItemByName(name: string): vscode.TestItem | undefined {
+    if (!name) {
+      return undefined;
+    }
+    return this._testItemsByName.get(name.trim().toLowerCase());
+  }
+
+  public getAllDiscoveredTests(): vscode.TestItem[] {
+    return Array.from(this._testItemsByName.values());
+  }
+
+  public async refresh(token?: vscode.CancellationToken): Promise<void> {
+    if (this._discoveryInFlight) {
+      return this._discoveryInFlight;
+    }
+
+    const discoveryTask = this.discoverTests(token).finally(() => {
+      this._discoveryInFlight = undefined;
+    });
+    this._discoveryInFlight = discoveryTask;
+    return discoveryTask;
+  }
+
+  private async discoverTests(token?: vscode.CancellationToken): Promise<void> {
+    const testTypes = this.options?.testTypes ?? GX_TEST_TYPES;
+    const discovered: GxDiscoveredTestObject[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const typeFilter of testTypes) {
+      if (token?.isCancellationRequested) {
+        return;
+      }
+
+      let offset = 0;
+      for (let page = 0; page < MAX_DISCOVERY_PAGES_PER_TYPE; page++) {
+        if (token?.isCancellationRequested) {
+          return;
+        }
+
+        let entries: any[];
+        try {
+          entries = await this.provider.listObjects(
+            { typeFilter, limit: DEFAULT_LIST_PAGE_SIZE, offset },
+            30000,
+            token,
+          );
+        } catch (err) {
+          if (isAbortError(err) || token?.isCancellationRequested) {
+            return;
+          }
+          Logger.warn(`[Nexus IDE] Test discovery failed for type ${typeFilter}: ${err}`);
+          break;
+        }
+
+        if (!Array.isArray(entries) || entries.length === 0) {
+          break;
+        }
+
+        for (const entry of entries) {
+          const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+          if (!name) {
+            continue;
+          }
+          const type =
+            typeof entry?.type === "string" && entry.type.trim().length > 0
+              ? entry.type.trim()
+              : typeFilter;
+          const guid = typeof entry?.guid === "string" ? entry.guid.trim() : undefined;
+          const dedupeKey = (guid || `${type}:${name}`).toLowerCase();
+          if (seenKeys.has(dedupeKey)) {
+            continue;
+          }
+          seenKeys.add(dedupeKey);
+
+          discovered.push({
+            name,
+            type,
+            folderPath: extractFolderSegments(entry),
+            guid,
+            description:
+              typeof entry?.description === "string" ? entry.description.trim() : undefined,
+          });
+        }
+
+        const pageMeta = getListObjectsPageMeta(entries);
+        if (pageMeta?.hasMore && typeof pageMeta.nextOffset === "number" && pageMeta.nextOffset > offset) {
+          offset = pageMeta.nextOffset;
+        } else if (pageMeta?.hasMore && entries.length >= DEFAULT_LIST_PAGE_SIZE) {
+          offset += entries.length;
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (token?.isCancellationRequested) {
+      return;
+    }
+
+    this.rebuildTree(discovered);
+    this._hasDiscovered = true;
+  }
+
+  private rebuildTree(objects: readonly GxDiscoveredTestObject[]): void {
+    this._testItemsByName.clear();
+    const folderItems = new Map<string, vscode.TestItem>();
+    const rootChildren: vscode.TestItem[] = [];
+
+    const ensureFolder = (segments: readonly string[]): vscode.TestItem | undefined => {
+      if (segments.length === 0) {
+        return undefined;
+      }
+
+      let parent: vscode.TestItem | undefined;
+      let pathKey = "";
+      for (let i = 0; i < segments.length; i++) {
+        const segment = segments[i];
+        pathKey = pathKey ? `${pathKey}/${segment}` : segment;
+        const folderId = `folder:${pathKey.toLowerCase()}`;
+        let folderItem = folderItems.get(folderId);
+        if (!folderItem) {
+          folderItem = this.controller.createTestItem(folderId, segment);
+          folderItem.canResolveChildren = false;
+          this._metadata.set(folderItem, {
+            kind: "folder",
+            name: segment,
+            folderPath: segments.slice(0, i + 1),
+          });
+          folderItems.set(folderId, folderItem);
+          if (parent) {
+            parent.children.add(folderItem);
+          } else {
+            rootChildren.push(folderItem);
+          }
+        }
+        parent = folderItem;
+      }
+      return parent;
+    };
+
+    const sorted = [...objects].sort((a, b) => {
+      const pathCmp = a.folderPath.join("/").localeCompare(b.folderPath.join("/"));
+      return pathCmp !== 0 ? pathCmp : a.name.localeCompare(b.name);
+    });
+
+    for (const obj of sorted) {
+      const uri = GxUriParser.toEditorUri(obj.type, obj.name, "Source");
+      const testId = `test:${obj.type}:${obj.name}`;
+      const testItem = this.controller.createTestItem(testId, obj.name, uri);
+      testItem.canResolveChildren = false;
+      testItem.range = new vscode.Range(0, 0, 0, 0);
+      if (obj.description) {
+        testItem.description = obj.description;
+      } else {
+        testItem.description = obj.type;
+      }
+
+      this._metadata.set(testItem, {
+        kind: "test",
+        name: obj.name,
+        type: obj.type,
+        folderPath: obj.folderPath,
+        guid: obj.guid,
+      });
+      this._testItemsByName.set(obj.name.toLowerCase(), testItem);
+
+      const parentFolder = ensureFolder(obj.folderPath);
+      if (parentFolder) {
+        parentFolder.children.add(testItem);
+      } else {
+        rootChildren.push(testItem);
+      }
+    }
+
+    this.controller.items.replace(rootChildren);
+  }
+
+  public async runTestByName(
+    name: string,
+    outputChannel?: vscode.OutputChannel,
+  ): Promise<GxTestRunSummary | undefined> {
+    if (!this._hasDiscovered) {
+      await this.refresh();
+    }
+    const item = this.findTestItemByName(name);
+    if (!item) {
+      return undefined;
+    }
+
+    const request = new vscode.TestRunRequest([item], undefined, this.runProfile);
+    const cts = new vscode.CancellationTokenSource();
+    try {
+      return await this.executeRunRequest(request, cts.token, outputChannel);
+    } finally {
+      cts.dispose();
+    }
+  }
+
+  public async runAllTests(
+    outputChannel?: vscode.OutputChannel,
+  ): Promise<GxTestRunSummary> {
+    if (!this._hasDiscovered) {
+      await this.refresh();
+    }
+    const request = new vscode.TestRunRequest(undefined, undefined, this.runProfile);
+    const cts = new vscode.CancellationTokenSource();
+    try {
+      return await this.executeRunRequest(request, cts.token, outputChannel);
+    } finally {
+      cts.dispose();
+    }
+  }
+
+  public async executeRunRequest(
+    request: vscode.TestRunRequest,
+    token: vscode.CancellationToken,
+    outputChannel?: vscode.OutputChannel,
+  ): Promise<GxTestRunSummary> {
+    if (!request.include && !this._hasDiscovered && this.controller.items.size === 0) {
+      await this.refresh(token);
+    }
+
+    const selectedTests = this.collectLeafTests(request);
+    const run = this.controller.createTestRun(request);
+    const summary: GxTestRunSummary = {
+      total: selectedTests.length,
+      passed: 0,
+      failed: 0,
+      errored: 0,
+      skipped: 0,
+      cancelled: false,
+    };
+
+    const writeOutput = (text: string) => {
+      if (!text) {
+        return;
+      }
+      run.appendOutput(formatTerminalOutput(text));
+      if (outputChannel) {
+        outputChannel.appendLine(text);
+      }
+    };
+
+    try {
+      if (selectedTests.length === 0) {
+        writeOutput("[GXtest] No GeneXus tests selected or discovered.");
+        return summary;
+      }
+
+      for (const item of selectedTests) {
+        run.enqueued(item);
+      }
+
+      const isTrusted = this.options?.isWorkspaceTrusted
+        ? this.options.isWorkspaceTrusted()
+        : BackendManager.isWorkspaceTrusted();
+
+      if (!isTrusted) {
+        const msg =
+          "GXtest execution is disabled in untrusted workspaces. Trust this workspace to run GeneXus tests.";
+        summary.errorCode = "UntrustedWorkspace";
+        summary.errorMessage = msg;
+        writeOutput(`[GXtest] ${msg}`);
+        for (const item of selectedTests) {
+          run.errored(item, new vscode.TestMessage(msg));
+          summary.errored++;
+        }
+        return summary;
+      }
+
+      const batches = buildSafeTestBatches(selectedTests, (item) => this.getTargetName(item));
+      const { signal, dispose } = toAbortSignal(token);
+
+      try {
+        for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
+          const batch = batches[batchIndex];
+          if (token.isCancellationRequested) {
+            summary.cancelled = true;
+            this.markRemainingSkipped(run, batches.slice(batchIndex), summary);
+            writeOutput("[GXtest] Test run cancelled.");
+            break;
+          }
+
+          const targetNames = batch.map((item) => this.getTargetName(item));
+          const invalidTargets = targetNames.filter((n) => !isSafeTestTarget(n));
+          if (invalidTargets.length > 0) {
+            const invalidMsg = `Invalid test target name(s): ${invalidTargets.join(", ")}`;
+            writeOutput(`[GXtest] ERROR: ${invalidMsg}`);
+            for (const item of batch) {
+              run.errored(item, new vscode.TestMessage(invalidMsg));
+              summary.errored++;
+            }
+            continue;
+          }
+
+          for (const item of batch) {
+            run.started(item);
+          }
+
+          writeOutput(
+            `[GXtest] Running batch ${batchIndex + 1}/${batches.length}: ${targetNames.join(", ")}`,
+          );
+
+          const toolArgs =
+            targetNames.length === 1
+              ? { name: targetNames[0] }
+              : { targets: targetNames };
+
+          let response: any;
+          try {
+            response = await this.provider.callMcpTool(
+              "genexus_test",
+              toolArgs,
+              TEST_EXECUTION_TIMEOUT_MS,
+              signal,
+            );
+          } catch (err) {
+            if (isAbortError(err) || token.isCancellationRequested) {
+              summary.cancelled = true;
+              this.markRemainingSkipped(run, batches.slice(batchIndex), summary);
+              writeOutput("[GXtest] Test run cancelled.");
+              break;
+            }
+            const errorMsg = formatMcpErrorMessage("GXtest execution failed", err);
+            Logger.error(`[Nexus IDE] GXtest batch failed: ${errorMsg}`);
+            writeOutput(`[GXtest] ERROR: ${errorMsg}`);
+            summary.errorMessage = errorMsg;
+            for (const item of batch) {
+              run.errored(item, new vscode.TestMessage(errorMsg));
+              summary.errored++;
+            }
+            continue;
+          }
+
+          const parsed = parseStructuredTestResponse(response, targetNames);
+          if (parsed.outputText) {
+            writeOutput(parsed.outputText);
+          }
+
+          for (const item of batch) {
+            const targetName = this.getTargetName(item);
+            const entry = parsed.results.get(targetName.toLowerCase());
+            if (!entry) {
+              run.failed(item, new vscode.TestMessage("No test result returned by GXtest."));
+              summary.failed++;
+              continue;
+            }
+
+            switch (entry.status) {
+              case "passed":
+                run.passed(item, entry.durationMs);
+                summary.passed++;
+                break;
+              case "skipped":
+                run.skipped(item);
+                summary.skipped++;
+                break;
+              case "errored": {
+                const msg = new vscode.TestMessage(
+                  entry.message || "GXtest encountered an execution error.",
+                );
+                if (item.uri) {
+                  msg.location = new vscode.Location(item.uri, item.range ?? new vscode.Range(0, 0, 0, 0));
+                }
+                run.errored(item, msg, entry.durationMs);
+                summary.errored++;
+                break;
+              }
+              default: {
+                const msg = new vscode.TestMessage(
+                  entry.message || "Test failed. Check GXtest output in Test Results.",
+                );
+                if (item.uri) {
+                  msg.location = new vscode.Location(item.uri, item.range ?? new vscode.Range(0, 0, 0, 0));
+                }
+                run.failed(item, msg, entry.durationMs);
+                summary.failed++;
+                break;
+              }
+            }
+          }
+
+          // Stop remaining batches immediately when GXtest or MSBuild is missing
+          if (parsed.errorCode === "GXtestNotInstalled" || parsed.errorCode === "MsBuildNotFound") {
+            summary.errorCode = parsed.errorCode;
+            summary.errorMessage = parsed.errorMessage;
+            if (batchIndex + 1 < batches.length) {
+              this.markRemainingSkipped(run, batches.slice(batchIndex + 1), summary);
+            }
+            break;
+          }
+
+          if (token.isCancellationRequested) {
+            summary.cancelled = true;
+            if (batchIndex + 1 < batches.length) {
+              this.markRemainingSkipped(run, batches.slice(batchIndex + 1), summary);
+            }
+            writeOutput("[GXtest] Test run cancelled.");
+            break;
+          }
+        }
+      } finally {
+        dispose();
+      }
+    } finally {
+      run.end();
+    }
+
+    return summary;
+  }
+
+  private getTargetName(item: vscode.TestItem): string {
+    return this._metadata.get(item)?.name ?? item.label;
+  }
+
+  private collectLeafTests(request: vscode.TestRunRequest): vscode.TestItem[] {
+    const excludedIds = new Set<string>((request.exclude ?? []).map((item) => item.id));
+    const collected: vscode.TestItem[] = [];
+    const seenIds = new Set<string>();
+
+    const visit = (item: vscode.TestItem) => {
+      if (excludedIds.has(item.id) || seenIds.has(item.id)) {
+        return;
+      }
+
+      const meta = this._metadata.get(item);
+      if (meta?.kind === "test" || (item.children.size === 0 && meta?.kind !== "folder")) {
+        seenIds.add(item.id);
+        collected.push(item);
+        return;
+      }
+
+      item.children.forEach((child) => visit(child));
+    };
+
+    if (request.include && request.include.length > 0) {
+      for (const item of request.include) {
+        visit(item);
+      }
+    } else {
+      this.controller.items.forEach((item) => visit(item));
+    }
+
+    return collected;
+  }
+
+  private markRemainingSkipped(
+    run: vscode.TestRun,
+    remainingBatches: readonly vscode.TestItem[][],
+    summary: GxTestRunSummary,
+  ): void {
+    for (const batch of remainingBatches) {
+      for (const item of batch) {
+        run.skipped(item);
+        summary.skipped++;
+      }
+    }
+  }
+
+  public dispose(): void {
+    for (const disposable of this._disposables) {
+      disposable.dispose();
+    }
+    this._testItemsByName.clear();
+  }
+}
