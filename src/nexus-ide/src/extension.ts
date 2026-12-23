@@ -986,9 +986,16 @@ function initializeExtension(
   Logger.info("[Nexus IDE] Deferred initialization complete.");
 }
 
-export function deactivate() {
+export async function deactivate(): Promise<void> {
   appendLifecycleLog("[Nexus IDE] deactivate()");
   isActivated = false;
+  if (activeShadowService) {
+    try {
+      await activeShadowService.flushMirrorIndex();
+    } catch (error) {
+      Logger.error(`[Nexus IDE] Failed to flush mirror index during deactivate: ${error}`);
+    }
+  }
   if (backendManager) {
     backendManager.stop();
   }
