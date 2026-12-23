@@ -75,7 +75,9 @@ python scripts/generate-operation-contract-inventory.py --check
 python scripts/verify-release-metadata.py --root . --version <package.json version>
 cargo fmt --manifest-path src/gx-engine/Cargo.toml --check
 cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings
 cargo test --manifest-path src/gx-engine/Cargo.toml
+cargo test --manifest-path src/gx-engine/Cargo.toml --locked --features tds
 python -m unittest discover -s src/gx-engine/scripts -v
 npm test
 npm run lint
