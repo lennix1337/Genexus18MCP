@@ -161,6 +161,23 @@ namespace GxMcp.Gateway.Tests
                 Assert.Equal("skipped", duplicates[1].Status);
                 Assert.Equal(300, duplicates[1].DurationMs);
                 Assert.Equal("errored", duplicates[2].Status);
+
+                File.WriteAllText(reportPath, @"<testsuite><testcase name=""Shared"" status=""OK"" /></testsuite>");
+                var ambiguousTargets = GxTestSupport.ParseResults(
+                    new[] { "A.Shared", "B.Shared" }, "", "", 0, 0, new[] { reportPath });
+                Assert.Equal(2, ambiguousTargets.Count);
+                Assert.All(ambiguousTargets, entry => Assert.Equal("errored", entry.Status));
+
+                var mixedTargets = GxTestSupport.ParseResults(
+                    new[] { "Shared", "B.Shared" }, "", "", 0, 0, new[] { reportPath });
+                Assert.Equal(2, mixedTargets.Count);
+                Assert.All(mixedTargets, entry => Assert.Equal("errored", entry.Status));
+
+                File.WriteAllText(reportPath, @"<testsuite><testcase name=""A.Shared"" /><testcase name=""B.Shared"" /></testsuite>");
+                var qualifiedTargets = GxTestSupport.ParseResults(
+                    new[] { "A.Shared", "B.Shared" }, "", "", 0, 0, new[] { reportPath });
+                Assert.Equal(2, qualifiedTargets.Count);
+                Assert.All(qualifiedTargets, entry => Assert.Equal("passed", entry.Status));
             }
             finally
             {

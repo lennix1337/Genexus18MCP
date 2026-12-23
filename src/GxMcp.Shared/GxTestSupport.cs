@@ -247,11 +247,20 @@ namespace GxMcp.Shared
                 ? Math.Max(0, elapsedMs / requestedTargets.Count)
                 : 0;
 
+            // One unqualified report entry cannot prove which requested module ran.
+            var ambiguousShortNames = new HashSet<string>(
+                requestedTargets.GroupBy(target => target.Substring(target.LastIndexOf('.') + 1), StringComparer.OrdinalIgnoreCase)
+                    .Where(group => group.Count() > 1).Select(group => group.Key),
+                StringComparer.OrdinalIgnoreCase);
             var matchedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var target in requestedTargets)
             {
                 matchedKeys.Add(target);
-                if (TryFindParsedEntry(parsedByName, target, out var found) && found != null)
+                string shortName = target.Substring(target.LastIndexOf('.') + 1);
+                bool ambiguous = ambiguousShortNames.Contains(shortName);
+                if (ambiguous) matchedKeys.Add(shortName);
+                if (TryFindParsedEntry(parsedByName, target, out var found) && found != null
+                    && (!ambiguous || (target.IndexOf('.') >= 0 && string.Equals(found.Name, target, StringComparison.OrdinalIgnoreCase))))
                 {
                     matchedKeys.Add(found.Name);
                     results.Add(new GxTestResultEntry
