@@ -96,3 +96,53 @@ suite("GxUriParser.parse gxkb18-scheme containment", () => {
     assert.strictEqual(info!.name, "MyProc");
   });
 });
+
+suite("GxUriParser authoritative in-memory mirror index helpers", () => {
+  teardown(() => {
+    GxUriParser.configureShadowRoot(undefined);
+    GxUriParser.clearMirrorIndex();
+  });
+
+  test("supports O(1) entry lookup, sibling lookup, isolated snapshots, and deduplication on path move", () => {
+    GxUriParser.configureShadowRoot(path.join(os.tmpdir(), "gx-mirror-helpers"));
+    GxUriParser.replaceMirrorIndex([
+      {
+        type: "Procedure",
+        name: "CalcTotal",
+        part: "Source",
+        path: "Finance/CalcTotal.gx",
+        parentPath: "Finance",
+        containerPath: "Finance/CalcTotal",
+      },
+    ]);
+
+    const entry = GxUriParser.getMirrorEntry("procedure", "calctotal", "source");
+    assert.ok(entry);
+    assert.strictEqual(entry!.path, "Finance/CalcTotal.gx");
+
+    const sibling = GxUriParser.findMirrorSibling("PROCEDURE", "CALCTOTAL");
+    assert.ok(sibling);
+    assert.strictEqual(sibling!.path, "Finance/CalcTotal.gx");
+
+    // Moving the same (type, name, part) to a new path removes the stale path entry.
+    GxUriParser.registerMirrorEntry({
+      type: "Procedure",
+      name: "CalcTotal",
+      part: "Source",
+      path: "Billing/CalcTotal.gx",
+      parentPath: "Billing",
+      containerPath: "Billing/CalcTotal",
+    });
+
+    const snapshot = GxUriParser.getMirrorIndexSnapshot();
+    assert.strictEqual(snapshot.length, 1);
+    assert.strictEqual(snapshot[0].path, "Billing/CalcTotal.gx");
+
+    // Mutating the returned snapshot must not mutate the live index.
+    snapshot[0].path = "Mutated/CalcTotal.gx";
+    assert.strictEqual(
+      GxUriParser.getMirrorEntry("Procedure", "CalcTotal", "Source")?.path,
+      "Billing/CalcTotal.gx",
+    );
+  });
+});

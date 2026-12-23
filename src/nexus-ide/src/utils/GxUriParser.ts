@@ -14,7 +14,7 @@ export interface GxUriInfo {
   containerPath?: string;
 }
 
-type MirrorIndexEntry = GxUriInfo & {
+export type MirrorIndexEntry = GxUriInfo & {
   path: string;
 };
 
@@ -22,9 +22,14 @@ export class GxUriParser {
   private static _shadowRoot?: string;
   private static _mirrorIndexByPath = new Map<string, MirrorIndexEntry>();
   private static _mirrorIndexByObject = new Map<string, string>();
+  private static _mirrorIndexByTypeName = new Map<string, MirrorIndexEntry>();
 
   private static getObjectKey(type: string, name: string, part: string): string {
     return `${type}:${name}:${part}`.toLowerCase();
+  }
+
+  private static getTypeNameKey(type: string, name: string): string {
+    return `${type}:${name}`.toLowerCase();
   }
 
   private static normalizeRelativePath(targetPath: string): string {
@@ -67,6 +72,14 @@ export class GxUriParser {
   static clearMirrorIndex() {
     this._mirrorIndexByPath.clear();
     this._mirrorIndexByObject.clear();
+    this._mirrorIndexByTypeName.clear();
+  }
+
+  static replaceMirrorIndex(entries: readonly MirrorIndexEntry[]) {
+    this.clearMirrorIndex();
+    for (const entry of entries) {
+      this.registerMirrorEntry(entry);
+    }
   }
 
   static loadMirrorIndex(shadowRoot?: string) {
@@ -105,16 +118,75 @@ export class GxUriParser {
 
   static registerMirrorEntry(entry: MirrorIndexEntry) {
     const normalizedPath = this.normalizeRelativePath(entry.path);
+    const normalizedPathKey = normalizedPath.toLowerCase();
+    const objectKey = this.getObjectKey(entry.type, entry.name, entry.part);
+    const typeNameKey = this.getTypeNameKey(entry.type, entry.name);
+
+    const previousPathForObject = this._mirrorIndexByObject.get(objectKey);
+    if (previousPathForObject && previousPathForObject.toLowerCase() !== normalizedPathKey) {
+      this._mirrorIndexByPath.delete(previousPathForObject.toLowerCase());
+    }
+
+    const previousEntryAtPath = this._mirrorIndexByPath.get(normalizedPathKey);
+    if (previousEntryAtPath) {
+      const previousObjectKey = this.getObjectKey(
+        previousEntryAtPath.type,
+        previousEntryAtPath.name,
+        previousEntryAtPath.part,
+      );
+      if (previousObjectKey !== objectKey) {
+        const mappedPath = this._mirrorIndexByObject.get(previousObjectKey);
+        if (mappedPath && mappedPath.toLowerCase() === normalizedPathKey) {
+          this._mirrorIndexByObject.delete(previousObjectKey);
+        }
+      }
+      const previousTypeNameKey = this.getTypeNameKey(
+        previousEntryAtPath.type,
+        previousEntryAtPath.name,
+      );
+      if (previousTypeNameKey !== typeNameKey) {
+        const mappedSibling = this._mirrorIndexByTypeName.get(previousTypeNameKey);
+        if (mappedSibling && mappedSibling.path.toLowerCase() === normalizedPathKey) {
+          this._mirrorIndexByTypeName.delete(previousTypeNameKey);
+        }
+      }
+    }
+
     const normalizedEntry: MirrorIndexEntry = {
       ...entry,
       path: normalizedPath,
     };
 
-    this._mirrorIndexByPath.set(normalizedPath.toLowerCase(), normalizedEntry);
-    this._mirrorIndexByObject.set(
-      this.getObjectKey(entry.type, entry.name, entry.part),
-      normalizedPath,
+    this._mirrorIndexByPath.set(normalizedPathKey, normalizedEntry);
+    this._mirrorIndexByObject.set(objectKey, normalizedPath);
+
+    const existingSibling = this._mirrorIndexByTypeName.get(typeNameKey);
+    if (
+      !existingSibling ||
+      existingSibling.part.toLowerCase() === normalizedEntry.part.toLowerCase() ||
+      existingSibling.path.toLowerCase() === normalizedPathKey
+    ) {
+      this._mirrorIndexByTypeName.set(typeNameKey, normalizedEntry);
+    }
+  }
+
+  static getMirrorEntry(type: string, name: string, part = "Source"): MirrorIndexEntry | null {
+    const relativePath = this._mirrorIndexByObject.get(
+      this.getObjectKey(type, name, part),
     );
+    if (!relativePath) {
+      return null;
+    }
+
+    return this._mirrorIndexByPath.get(relativePath.toLowerCase()) || null;
+  }
+
+  static findMirrorSibling(type: string, name: string): MirrorIndexEntry | null {
+    return this._mirrorIndexByTypeName.get(this.getTypeNameKey(type, name)) || null;
+  }
+
+  static getMirrorIndexSnapshot(): MirrorIndexEntry[] {
+    return Array.from(this._mirrorIndexByPath.values(), (entry) => ({ ...entry }));
   }
 
   static findMirrorPath(type: string, name: string, part = "Source"): string | null {

@@ -13,7 +13,7 @@ import {
   getListObjectsPageMeta,
   sortBrowseEntries,
 } from "./gxFileSystem";
-import { GxUriParser } from "./utils/GxUriParser";
+import { GxUriParser, MirrorIndexEntry } from "./utils/GxUriParser";
 import { GxGatewayClient } from "./infra/GxGatewayClient";
 import { extractMcpError, formatMcpErrorMessage } from "./utils/McpErrorFormatter";
 import { ROOT_PARENT_NAME } from "./constants";
@@ -31,10 +31,12 @@ const DEFAULT_CATALOG_PAGE_SIZE = 500;
 const MIN_CATALOG_PAGE_SIZE = 25;
 const CATALOG_LIST_TIMEOUT_MS = 120000;
 export const DEFAULT_MATERIALIZATION_CONCURRENCY = 32;
+export const DEFAULT_INDEX_FLUSH_DEBOUNCE_MS = 150;
 const EVENT_LOOP_YIELD_BUDGET_MS = 4;
 
 export interface GxShadowServiceOptions {
   materializationConcurrency?: number;
+  indexFlushDebounceMs?: number;
 }
 
 const PATH_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
@@ -160,15 +162,6 @@ type CatalogEntry = {
   parentPath: string;
 };
 
-type MirrorIndexEntry = {
-  type: string;
-  name: string;
-  part: string;
-  path: string;
-  parentPath?: string;
-  containerPath?: string;
-};
-
 type ContainerIndexEntry = {
   type: string;
   name: string;
@@ -196,6 +189,13 @@ export class GxShadowService {
   private _fileContentCache = new Map<string, string>();
   private readonly MAX_HASHES = 500;
   private readonly _materializationConcurrency: number;
+  private readonly _indexFlushDebounceMs: number;
+  private _mirrorIndexFlushTimer: NodeJS.Timeout | undefined;
+  private _mirrorIndexDirty = false;
+  private _mirrorIndexEpoch = 0;
+  private _activeFlushPromise: Promise<void> | null = null;
+  private _activeFlushAbortController: AbortController | undefined;
+  private _indexWriteQueue: Promise<void> = Promise.resolve();
 
   constructor(baseUrl: string, shadowRoot?: string, options?: GxShadowServiceOptions) {
     this._baseUrl = baseUrl;
@@ -208,6 +208,13 @@ export class GxShadowService {
       configuredConcurrency >= 1
         ? Math.floor(configuredConcurrency)
         : DEFAULT_MATERIALIZATION_CONCURRENCY;
+    const configuredDebounceMs = options?.indexFlushDebounceMs;
+    this._indexFlushDebounceMs =
+      typeof configuredDebounceMs === "number" &&
+      Number.isFinite(configuredDebounceMs) &&
+      configuredDebounceMs >= 0
+        ? Math.floor(configuredDebounceMs)
+        : DEFAULT_INDEX_FLUSH_DEBOUNCE_MS;
 
     if (!fs.existsSync(this._shadowRoot)) {
       fs.mkdirSync(this._shadowRoot, { recursive: true });
@@ -354,10 +361,28 @@ export class GxShadowService {
     };
   }
 
+  private writeAtomicFileSync(targetPath: string, content: Uint8Array | string): void {
+    const buffer =
+      typeof content === "string"
+        ? Buffer.from(content, "utf8")
+        : Buffer.from(content);
+
+    const dir = path.dirname(targetPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    const tmpPath = `${targetPath}.tmp`;
+    fs.writeFileSync(tmpPath, buffer);
+    fs.renameSync(tmpPath, targetPath);
+  }
+
   private async writeAtomicFileAsync(
     targetPath: string,
     content: Uint8Array | string,
+    signal?: AbortSignal,
   ): Promise<void> {
+    throwIfCancelled(signal);
     const buffer =
       typeof content === "string"
         ? Buffer.from(content, "utf8")
@@ -365,9 +390,14 @@ export class GxShadowService {
 
     const dir = path.dirname(targetPath);
     await fs.promises.mkdir(dir, { recursive: true });
+    throwIfCancelled(signal);
 
     const tmpPath = `${targetPath}.tmp`;
     await fs.promises.writeFile(tmpPath, buffer);
+    if (signal?.aborted) {
+      await fs.promises.unlink(tmpPath).catch(() => {});
+      throwIfCancelled(signal);
+    }
     await fs.promises.rename(tmpPath, targetPath);
   }
 
@@ -400,19 +430,124 @@ export class GxShadowService {
     const sorted = entries
       .slice()
       .sort((a, b) => PATH_COLLATOR.compare(a.path, b.path));
-    this.writeTrackedFile(indexPath, JSON.stringify(sorted, null, 2));
-    GxUriParser.loadMirrorIndex(this._shadowRoot);
+    this.writeAtomicFileSync(indexPath, JSON.stringify(sorted, null, 2));
+    GxUriParser.replaceMirrorIndex(sorted);
+  }
+
+  private enqueueMirrorIndexWrite(task: () => Promise<void>): Promise<void> {
+    const run = this._indexWriteQueue.then(task, task);
+    this._indexWriteQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private scheduleMirrorIndexFlush(): void {
+    this._mirrorIndexDirty = true;
+    if (this._mirrorIndexFlushTimer) {
+      clearTimeout(this._mirrorIndexFlushTimer);
+    }
+    this._mirrorIndexFlushTimer = setTimeout(() => {
+      this._mirrorIndexFlushTimer = undefined;
+      void this.runMirrorIndexFlushLoop().catch((error) => {
+        if (!isAbortError(error)) {
+          Logger.error(`[GxShadow] Debounced mirror index flush failed: ${error}`);
+        }
+      });
+    }, this._indexFlushDebounceMs);
+    this._mirrorIndexFlushTimer.unref?.();
+  }
+
+  private cancelPendingMirrorIndexFlush(): void {
+    this._mirrorIndexEpoch++;
+    if (this._mirrorIndexFlushTimer) {
+      clearTimeout(this._mirrorIndexFlushTimer);
+      this._mirrorIndexFlushTimer = undefined;
+    }
+    this._mirrorIndexDirty = false;
+    if (this._activeFlushAbortController) {
+      this._activeFlushAbortController.abort();
+      this._activeFlushAbortController = undefined;
+    }
+  }
+
+  private runMirrorIndexFlushLoop(): Promise<void> {
+    if (this._activeFlushPromise) {
+      return this._activeFlushPromise;
+    }
+
+    const loopPromise = (async () => {
+      while (this._mirrorIndexDirty && !this._mirrorIndexFlushTimer) {
+        const epoch = this._mirrorIndexEpoch;
+        this._mirrorIndexDirty = false;
+        const snapshot = GxUriParser.getMirrorIndexSnapshot();
+        const abortController = new AbortController();
+        this._activeFlushAbortController = abortController;
+        try {
+          await this.enqueueMirrorIndexWrite(async () => {
+            if (this._mirrorIndexEpoch !== epoch || abortController.signal.aborted) {
+              return;
+            }
+            await this.writeMirrorIndexAsync(snapshot, abortController.signal, {
+              updateInMemoryIndex: false,
+            });
+          });
+        } catch (error) {
+          if (!isAbortError(error)) {
+            throw error;
+          }
+        } finally {
+          if (this._activeFlushAbortController === abortController) {
+            this._activeFlushAbortController = undefined;
+          }
+        }
+      }
+    })().finally(() => {
+      if (this._activeFlushPromise === loopPromise) {
+        this._activeFlushPromise = null;
+      }
+    });
+
+    this._activeFlushPromise = loopPromise;
+    return loopPromise;
+  }
+
+  public async flushMirrorIndex(): Promise<void> {
+    if (this._mirrorIndexFlushTimer) {
+      clearTimeout(this._mirrorIndexFlushTimer);
+      this._mirrorIndexFlushTimer = undefined;
+    }
+
+    while (this._mirrorIndexDirty || this._activeFlushPromise) {
+      if (this._mirrorIndexFlushTimer) {
+        clearTimeout(this._mirrorIndexFlushTimer);
+        this._mirrorIndexFlushTimer = undefined;
+      }
+      if (this._activeFlushPromise) {
+        await this._activeFlushPromise;
+      } else if (this._mirrorIndexDirty) {
+        await this.runMirrorIndexFlushLoop();
+      }
+    }
+
+    await this._indexWriteQueue;
   }
 
   private async writeMirrorIndexAsync(
     entries: MirrorIndexEntry[],
     signal?: AbortSignal,
+    options?: { updateInMemoryIndex?: boolean },
   ): Promise<void> {
+    const updateInMemoryIndex = options?.updateInMemoryIndex ?? true;
     const indexPath = this.getIndexPath();
     const sorted = await sortByPathAsync(entries, signal);
     const serialized = await stringifyJsonArrayAsync(sorted, signal);
     throwIfCancelled(signal);
-    await this.writeAtomicFileAsync(indexPath, serialized);
+    await this.writeAtomicFileAsync(indexPath, serialized, signal);
+    if (!updateInMemoryIndex) {
+      return;
+    }
     GxUriParser.clearMirrorIndex();
     let sliceStartedAt = Date.now();
     for (let i = 0; i < sorted.length; i++) {
@@ -629,13 +764,7 @@ export class GxShadowService {
       return existingPath;
     }
 
-    const currentIndex = this.readCurrentMirrorIndex();
-    const siblingEntry = currentIndex.find(
-      (entry) =>
-        entry.type.toLowerCase() === obj.type.toLowerCase() &&
-        entry.name.toLowerCase() === obj.name.toLowerCase(),
-    );
-
+    const siblingEntry = GxUriParser.findMirrorSibling(obj.type, obj.name);
     if (!siblingEntry) {
       return null;
     }
@@ -658,17 +787,19 @@ export class GxShadowService {
       this.writeTrackedFile(newFilePath, this.buildPlaceholder(obj, part));
     }
 
-    this.writeMirrorIndex([
-      ...currentIndex.filter(
-        (entry) =>
-          !(
-            entry.type.toLowerCase() === obj.type.toLowerCase() &&
-            entry.name.toLowerCase() === obj.name.toLowerCase() &&
-            entry.part.toLowerCase() === part.toLowerCase()
-          ),
+    GxUriParser.registerMirrorEntry(
+      this.buildIndexEntry(
+        newFilePath,
+        {
+          name: obj.name,
+          type: obj.type,
+          parentPath: siblingEntry.parentPath,
+          path: siblingEntry.containerPath,
+        },
+        part,
       ),
-      this.buildIndexEntry(newFilePath, obj, part),
-    ]);
+    );
+    this.scheduleMirrorIndexFlush();
 
     return newFilePath;
   }
@@ -1252,6 +1383,7 @@ export class GxShadowService {
     const { signal, dispose } = toAbortSignal(cancellation);
     try {
       throwIfCancelled(signal);
+      this.cancelPendingMirrorIndexFlush();
 
       const indexEntries: MirrorIndexEntry[] = [];
       const containerEntries: ContainerIndexEntry[] = [];
@@ -1412,7 +1544,10 @@ export class GxShadowService {
           "Materialization produced 0 entries. Mirror index was not written to avoid a false-ready state.",
         );
       }
-      await this.writeMirrorIndexAsync(indexEntries, signal);
+      this.cancelPendingMirrorIndexFlush();
+      await this.enqueueMirrorIndexWrite(() =>
+        this.writeMirrorIndexAsync(indexEntries, signal, { updateInMemoryIndex: true }),
+      );
       await this.writeContainerIndexAsync(containerEntries, signal);
       reportProgress("Complete");
     } finally {
@@ -1421,6 +1556,9 @@ export class GxShadowService {
   }
 
   public resetMirrorWorkspace(): void {
+    this.cancelPendingMirrorIndexFlush();
+    GxUriParser.clearMirrorIndex();
+
     if (!fs.existsSync(this._shadowRoot)) {
       fs.mkdirSync(this._shadowRoot, { recursive: true });
       return;
@@ -1450,20 +1588,23 @@ export class GxShadowService {
       const indexedPath = info.type
         ? this.findIndexedShadowPath({ name: info.name, type: info.type }, part)
         : null;
-      const fallbackDir = GxUriParser.resolveWithinRoot(this._shadowRoot, info.type || "Objects");
-      if (!fallbackDir) {
-        Logger.warn(`[Shadow Service] Rejected unsafe fallback dir for type "${info.type}"; aborting sync.`);
-        return null;
-      }
-      if (!fs.existsSync(fallbackDir)) fs.mkdirSync(fallbackDir, { recursive: true });
 
-      const shadowPath =
-        indexedPath ||
-        this.resolveCanonicalShadowPath(
+      let shadowPath: string | null = indexedPath;
+      if (!shadowPath) {
+        const fallbackDir = GxUriParser.resolveWithinRoot(this._shadowRoot, info.type || "Objects");
+        if (!fallbackDir) {
+          Logger.warn(
+            `[Shadow Service] Rejected unsafe fallback dir for type "${info.type}"; aborting sync.`,
+          );
+          return null;
+        }
+        await fs.promises.mkdir(fallbackDir, { recursive: true });
+        shadowPath = this.resolveCanonicalShadowPath(
           fallbackDir,
           { name: info.name, type: info.type || "Object" },
           part,
         );
+      }
 
       if (!shadowPath) {
         Logger.warn(
@@ -1472,14 +1613,32 @@ export class GxShadowService {
         return null;
       }
 
-      this.writeTrackedFile(shadowPath, content);
+      await this.writeTrackedFileAsync(shadowPath, content);
       if (info.type) {
-        this.writeMirrorIndex([
-          ...this.readCurrentMirrorIndex().filter(
-            (entry) => entry.path.toLowerCase() !== this.toRelativeShadowPath(shadowPath).toLowerCase(),
-          ),
-          this.buildIndexEntry(shadowPath, { name: info.name, type: info.type }, part),
-        ]);
+        const relativeShadowPath = this.toRelativeShadowPath(shadowPath);
+        const existingEntry = GxUriParser.getMirrorEntry(info.type, info.name, part);
+        const alreadyIndexed =
+          existingEntry !== null &&
+          existingEntry.type.toLowerCase() === info.type.toLowerCase() &&
+          existingEntry.name.toLowerCase() === info.name.toLowerCase() &&
+          existingEntry.part.toLowerCase() === part.toLowerCase() &&
+          existingEntry.path.toLowerCase() === relativeShadowPath.toLowerCase();
+
+        if (!alreadyIndexed) {
+          GxUriParser.registerMirrorEntry(
+            this.buildIndexEntry(
+              shadowPath,
+              {
+                name: info.name,
+                type: info.type,
+                parentPath: existingEntry?.parentPath ?? info.parentPath,
+                path: existingEntry?.containerPath ?? info.containerPath,
+              },
+              part,
+            ),
+          );
+          this.scheduleMirrorIndexFlush();
+        }
       }
       return shadowPath;
     } catch (e) {
@@ -1540,6 +1699,7 @@ export class GxShadowService {
   }
 
   public consolidateLegacyMirrorFiles(): void {
+    this.cancelPendingMirrorIndexFlush();
     const currentIndex = this.readCurrentMirrorIndex();
     const rewrittenEntries: MirrorIndexEntry[] = [];
     const seenKeys = new Set<string>();
