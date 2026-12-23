@@ -439,13 +439,13 @@ suite("Webviews - shared accessibility helpers and markup", () => {
     assert.ok(lightBlock.length > 0, "expected body.vscode-light:not(.vscode-high-contrast-light) override block");
     assert.ok(
       lightBlock.includes(
-        "--nexus-status-success: color-mix(in srgb, var(--vscode-testing-iconPassed, var(--vscode-editor-foreground)) 65%, var(--vscode-editor-foreground));",
+        "--nexus-status-success: color-mix(in srgb, var(--vscode-testing-iconPassed, var(--vscode-editor-foreground)) 35%, var(--vscode-editor-foreground));",
       ),
       "expected light-theme --nexus-status-success color-mix override",
     );
     assert.ok(
       lightBlock.includes(
-        "--nexus-status-error: color-mix(in srgb, var(--vscode-errorForeground) 75%, var(--vscode-editor-foreground));",
+        "--nexus-status-error: color-mix(in srgb, var(--vscode-errorForeground) 50%, var(--vscode-editor-foreground));",
       ),
       "expected light-theme --nexus-status-error color-mix override",
     );
@@ -461,6 +461,147 @@ suite("Webviews - shared accessibility helpers and markup", () => {
       ),
       "expected light-theme --nexus-muted-fg color-mix override",
     );
+  });
+
+  test("webviewBaseStyles light-theme status tokens meet WCAG 2.2 SC 1.4.3 (>= 4.5:1) in Light Modern and Light+", () => {
+    type Rgb = [number, number, number];
+
+    const parseHexRgb = (hex: string): Rgb => {
+      const clean = hex.replace(/^#/, "");
+      return [
+        parseInt(clean.slice(0, 2), 16),
+        parseInt(clean.slice(2, 4), 16),
+        parseInt(clean.slice(4, 6), 16),
+      ];
+    };
+
+    const parseHexRgba = (hex: string): [number, number, number, number] => {
+      const clean = hex.replace(/^#/, "");
+      const [r, g, b] = parseHexRgb(clean);
+      const a = clean.length === 8 ? parseInt(clean.slice(6, 8), 16) / 255 : 1;
+      return [r, g, b, a];
+    };
+
+    const mixSrgb = (fgHex: string, fgPercent: number, baseHex: string): Rgb => {
+      const fg = parseHexRgb(fgHex);
+      const base = parseHexRgb(baseHex);
+      const weight = fgPercent / 100;
+      const remainder = 1 - weight;
+      return [
+        fg[0] * weight + base[0] * remainder,
+        fg[1] * weight + base[1] * remainder,
+        fg[2] * weight + base[2] * remainder,
+      ];
+    };
+
+    const compositeOver = (overlayHex: string, background: Rgb): Rgb => {
+      const [r, g, b, alpha] = parseHexRgba(overlayHex);
+      const invAlpha = 1 - alpha;
+      return [
+        r * alpha + background[0] * invAlpha,
+        g * alpha + background[1] * invAlpha,
+        b * alpha + background[2] * invAlpha,
+      ];
+    };
+
+    const relativeLuminance = ([r, g, b]: Rgb): number => {
+      const toLinear = (channel: number): number => {
+        const srgb = channel / 255;
+        return srgb <= 0.04045 ? srgb / 12.92 : Math.pow((srgb + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+
+    const contrastRatio = (fg: Rgb, bg: Rgb): number => {
+      const l1 = relativeLuminance(fg);
+      const l2 = relativeLuminance(bg);
+      const lighter = Math.max(l1, l2);
+      const darker = Math.min(l1, l2);
+      return (lighter + 0.05) / (darker + 0.05);
+    };
+
+    const css = webviewBaseStyles();
+    const lightBlock = /body\.vscode-light:not\(\.vscode-high-contrast-light\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    assert.ok(lightBlock.length > 0, "expected body.vscode-light:not(.vscode-high-contrast-light) override block");
+
+    const parseMixWeight = (tokenName: string): number => {
+      const escaped = tokenName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = new RegExp(
+        `${escaped}:\\s*color-mix\\(in srgb,\\s*var\\([^;]+?\\)\\s+(\\d+(?:\\.\\d+)?)%,\\s*var\\(--vscode-editor-foreground\\)\\);`,
+      ).exec(lightBlock);
+      assert.ok(match, `expected ${tokenName} color-mix(in srgb, ...) rule in light-theme block`);
+      return Number(match[1]);
+    };
+
+    const successWeight = parseMixWeight("--nexus-status-success");
+    const errorWeight = parseMixWeight("--nexus-status-error");
+
+    const themes = [
+      {
+        name: "VS Code Light Modern",
+        editorFg: "#3B3B3B",
+        testingIconPassed: "#73C991",
+        errorFg: "#F85149",
+        bg: "#FFFFFF",
+        surface: "#F8F8F8",
+        hoverBg: "#F2F2F2",
+        toolbarHoverBg: "#B8B8B850",
+      },
+      {
+        name: "VS Code Light+",
+        editorFg: "#000000",
+        testingIconPassed: "#73C991",
+        errorFg: "#A1260D",
+        bg: "#FFFFFF",
+        surface: "#F3F3F3",
+        hoverBg: "#E8E8E8",
+        toolbarHoverBg: "#B8B8B850",
+      },
+    ];
+
+    const MIN_CONTRAST = 4.5;
+
+    for (const theme of themes) {
+      const bgRgb = parseHexRgb(theme.bg);
+      const surfaceRgb = parseHexRgb(theme.surface);
+      const hoverBgRgb = parseHexRgb(theme.hoverBg);
+      const toolbarOverBg = compositeOver(theme.toolbarHoverBg, bgRgb);
+      const toolbarOverHover = compositeOver(theme.toolbarHoverBg, hoverBgRgb);
+
+      const successFg = mixSrgb(theme.testingIconPassed, successWeight, theme.editorFg);
+      const errorFg = mixSrgb(theme.errorFg, errorWeight, theme.editorFg);
+
+      const successSurfaces: Array<[string, Rgb]> = [
+        ["--nexus-bg", bgRgb],
+        ["--nexus-surface", surfaceRgb],
+        ["--nexus-hover-bg", hoverBgRgb],
+        ["toolbar.hoverBackground over --nexus-bg", toolbarOverBg],
+      ];
+
+      for (const [surfaceName, surfaceColor] of successSurfaces) {
+        const ratio = contrastRatio(successFg, surfaceColor);
+        assert.ok(
+          ratio >= MIN_CONTRAST,
+          `${theme.name}: --nexus-status-success (${successWeight}%) on ${surfaceName} contrast ${ratio.toFixed(2)}:1 is below ${MIN_CONTRAST}:1`,
+        );
+      }
+
+      const errorSurfaces: Array<[string, Rgb]> = [
+        ["--nexus-bg", bgRgb],
+        ["--nexus-surface", surfaceRgb],
+        ["--nexus-hover-bg", hoverBgRgb],
+        ["toolbar.hoverBackground over --nexus-bg", toolbarOverBg],
+        ["toolbar.hoverBackground over tr:hover", toolbarOverHover],
+      ];
+
+      for (const [surfaceName, surfaceColor] of errorSurfaces) {
+        const ratio = contrastRatio(errorFg, surfaceColor);
+        assert.ok(
+          ratio >= MIN_CONTRAST,
+          `${theme.name}: --nexus-status-error (${errorWeight}%) on ${surfaceName} contrast ${ratio.toFixed(2)}:1 is below ${MIN_CONTRAST}:1`,
+        );
+      }
+    }
   });
 
   test("StructureView styles #status.dirty with shared --nexus-status-warning token", () => {
