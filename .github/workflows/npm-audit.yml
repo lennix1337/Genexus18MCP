@@ -68,10 +68,14 @@ jobs:
           if-no-files-found: warn
       - name: Phase 2 gate (root)
         if: ${{ inputs.enforce }}
-        run: node scripts/npm-audit-gate.js root audit-reports/root.json package-lock.json scripts/npm-audit-allowlist.json '${{ steps.root.outputs.code }}'
+        env:
+          AUDIT_EXIT_CODE: ${{ steps.root.outputs.code }}
+        run: node scripts/npm-audit-gate.js root audit-reports/root.json package-lock.json scripts/npm-audit-allowlist.json "$AUDIT_EXIT_CODE"
       - name: Phase 2 gate (Nexus)
         if: ${{ inputs.enforce && always() }}
-        run: node scripts/npm-audit-gate.js nexus audit-reports/nexus.json src/nexus-ide/package-lock.json scripts/npm-audit-allowlist.json '${{ steps.nexus.outputs.code }}'
+        env:
+          AUDIT_EXIT_CODE: ${{ steps.nexus.outputs.code }}
+        run: node scripts/npm-audit-gate.js nexus audit-reports/nexus.json src/nexus-ide/package-lock.json scripts/npm-audit-allowlist.json "$AUDIT_EXIT_CODE"
       - name: Test audit gate and packaging guard
         run: node --test scripts/npm-audit-gate.test.js scripts/nexus-package.test.js
       - name: Package and inspect VSIX

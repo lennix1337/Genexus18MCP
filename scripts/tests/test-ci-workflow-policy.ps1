@@ -511,7 +511,7 @@ foreach ($workflowFile in Get-ChildItem -LiteralPath (Join-Path $root '.github/w
 # test green). Every native command of a multi-command step must be followed by an explicit
 # $LASTEXITCODE check; a step with a single native command needs none.
 function Get-WorkflowSteps([string]$Workflow) {
-    @([regex]::Split($Workflow, '(?m)^      - (?=name:|uses:)') | Select-Object -Skip 1)
+    @([regex]::Split($Workflow, '(?m)^      - (?=name:|uses:|run:|id:)') | Select-Object -Skip 1)
 }
 
 function Get-StepRunLines([string]$Step) {
@@ -634,7 +634,8 @@ Assert-Policy (@(Test-NativeCommandExitCodes $guardedCargo).Count -eq 0) 'an exp
 function Get-StepRawRunLines([string]$Step) {
     $lines = @($Step -split '\r?\n')
     for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -notmatch '^        run:\s*(?<inline>.*)$') { continue }
+        $matched = if ($i -eq 0) { $lines[$i] -match '^(?:        )?run:\s*(?<inline>.*)$' } else { $lines[$i] -match '^        run:\s*(?<inline>.*)$' }
+        if (-not $matched) { continue }
         $inline = $Matches['inline'].Trim()
         $body = @()
         if ($inline -and $inline -notmatch '^[|>][-+]?$') { $body += $inline }
@@ -647,14 +648,63 @@ function Get-StepRawRunLines([string]$Step) {
     return @()
 }
 
-function Test-ReleaseWorkflowExpressions([string]$Workflow) {
+function Test-WorkflowRunExpressions([string]$Workflow, [string]$WorkflowName = 'workflow') {
     $errors = @()
     foreach ($step in (Get-WorkflowSteps $Workflow)) {
-        $name = [regex]::Match($step, '(?m)^name:\s*(?<n>.+?)\s*$').Groups['n'].Value
+        $nameMatch = [regex]::Match($step, '(?m)^name:\s*(?<n>.+?)\s*$')
+        $name = if ($nameMatch.Success) { $nameMatch.Groups['n'].Value } else { '<unnamed>' }
         foreach ($line in (Get-StepRawRunLines $step)) {
             if ($line -match '\$\{\{') {
-                $errors += "step '$name' interpolates a GitHub expression inside run: $($line.Trim())"
+                $errors += "$WorkflowName step '$name' interpolates a GitHub expression inside run: $($line.Trim())"
             }
+        }
+    }
+    return $errors
+}
+
+function Test-ReleaseWorkflowExpressions([string]$Workflow) {
+    return @(Test-WorkflowRunExpressions $Workflow 'release.yml')
+}
+
+function Test-WorkflowTopLevelPermissions([string]$Workflow, [string]$WorkflowName = 'workflow') {
+    $errors = @()
+    $jobsMatch = [regex]::Match($Workflow, '(?m)^jobs:\s*$')
+    if (-not $jobsMatch.Success) { return @("$WorkflowName has no jobs section") }
+    $header = $Workflow.Substring(0, $jobsMatch.Index)
+    if ($header -match '(?m)^permissions:\s*\{\s*\}\s*(?:#.*)?$') {
+        return $errors
+    }
+    $rootPerms = [regex]::Match($header, '(?ms)^permissions:\s*(?:#[^\r\n]*)?\r?\n(?<body>(?:(?:  [^\r\n]+|[ \t]*)\r?\n?)*)')
+    if (-not $rootPerms.Success) {
+        return @("$WorkflowName must declare top-level read-only or empty permissions")
+    }
+    $entries = @($rootPerms.Groups['body'].Value -split '\r?\n' | Where-Object { $_.Trim() -and $_.Trim() -notmatch '^#' })
+    if ($entries.Count -eq 0) {
+        return @("$WorkflowName top-level permissions block has no entries; use 'permissions: {}'")
+    }
+    foreach ($entry in $entries) {
+        if ($entry -notmatch '^  [A-Za-z0-9_-]+:\s*(read|none)\s*(?:#.*)?$') {
+            $errors += "$WorkflowName top-level permissions must be read-only or empty (found: $($entry.Trim()))"
+        }
+    }
+    return $errors
+}
+
+function Test-WorkflowJobTimeouts([string]$Workflow, [string]$WorkflowName = 'workflow') {
+    $errors = @()
+    $jobs = @(Get-JobNames $Workflow)
+    if ($jobs.Count -eq 0) { return @("$WorkflowName declares no jobs") }
+    foreach ($job in $jobs) {
+        $block = Get-JobBlock $Workflow $job
+        $timeout = [regex]::Match($block, '(?m)^    timeout-minutes:\s*(?<m>\d+)\s*(?:#.*)?$')
+        if (-not $timeout.Success -or [int]$timeout.Groups['m'].Value -le 0) {
+            $errors += "$WorkflowName job $job declares no timeout-minutes"
+            continue
+        }
+        $hosted = ($block -notmatch '(?m)^    runs-on:\s*\[?\s*self-hosted\b') -and
+            ($block -notmatch '(?ms)^    runs-on:\s*\r?\n(?:      -\s*[^\r\n]+\r?\n)*      -\s*self-hosted\b')
+        if ($hosted -and [int]$timeout.Groups['m'].Value -gt 30) {
+            $errors += "$WorkflowName hosted job $job allows $($timeout.Groups['m'].Value) minutes; the ceiling is 30"
         }
     }
     return $errors
@@ -762,6 +812,68 @@ Assert-Policy ($gateStep.Count -eq 1) 'release.yml verify job must define exactl
 Assert-Policy ($gateStep[0] -notmatch '(?m)^\s*if:') 'the release gate step must be unconditional.'
 $verifier = Get-Content -LiteralPath (Join-Path $ciScripts 'verify-release-commit.ps1') -Raw
 Assert-Policy ($verifier -notmatch '(?i)\b(skip|bypass|force|override)\b\s*[\]=)]') 'the release verifier must not expose a bypass switch.'
+
+# ---- All-workflow hardening -------------------------------------------------
+# Every workflow under .github/workflows/ must declare read-only or empty top-level
+# permissions, declare explicit timeout-minutes on every job (<= 30 for hosted jobs),
+# and avoid interpolating ${{ ... }} expressions directly inside run: blocks.
+$workflowFiles = @(Get-ChildItem -LiteralPath (Join-Path $root '.github/workflows') -Filter '*.yml')
+Assert-Policy ($workflowFiles.Count -ge 7) "expected all repository workflows under .github/workflows/, found $($workflowFiles.Count)."
+foreach ($workflowFile in $workflowFiles) {
+    $text = Get-Content -LiteralPath $workflowFile.FullName -Raw
+    $permErrors = @(Test-WorkflowTopLevelPermissions $text $workflowFile.Name)
+    Assert-Policy ($permErrors.Count -eq 0) ("$($workflowFile.Name) permissions: " + ($permErrors -join '; '))
+    $timeoutErrors = @(Test-WorkflowJobTimeouts $text $workflowFile.Name)
+    Assert-Policy ($timeoutErrors.Count -eq 0) ("$($workflowFile.Name) timeouts: " + ($timeoutErrors -join '; '))
+    $exprErrors = @(Test-WorkflowRunExpressions $text $workflowFile.Name)
+    Assert-Policy ($exprErrors.Count -eq 0) ("$($workflowFile.Name) run expressions: " + ($exprErrors -join '; '))
+}
+
+# Mutations: all-workflow permission, timeout, and run-expression guards must be able to fail.
+$prCommentWorkflow = Get-Content -LiteralPath (Join-Path $root '.github/workflows/pr-merged-issue-comment.yml') -Raw
+$prCommentJob = Get-JobBlock $prCommentWorkflow 'comment'
+Assert-Policy ($null -ne $prCommentJob -and $prCommentJob -match '(?ms)^    permissions:\s*\r?\n      issues:\s*write\s*$') 'pr-merged-issue-comment.yml must scope issues: write to the comment job.'
+
+$topLevelIssuesWrite = $prCommentWorkflow -replace '(?m)^permissions:\s*\{\s*\}\s*$', "permissions:`n  issues: write"
+Assert-Policy ($topLevelIssuesWrite -ne $prCommentWorkflow) 'mutation setup: top-level issues: write was not reintroduced.'
+Assert-Policy (@(Test-WorkflowTopLevelPermissions $topLevelIssuesWrite 'pr-merged-issue-comment.yml' | Where-Object { $_ -like '*read-only or empty*issues: write*' }).Count -eq 1) 'top-level issues: write was not detected.'
+
+$missingTopLevelPerms = $prCommentWorkflow -replace '(?m)^permissions:\s*\{\s*\}\r?\n', ''
+Assert-Policy ($missingTopLevelPerms -ne $prCommentWorkflow) 'mutation setup: top-level permissions was not removed.'
+Assert-Policy (@(Test-WorkflowTopLevelPermissions $missingTopLevelPerms 'pr-merged-issue-comment.yml').Count -gt 0) 'missing top-level permissions was not detected.'
+
+$prCommentNoTimeout = $prCommentWorkflow -replace '(?m)^    timeout-minutes: 10\r?\n', ''
+Assert-Policy ($prCommentNoTimeout -ne $prCommentWorkflow) 'mutation setup: pr-merged-issue-comment.yml timeout was not removed.'
+Assert-Policy (@(Test-WorkflowJobTimeouts $prCommentNoTimeout 'pr-merged-issue-comment.yml' | Where-Object { $_ -like '*job comment declares no timeout-minutes*' }).Count -eq 1) 'missing timeout on pr-merged-issue-comment.yml comment job was not detected.'
+
+$releaseVerifyNoTimeout = $release -replace '(?m)^    timeout-minutes: 25\r?\n', ''
+Assert-Policy ($releaseVerifyNoTimeout -ne $release) 'mutation setup: release.yml verify timeout was not removed.'
+Assert-Policy (@(Test-WorkflowJobTimeouts $releaseVerifyNoTimeout 'release.yml' | Where-Object { $_ -like '*job verify declares no timeout-minutes*' }).Count -eq 1) 'missing timeout on release.yml verify job was not detected.'
+
+$releasePublishNoTimeout = $release -replace '(?m)^    timeout-minutes: 15\r?\n', ''
+Assert-Policy ($releasePublishNoTimeout -ne $release) 'mutation setup: release.yml publish timeout was not removed.'
+Assert-Policy (@(Test-WorkflowJobTimeouts $releasePublishNoTimeout 'release.yml' | Where-Object { $_ -like '*job publish declares no timeout-minutes*' }).Count -eq 1) 'missing timeout on release.yml publish job was not detected.'
+
+$pluginSecurityWorkflow = Get-Content -LiteralPath (Join-Path $root '.github/workflows/plugin-security.yml') -Raw
+$pluginScanNoTimeout = $pluginSecurityWorkflow -replace '(?m)^    timeout-minutes: 15\r?\n', ''
+Assert-Policy ($pluginScanNoTimeout -ne $pluginSecurityWorkflow) 'mutation setup: plugin-security.yml scan timeout was not removed.'
+Assert-Policy (@(Test-WorkflowJobTimeouts $pluginScanNoTimeout 'plugin-security.yml' | Where-Object { $_ -like '*job scan declares no timeout-minutes*' }).Count -eq 1) 'missing timeout on plugin-security.yml scan job was not detected.'
+
+$pluginScanTooLong = $pluginSecurityWorkflow -replace '(?m)^    timeout-minutes: 15$', '    timeout-minutes: 60'
+Assert-Policy ($pluginScanTooLong -ne $pluginSecurityWorkflow) 'mutation setup: plugin-security.yml scan timeout was not increased.'
+Assert-Policy (@(Test-WorkflowJobTimeouts $pluginScanTooLong 'plugin-security.yml' | Where-Object { $_ -like '*hosted job scan allows 60 minutes*' }).Count -eq 1) 'hosted job timeout above 30 minutes on auxiliary workflow was not detected.'
+
+$liveSmokeWorkflow = Get-Content -LiteralPath (Join-Path $root '.github/workflows/live-smoke.yml') -Raw
+Assert-Policy (@(Test-WorkflowJobTimeouts $liveSmokeWorkflow 'live-smoke.yml').Count -eq 0) 'self-hosted live-smoke.yml job with 60-minute timeout must remain allowed.'
+
+$pluginRunnerTempExpr = $pluginSecurityWorkflow.Replace('cat "$RUNNER_TEMP/hol-plugin-scan.json"', 'cat "${{ runner.temp }}/hol-plugin-scan.json"')
+Assert-Policy ($pluginRunnerTempExpr -ne $pluginSecurityWorkflow) 'mutation setup: runner.temp expression was not reintroduced in plugin-security.yml.'
+Assert-Policy (@(Test-WorkflowRunExpressions $pluginRunnerTempExpr 'plugin-security.yml' | Where-Object { $_ -like '*interpolates a GitHub expression inside run*' }).Count -eq 1) 'inline runner.temp expression inside plugin-security.yml run: was not detected.'
+
+$npmAuditWorkflow = Get-Content -LiteralPath (Join-Path $root '.github/workflows/npm-audit.yml') -Raw
+$npmAuditInlineExpr = $npmAuditWorkflow.Replace('scripts/npm-audit-allowlist.json "$AUDIT_EXIT_CODE"', "scripts/npm-audit-allowlist.json '`${{ steps.root.outputs.code }}'")
+Assert-Policy ($npmAuditInlineExpr -ne $npmAuditWorkflow) 'mutation setup: step output expression was not reintroduced in npm-audit.yml.'
+Assert-Policy (@(Test-WorkflowRunExpressions $npmAuditInlineExpr 'npm-audit.yml' | Where-Object { $_ -like '*interpolates a GitHub expression inside run*' }).Count -ge 1) 'inline step output expression inside npm-audit.yml run: was not detected.'
 
 # ---- Behavior ---------------------------------------------------------------
 
