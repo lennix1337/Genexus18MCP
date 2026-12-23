@@ -1,33 +1,13 @@
 import * as vscode from "vscode";
-import { GxFileSystemProvider, TYPE_SUFFIX } from "./gxFileSystem";
+import { GxFileSystemProvider } from "./gxFileSystem";
 import { GxUriParser } from "./utils/GxUriParser";
 import { Logger } from "./utils/Logger";
 import { isVariableToken, stripVariablePrefix } from "./utils/GxVariableToken";
-
-// Cap on how many `usedby:` hits we deep-scan for a real Range. Objects beyond the cap
-// still get a Location (object-level, (0,0)) so they aren't lost, but their source isn't
-// fetched/scanned — that would mean fetching potentially hundreds of objects' source.
-const MAX_DEEP_SCAN = 50;
-
-// Keep each batched `genexus_read` at or below the Gateway's `results.Count > 10`
-// array-trimming threshold (the Gateway tool payload `ResultsTrimBudget = 78000`).
-const BATCH_READ_CHUNK_SIZE = 10;
-
-// Timeout aligned with fetching up to 10 object sources in one batched MCP call.
-const BATCH_READ_TIMEOUT_MS = 30000;
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function isAbortError(error: unknown): boolean {
-  return (
-    (error instanceof Error && error.name === "AbortError") ||
-    (typeof error === "object" &&
-      error !== null &&
-      (error as { code?: unknown }).code === "ABORT_ERR")
-  );
-}
+import { isAbortError, linkCancellationToken } from "./utils/cancellation";
+import {
+  escapeRegExp,
+  scanGxObjectSourcesInBatches,
+} from "./utils/GxSourceBatchScanner";
 
 export class GxReferenceProvider implements vscode.ReferenceProvider {
   constructor(private readonly provider: GxFileSystemProvider) {}
@@ -76,48 +56,39 @@ export class GxReferenceProvider implements vscode.ReferenceProvider {
       if (!results || !results.results) return [];
 
       const objects: any[] = results.results;
-      const toScan = objects.slice(0, MAX_DEEP_SCAN);
-      const overflow = objects.slice(MAX_DEEP_SCAN);
+      const { signal, dispose } = linkCancellationToken(token);
 
-      if (overflow.length > 0) {
-        Logger.info(
-          `[Nexus IDE] References for '${targetName}': ${objects.length} object(s) found via usedby, deep-scanning only the first ${MAX_DEEP_SCAN}. ${overflow.length} object(s) reported at object-level location only.`,
-        );
-      }
-
-      const locations: vscode.Location[] = [];
-      const controller = new AbortController();
-      const cancelSub = token?.onCancellationRequested?.(() => controller.abort());
-      if (token?.isCancellationRequested) {
-        controller.abort();
-      }
-
+      let scanned: Array<{ item: any; ranges: vscode.Range[] }>;
       try {
-        for (let offset = 0; offset < toScan.length; offset += BATCH_READ_CHUNK_SIZE) {
-          if (token?.isCancellationRequested) return [];
-          const chunk = toScan.slice(offset, offset + BATCH_READ_CHUNK_SIZE);
-          const chunkLocations = await this.locateInObjectChunk(
-            chunk,
-            targetName,
-            controller.signal,
-            token,
-          );
-          if (token?.isCancellationRequested) return [];
-          locations.push(...chunkLocations);
-        }
+        scanned = await scanGxObjectSourcesInBatches({
+          provider: this.provider,
+          items: objects,
+          targetName,
+          signal,
+          token,
+          onOverflow: (totalCount, overflowCount, maxDeepScan) => {
+            Logger.info(
+              `[Nexus IDE] References for '${targetName}': ${totalCount} object(s) found via usedby, deep-scanning only the first ${maxDeepScan}. ${overflowCount} object(s) reported at object-level location only.`,
+            );
+          },
+          onChunkError: (chunkSize, error) => {
+            Logger.warn(
+              `[Nexus IDE] Failed to fetch batch source for ${chunkSize} object(s) while resolving references to '${targetName}': ${error}`,
+            );
+          },
+        });
       } finally {
-        cancelSub?.dispose();
+        dispose();
       }
 
       if (token?.isCancellationRequested) return [];
 
-      for (const obj of overflow) {
-        locations.push(
-          new vscode.Location(
-            GxUriParser.toEditorUri(obj.type, obj.name),
-            new vscode.Position(0, 0),
-          ),
-        );
+      const locations: vscode.Location[] = [];
+      for (const { item, ranges } of scanned) {
+        const uri = GxUriParser.toEditorUri(item.type, item.name);
+        for (const range of ranges) {
+          locations.push(new vscode.Location(uri, range));
+        }
       }
 
       return locations;
@@ -156,91 +127,5 @@ export class GxReferenceProvider implements vscode.ReferenceProvider {
     }
 
     return locations;
-  }
-
-  private toTargetName(obj: any): string {
-    return obj.type && TYPE_SUFFIX[obj.type] ? `${obj.type}:${obj.name}` : obj.name;
-  }
-
-  private scanSourceLocations(
-    uri: vscode.Uri,
-    item: any,
-    targetName: string,
-  ): vscode.Location[] {
-    const fallback = [new vscode.Location(uri, new vscode.Position(0, 0))];
-    if (!item || item.error || typeof item.source !== "string") {
-      return fallback;
-    }
-
-    const source = item.isBase64
-      ? Buffer.from(item.source, "base64").toString("utf8")
-      : item.source;
-    const lines = source.split(/\r?\n/);
-    const lineRegex = new RegExp(`\\b${escapeRegExp(targetName)}\\b`, "gi");
-    const locations: vscode.Location[] = [];
-
-    lines.forEach((lineText: string, lineIndex: number) => {
-      lineRegex.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = lineRegex.exec(lineText)) !== null) {
-        const start = new vscode.Position(lineIndex, match.index);
-        const end = new vscode.Position(lineIndex, match.index + match[0].length);
-        locations.push(new vscode.Location(uri, new vscode.Range(start, end)));
-      }
-    });
-
-    return locations.length > 0 ? locations : fallback;
-  }
-
-  private async locateInObjectChunk(
-    chunk: any[],
-    targetName: string,
-    signal: AbortSignal,
-    token?: vscode.CancellationToken,
-  ): Promise<vscode.Location[]> {
-    const entries = chunk.map((obj) => ({
-      obj,
-      target: this.toTargetName(obj),
-      uri: GxUriParser.toEditorUri(obj.type, obj.name),
-    }));
-    const targets = entries.map((entry) => entry.target);
-
-    try {
-      const response = await this.provider.callMcpTool(
-        "genexus_read",
-        { targets, part: "Source" },
-        BATCH_READ_TIMEOUT_MS,
-        signal,
-      );
-
-      if (token?.isCancellationRequested) return [];
-
-      const resultsByObject = new Map<string, any>();
-      if (response && Array.isArray(response.results)) {
-        for (const item of response.results) {
-          if (item && typeof item.object === "string" && !resultsByObject.has(item.object)) {
-            resultsByObject.set(item.object, item);
-          }
-        }
-      }
-
-      const locations: vscode.Location[] = [];
-      for (const entry of entries) {
-        const item = resultsByObject.get(entry.target);
-        locations.push(...this.scanSourceLocations(entry.uri, item, targetName));
-      }
-
-      return locations;
-    } catch (e) {
-      if (isAbortError(e) || token?.isCancellationRequested) {
-        throw e;
-      }
-      Logger.warn(
-        `[Nexus IDE] Failed to fetch batch source for ${targets.length} object(s) while resolving references to '${targetName}': ${e}`,
-      );
-      return entries.map(
-        (entry) => new vscode.Location(entry.uri, new vscode.Position(0, 0)),
-      );
-    }
   }
 }
