@@ -32,12 +32,12 @@ namespace GxMcp.Worker.Services
                             new JObject { ["path"] = "<kb path>" })));
                 }
 
-                dynamic environment = TryGet(() => (object)kb.DesignModel.Environment);
+                dynamic environment = SdkReflection.Safe(() => (object)kb.DesignModel.Environment);
                 string environmentName = _kbService?.GetActiveEnvironment();
                 if (string.IsNullOrWhiteSpace(environmentName))
-                    environmentName = TryGet(() => (string)environment.TargetModel.Name);
+                    environmentName = SdkReflection.Safe(() => (string)environment.TargetModel.Name);
                 if (string.IsNullOrWhiteSpace(environmentName))
-                    environmentName = TryGet(() => (string)environment.Name);
+                    environmentName = SdkReflection.Safe(() => (string)environment.Name);
                 env["environment"] = environmentName;
                 env["environmentState"] = string.IsNullOrWhiteSpace(environmentName) ? "unresolved" : "resolved";
 
@@ -224,9 +224,9 @@ namespace GxMcp.Worker.Services
         private static JObject BuildEntry(dynamic ds)
         {
             // GxDataStore has no direct Name property — fall back to its Category name / Type.
-            string name = TryGet(() => (string)ds.Name)
-                          ?? TryGet(() => (string)ds.Category.Name)
-                          ?? TryGet(() => (string)ds.Type)
+            string name = SdkReflection.Safe(() => (string)ds.Name)
+                          ?? SdkReflection.Safe(() => (string)ds.Category.Name)
+                          ?? SdkReflection.Safe(() => (string)ds.Type)
                           ?? "";
             int dbmsInt = DatabaseProviderResolver.GetDbmsCode(ds);
             string family = DatabaseProviderResolver.ResolveFamily(ds);
@@ -366,11 +366,6 @@ namespace GxMcp.Worker.Services
                 case "saphana": return "SAPHana";
                 default: return "Unknown";
             }
-        }
-
-        private static T TryGet<T>(Func<T> f)
-        {
-            try { return f(); } catch { return default(T); }
         }
 
         public static string DbmsTypeLabel(int dbmsType)

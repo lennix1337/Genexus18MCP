@@ -921,8 +921,8 @@ namespace GxMcp.Worker.Services
                 foreach (KBObject obj in kb.DesignModel.Objects.GetAll(global::Artech.Architecture.Common.KBObjectClasses.Module))
                 {
                     if (obj == null || !string.Equals(obj.TypeDescriptor?.Name, "Module", StringComparison.OrdinalIgnoreCase)) continue;
-                    string guid = SafeString(() => obj.Guid == Guid.Empty ? string.Empty : obj.Guid.ToString());
-                    string entityKey = SafeString(() => obj.Key?.ToString());
+                    string guid = SdkReflection.Safe(() => obj.Guid == Guid.Empty ? string.Empty : obj.Guid.ToString());
+                    string entityKey = SdkReflection.Safe(() => obj.Key?.ToString());
                     string path = BuildModulePath(obj);
                     string parent = path;
                     int parentSeparator = path.LastIndexOf('/');
@@ -934,7 +934,7 @@ namespace GxMcp.Worker.Services
                     {
                         ["name"] = obj.Name,
                         ["version"] = obj.GetPropertyValue<string>("ModuleVersion"),
-                        ["description"] = SafeString(() => obj.Description),
+                        ["description"] = SdkReflection.Safe(() => obj.Description),
                         ["guid"] = guid,
                         ["entityKey"] = entityKey,
                         ["parent"] = parent,
@@ -975,9 +975,9 @@ namespace GxMcp.Worker.Services
             KBObject current = module;
             for (int depth = 0; current != null && depth < 64; depth++)
             {
-                string name = SafeString(() => current.Name);
+                string name = SdkReflection.Safe(() => current.Name);
                 if (string.IsNullOrWhiteSpace(name)) break;
-                string key = SafeString(() => current.Guid == Guid.Empty ? name : current.Guid.ToString());
+                string key = SdkReflection.Safe(() => current.Guid == Guid.Empty ? name : current.Guid.ToString());
                 if (!seen.Add(key)) break;
                 names.Add(name);
                 try { current = current.Parent; }
@@ -1047,11 +1047,6 @@ namespace GxMcp.Worker.Services
                 ["serverUrl"] = ToJToken(ReadSdkProperty(package, "ServerUrl")),
                 ["tags"] = ToJToken(ReadSdkProperty(package, "Tags"))
             };
-        }
-
-        private static string SafeString(Func<string> getter)
-        {
-            try { return getter(); } catch { return null; }
         }
     }
 }
