@@ -222,6 +222,102 @@ $suite = Get-Content -LiteralPath (Join-Path $root 'scripts/tests/run-release-sc
 Assert-Policy ($suite -match "(?m)^\s*'test-ci-workflow-policy\.ps1',?\s*$") 'the release script suite must run test-ci-workflow-policy.ps1.'
 Assert-Policy ($contracts -notmatch '(?m)^    (if|needs):') 'contracts must always run: its line-ending check covers every changed file.'
 
+# Every PowerShell script under scripts/tests/ must be wired into run-release-script-tests.ps1,
+# invoked directly in .github/workflows/ci.yml, or explicitly allow-listed with a reason.
+function Get-ReleaseSuiteTests([string]$SuiteText) {
+    $match = [regex]::Match($SuiteText, '(?ms)^\$tests\s*=\s*@\((?<body>.*?)\r?\n\)')
+    if (-not $match.Success) { return @() }
+    @([regex]::Matches($match.Groups['body'].Value, "(?m)^\s*'([^']+\.ps1)'\s*,?\s*(?:#.*)?$") | ForEach-Object { $_.Groups[1].Value })
+}
+
+function Test-PowerShellTestCompleteness(
+    [string[]]$DiskScripts,
+    [string]$SuiteText,
+    [string]$Workflow,
+    [System.Collections.IDictionary]$AllowList
+) {
+    $errors = @()
+    $diskSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($script in @($DiskScripts)) { [void]$diskSet.Add($script) }
+
+    $suiteTests = @(Get-ReleaseSuiteTests $SuiteText)
+    if ($suiteTests.Count -eq 0) {
+        return @('could not parse $tests from scripts/tests/run-release-script-tests.ps1')
+    }
+    $suiteSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $suiteTests) {
+        if (-not $suiteSet.Add($entry)) {
+            $errors += "run-release-script-tests.ps1 lists '$entry' more than once"
+        }
+        if (-not $diskSet.Contains($entry)) {
+            $errors += "run-release-script-tests.ps1 references missing file 'scripts/tests/$entry'"
+        }
+    }
+
+    $workflowNoComments = $Workflow -replace '(?m)^\s*#[^\r\n]*$', ''
+    $ciDirectSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($match in [regex]::Matches($workflowNoComments, 'scripts/tests/([A-Za-z0-9_.-]+\.ps1)')) {
+        [void]$ciDirectSet.Add($match.Groups[1].Value)
+    }
+
+    $allowSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($key in @($AllowList.Keys)) {
+        [void]$allowSet.Add([string]$key)
+        if ([string]::IsNullOrWhiteSpace([string]$AllowList[$key])) {
+            $errors += "PowerShell test allow-list entry '$key' must include a reason"
+        }
+        if (-not $diskSet.Contains([string]$key)) {
+            $errors += "PowerShell test allow-list references missing file 'scripts/tests/$key'"
+        }
+    }
+
+    foreach ($script in @($DiskScripts | Sort-Object)) {
+        if (-not ($suiteSet.Contains($script) -or $ciDirectSet.Contains($script) -or $allowSet.Contains($script))) {
+            $errors += "scripts/tests/$script is not wired into run-release-script-tests.ps1, invoked directly in .github/workflows/ci.yml, or explicitly allow-listed"
+        }
+    }
+    return $errors
+}
+
+$psTestAllowList = [ordered]@{
+    'release-dryrun-harness.ps1' = 'shared helper dot-sourced by test-release-dryrun.ps1'
+    'test-live-reload-smoke.ps1' = 'requires a live KB and GeneXus SDK runtime'
+}
+$diskPsTests = @(Get-ChildItem -LiteralPath (Join-Path $root 'scripts/tests') -Filter '*.ps1' -File | Select-Object -ExpandProperty Name)
+Assert-Policy ($diskPsTests.Count -gt 40) 'PowerShell test discovery under scripts/tests/ must find the test scripts.'
+$psCompletenessErrors = @(Test-PowerShellTestCompleteness -DiskScripts $diskPsTests -SuiteText $suite -Workflow $ci -AllowList $psTestAllowList)
+Assert-Policy ($psCompletenessErrors.Count -eq 0) ('PowerShell test completeness: ' + ($psCompletenessErrors -join '; '))
+foreach ($kbGuard in @('test-sdk-local-build.ps1', 'test-validate-engine-tds-live.ps1')) {
+    Assert-Policy (@(Get-ReleaseSuiteTests $suite) -contains $kbGuard) "the release script suite must run offline KB guard $kbGuard."
+}
+
+# Mutations: dropping a wired suite, adding an unwired script, referencing missing files, or commenting out a direct CI script must fail.
+$withoutSdkLocalBuild = $suite -replace "(?m)^\s*'test-sdk-local-build\.ps1',?\r?\n", ''
+Assert-Policy ($withoutSdkLocalBuild -ne $suite) 'mutation setup: test-sdk-local-build.ps1 was not removed from $tests.'
+Assert-Policy (@(Test-PowerShellTestCompleteness -DiskScripts $diskPsTests -SuiteText $withoutSdkLocalBuild -Workflow $ci -AllowList $psTestAllowList | Where-Object { $_ -like '*test-sdk-local-build.ps1 is not wired*' }).Count -eq 1) 'dropping test-sdk-local-build.ps1 from $tests was not detected.'
+
+$withoutTdsLivePlan = $suite -replace "(?m)^\s*'test-validate-engine-tds-live\.ps1',?\r?\n", ''
+Assert-Policy ($withoutTdsLivePlan -ne $suite) 'mutation setup: test-validate-engine-tds-live.ps1 was not removed from $tests.'
+Assert-Policy (@(Test-PowerShellTestCompleteness -DiskScripts $diskPsTests -SuiteText $withoutTdsLivePlan -Workflow $ci -AllowList $psTestAllowList | Where-Object { $_ -like '*test-validate-engine-tds-live.ps1 is not wired*' }).Count -eq 1) 'dropping test-validate-engine-tds-live.ps1 from $tests was not detected.'
+
+$withUnwiredDiskScript = @($diskPsTests + 'test-unwired-guard.ps1')
+Assert-Policy (@(Test-PowerShellTestCompleteness -DiskScripts $withUnwiredDiskScript -SuiteText $suite -Workflow $ci -AllowList $psTestAllowList | Where-Object { $_ -like '*test-unwired-guard.ps1 is not wired*' }).Count -eq 1) 'an unwired PowerShell test script under scripts/tests/ was not detected.'
+
+$suiteWithMissingFile = $suite.Replace("'test-run-gate.ps1',", "'test-run-gate.ps1',`n    'test-missing-suite.ps1',")
+Assert-Policy ($suiteWithMissingFile -ne $suite) 'mutation setup: missing suite entry was not injected.'
+Assert-Policy (@(Test-PowerShellTestCompleteness -DiskScripts $diskPsTests -SuiteText $suiteWithMissingFile -Workflow $ci -AllowList $psTestAllowList | Where-Object { $_ -like '*references missing file*test-missing-suite.ps1*' }).Count -eq 1) 'a missing file referenced in $tests was not detected.'
+
+$allowListWithMissingFile = [ordered]@{
+    'release-dryrun-harness.ps1' = $psTestAllowList['release-dryrun-harness.ps1']
+    'test-live-reload-smoke.ps1' = $psTestAllowList['test-live-reload-smoke.ps1']
+    'test-missing-allowlist.ps1' = 'stale entry'
+}
+Assert-Policy (@(Test-PowerShellTestCompleteness -DiskScripts $diskPsTests -SuiteText $suite -Workflow $ci -AllowList $allowListWithMissingFile | Where-Object { $_ -like '*allow-list references missing file*test-missing-allowlist.ps1*' }).Count -eq 1) 'a missing file referenced in the allow-list was not detected.'
+
+$commentedCiScript = $ci -replace '(?m)^(\s*)\./scripts/tests/test-upstream-drift\.ps1', '$1# ./scripts/tests/test-upstream-drift.ps1'
+Assert-Policy ($commentedCiScript -ne $ci) 'mutation setup: test-upstream-drift.ps1 was not commented out in ci.yml.'
+Assert-Policy (@(Test-PowerShellTestCompleteness -DiskScripts $diskPsTests -SuiteText $suite -Workflow $commentedCiScript -AllowList $psTestAllowList | Where-Object { $_ -like '*test-upstream-drift.ps1 is not wired*' }).Count -eq 1) 'commenting out a directly-invoked CI test script was not detected.'
+
 # The contracts job must discover every Python test under scripts/tests/ unconditionally
 # (no hardcoded test lists) and run generate-operation-contract-inventory.py --check unconditionally.
 function Test-ContractsPythonAndInventory([string]$Workflow) {
