@@ -3293,20 +3293,112 @@ namespace GxMcp.Worker.Services
         {
             typeGuid = Guid.Empty;
             id = 0;
-            if (string.IsNullOrWhiteSpace(raw)) return false;
-            string value = raw.Trim();
-            bool wrapped = value.StartsWith("EntityKey(", StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(raw)) return false;
+
+            int start = 0;
+            int end = raw.Length;
+            while (start < end && char.IsWhiteSpace(raw[start])) start++;
+            while (end > start && char.IsWhiteSpace(raw[end - 1])) end--;
+            if (start >= end) return false;
+
+            const string prefix = "EntityKey(";
+            bool wrapped = (end - start) > prefix.Length
+                && string.Compare(raw, start, prefix, 0, prefix.Length, StringComparison.OrdinalIgnoreCase) == 0;
             if (wrapped)
             {
-                if (!value.EndsWith(")", StringComparison.Ordinal)) return false;
-                value = value.Substring("EntityKey(".Length, value.Length - "EntityKey(".Length - 1).Trim();
+                if (raw[end - 1] != ')') return false;
+                start += prefix.Length;
+                end--;
+                while (start < end && char.IsWhiteSpace(raw[start])) start++;
+                while (end > start && char.IsWhiteSpace(raw[end - 1])) end--;
             }
-            var match = System.Text.RegularExpressions.Regex.Match(value,
-                @"\A(?<type>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s*"
-                + (wrapped ? "," : "[:-]") + @"\s*(?<id>[0-9]+)\z");
-            return match.Success
-                && Guid.TryParse(match.Groups["type"].Value, out typeGuid)
-                && int.TryParse(match.Groups["id"].Value, out id);
+
+            if ((end - start) < 38 || !TryParseStrictGuidD(raw, start, out Guid parsedGuid))
+                return false;
+
+            int pos = start + 36;
+            while (pos < end && char.IsWhiteSpace(raw[pos])) pos++;
+            if (pos >= end) return false;
+
+            char sep = raw[pos];
+            if (wrapped ? sep != ',' : (sep != ':' && sep != '-'))
+                return false;
+            pos++;
+
+            while (pos < end && char.IsWhiteSpace(raw[pos])) pos++;
+            if (pos >= end) return false;
+
+            long parsedId = 0;
+            while (pos < end)
+            {
+                char ch = raw[pos];
+                if (ch < '0' || ch > '9') return false;
+                parsedId = (parsedId * 10) + (ch - '0');
+                if (parsedId > int.MaxValue) return false;
+                pos++;
+            }
+
+            typeGuid = parsedGuid;
+            id = (int)parsedId;
+            return true;
+        }
+
+        private static bool TryParseStrictGuidD(string raw, int offset, out Guid guid)
+        {
+            guid = Guid.Empty;
+            if (raw[offset + 8] != '-' || raw[offset + 13] != '-' || raw[offset + 18] != '-' || raw[offset + 23] != '-')
+                return false;
+
+            if (!TryParseHexUInt(raw, offset, 8, out uint a)
+                || !TryParseHexUInt(raw, offset + 9, 4, out uint b)
+                || !TryParseHexUInt(raw, offset + 14, 4, out uint c)
+                || !TryParseHexByte(raw, offset + 19, out byte d)
+                || !TryParseHexByte(raw, offset + 21, out byte e)
+                || !TryParseHexByte(raw, offset + 24, out byte f)
+                || !TryParseHexByte(raw, offset + 26, out byte g)
+                || !TryParseHexByte(raw, offset + 28, out byte h)
+                || !TryParseHexByte(raw, offset + 30, out byte i)
+                || !TryParseHexByte(raw, offset + 32, out byte j)
+                || !TryParseHexByte(raw, offset + 34, out byte k))
+            {
+                return false;
+            }
+
+            guid = new Guid((int)a, (short)b, (short)c, d, e, f, g, h, i, j, k);
+            return true;
+        }
+
+        private static bool TryParseHexUInt(string raw, int offset, int length, out uint value)
+        {
+            value = 0;
+            for (int idx = 0; idx < length; idx++)
+            {
+                int nibble = HexValue(raw[offset + idx]);
+                if (nibble < 0) return false;
+                value = (value << 4) | (uint)nibble;
+            }
+            return true;
+        }
+
+        private static bool TryParseHexByte(string raw, int offset, out byte value)
+        {
+            int hi = HexValue(raw[offset]);
+            int lo = HexValue(raw[offset + 1]);
+            if (hi < 0 || lo < 0)
+            {
+                value = 0;
+                return false;
+            }
+            value = (byte)((hi << 4) | lo);
+            return true;
+        }
+
+        private static int HexValue(char c)
+        {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
         }
 
         internal static string ResolveTargetForIdentity(string target, string guid, string entityKey, string path)

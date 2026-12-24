@@ -126,7 +126,7 @@ namespace GxMcp.Worker.Services
             List<TextSelector> explicitTargets = ExplicitTargets(target, args);
             // The native export is the only path that selects an object by its GUID or EntityKey.
             bool selectionOk = _selector.TrySelectEntries(target, args, allowAll: true, out List<SearchIndex.IndexEntry> selected, out string selectionError,
-                options.IncludeChildren, allowIdentity: true);
+                options.IncludeChildren, allowIdentity: true, out List<TextSelector> unmatchedExplicitTargets);
             // The index is read after the selection, which may itself have loaded it.
             SearchIndex loadedIndex = _indexCacheService?.TryGetLoadedIndex();
             bool indexReady = loadedIndex?.Objects != null && loadedIndex.Objects.Count > 0;
@@ -141,20 +141,20 @@ namespace GxMcp.Worker.Services
                     return false;
                 }
                 selected = new List<SearchIndex.IndexEntry>();
+                unmatchedExplicitTargets = explicitTargets;
             }
             // An explicit target the index does not hold is looked up in the SDK, as genexus_read does. What the SDK
             // finds takes the request's filters and limit, as an indexed entry does.
             var unresolved = new List<TextSelector>();
             var lookedUp = new List<SearchIndex.IndexEntry>();
-            foreach (TextSelector explicitTarget in explicitTargets)
+            foreach (TextSelector explicitTarget in unmatchedExplicitTargets)
             {
-                if (indexReady && loadedIndex.Objects.Values.Any(entry => TextSelectorParser.Matches(explicitTarget, entry, allowIdentity: true))) continue;
-                if (selected.Any(entry => TextSelectorParser.Matches(explicitTarget, entry, allowIdentity: true))) continue;
                 SearchIndex.IndexEntry found = _sdkEntryLookup(explicitTarget);
                 if (found == null) unresolved.Add(explicitTarget);
                 else lookedUp.Add(found);
             }
-            selected = TextTreeSelectionService.AddLookedUp(selected, lookedUp, args);
+            if (lookedUp.Count > 0)
+                selected = TextTreeSelectionService.AddLookedUp(selected, lookedUp, args);
             if (selected.Count == 0)
             {
                 if (unresolved.Count > 0)
@@ -221,9 +221,7 @@ namespace GxMcp.Worker.Services
         private static List<TextSelector> ExplicitTargets(string target, JObject args)
         {
             return TextTreeSelectionService.ReadSelectors(target, args)
-                .Where(selector => !TextSelectorParser.IsAll(selector)
-                    && !string.IsNullOrWhiteSpace(selector.Name)
-                    && selector.Name.IndexOf('*') < 0)
+                .Where(TextTreeSelectionService.IsExplicitTarget)
                 .ToList();
         }
 
@@ -240,8 +238,9 @@ namespace GxMcp.Worker.Services
         // The argument of the lookup for one explicit target: a GUID, an EntityKey or a name, and only one of them.
         internal static (string Name, string Guid, string EntityKey) LookupIdentity(TextSelector explicitTarget)
         {
-            bool isGuid = Guid.TryParse(explicitTarget.Name, out _);
-            bool isEntityKey = !isGuid && ObjectService.TryParseEntityKey(explicitTarget.Name, out _, out _);
+            ParsedTextSelector parsed = explicitTarget.GetParsed();
+            bool isGuid = parsed.HasGuid;
+            bool isEntityKey = !isGuid && parsed.HasEntityKey;
             return (
                 isGuid || isEntityKey ? null : explicitTarget.Name,
                 isGuid ? explicitTarget.Name : null,
