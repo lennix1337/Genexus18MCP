@@ -379,14 +379,15 @@ namespace GxMcp.Worker.Services
 
         public void SetStoreDirectoryForTest(string dir)
         {
+            // _flushGate before _ioGate, the order FlushCatalog takes them in. The reverse
+            // order deadlocked whenever the flush timer fired while a test was resetting
+            // the store: each side held the gate the other one was waiting for.
+            lock (_flushGate)
             lock (_ioGate)
             {
-                lock (_flushGate)
-                {
-                    _flushTimer?.Dispose();
-                    _flushTimer = null;
-                    _isCatalogDirty = false;
-                }
+                _flushTimer?.Dispose();
+                _flushTimer = null;
+                _isCatalogDirty = false;
                 _storeDirectory = dir;
                 _records.Clear();
                 _trigramIndex.Clear();

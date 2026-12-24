@@ -59,11 +59,18 @@ namespace GxMcp.Worker.Tests
         /// The exact total the removed implementation computed on every insert. Read
         /// from the files on disk rather than from the catalog, so it checks the
         /// counter instead of agreeing with it by construction.
+        ///
+        /// <para>
+        /// Only stored bodies are summed. The store's flush timer writes its own catalog
+        /// and trigram postings into the same directory once inserts pause for 1.5 s, and
+        /// the budget never counts those. Summing every file made the result depend on
+        /// whether a slow host let the timer fire in the middle of a test.
+        /// </para>
         /// </summary>
         private long ExhaustiveTotal()
         {
             long total = 0;
-            foreach (var f in Directory.GetFiles(_tempDir, "*", SearchOption.AllDirectories))
+            foreach (var f in Directory.GetFiles(_tempDir, "*.bin.gz", SearchOption.AllDirectories))
                 total += new FileInfo(f).Length;
             return total;
         }
@@ -174,6 +181,68 @@ namespace GxMcp.Worker.Tests
 
             long tracked = SourceStoreService.Instance.TrackedStorageBytes();
             Assert.Equal(ExhaustiveTotal(), tracked);
+        }
+
+        /// <summary>
+        /// Drives the flush the timer would perform, so the comparison is checked with the
+        /// store's own metadata on disk on every run instead of only on a slow host.
+        /// </summary>
+        [Fact]
+        public void Tracked_Total_Matches_The_Stored_Bodies_After_A_Catalog_Flush()
+        {
+            for (int i = 0; i < 5; i++) Assert.True(Put(i, "// synthetic source " + i));
+
+            SourceStoreService.Instance.FlushCatalogForTest();
+
+            Assert.True(File.Exists(Path.Combine(_tempDir, "catalog.json.gz")),
+                "the flush must have written the catalog, or this proves nothing");
+            Assert.Equal(5, Directory.GetFiles(_tempDir, "*.bin.gz", SearchOption.AllDirectories).Length);
+            Assert.Equal(ExhaustiveTotal(), SourceStoreService.Instance.TrackedStorageBytes());
+        }
+
+        /// <summary>
+        /// A flush holds <c>_flushGate</c> and then needs <c>_ioGate</c>. Resetting the
+        /// store used to take them the other way round, so a timer firing during a reset
+        /// hung the whole test run. This holds the flush gate as a flush would and checks
+        /// that the waiting reset has not taken the gate the flush still needs.
+        /// </summary>
+        [Fact]
+        public void Resetting_The_Store_Does_Not_Hold_The_Io_Gate_While_A_Flush_Is_Running()
+        {
+            var store = SourceStoreService.Instance;
+            object flushGate = Gate(store, "_flushGate");
+            object ioGate = Gate(store, "_ioGate");
+            var reset = new System.Threading.Thread(() => store.SetStoreDirectoryForTest(_tempDir))
+            {
+                IsBackground = true
+            };
+
+            bool ioGateWasFree = false;
+            bool resetBlocked;
+            lock (flushGate)
+            {
+                reset.Start();
+                resetBlocked = System.Threading.SpinWait.SpinUntil(
+                    () => (reset.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0,
+                    TimeSpan.FromSeconds(30));
+                if (System.Threading.Monitor.TryEnter(ioGate))
+                {
+                    ioGateWasFree = true;
+                    System.Threading.Monitor.Exit(ioGate);
+                }
+            }
+
+            Assert.True(reset.Join(TimeSpan.FromSeconds(30)), "the reset never finished");
+            Assert.True(resetBlocked, "the reset must have waited for the flush, or this proves nothing");
+            Assert.True(ioGateWasFree, "the reset held _ioGate while waiting for _flushGate");
+        }
+
+        private static object Gate(SourceStoreService store, string name)
+        {
+            var field = typeof(SourceStoreService).GetField(name,
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(field);
+            return field.GetValue(store);
         }
 
         [Fact]
