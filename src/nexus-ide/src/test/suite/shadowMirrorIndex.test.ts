@@ -61,6 +61,7 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
       const shadowService = new GxShadowService("http://127.0.0.1:1", tempRoot, {
         indexFlushDebounceMs: 25,
       });
+      await GxUriParser.loadMirrorIndexAsync(tempRoot);
 
       let readIndexCalls = 0;
       let syncWriteIndexCalls = 0;
@@ -168,6 +169,7 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
       const shadowService = new GxShadowService("http://127.0.0.1:1", tempRoot, {
         indexFlushDebounceMs: 60,
       });
+      await GxUriParser.loadMirrorIndexAsync(tempRoot);
 
       let readIndexCalls = 0;
       let syncWriteIndexCalls = 0;
@@ -395,6 +397,7 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
         const shadowService = new GxShadowService("http://127.0.0.1:1", tempRoot, {
           indexFlushDebounceMs: 50,
         });
+        await GxUriParser.loadMirrorIndexAsync(tempRoot);
 
         const uri = vscode.Uri.parse(`gxkb18:/Procedure/${target.name}.gx`);
         const payload = Buffer.from("// benchmark save\nMsg('fast')\n", "utf8");
