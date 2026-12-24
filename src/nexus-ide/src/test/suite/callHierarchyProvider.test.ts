@@ -8,6 +8,11 @@ import { GxFileSystemProvider } from "../../gxFileSystem";
 import { ProviderManager } from "../../managers/ProviderManager";
 import { GxUriParser } from "../../utils/GxUriParser";
 import { Logger } from "../../utils/Logger";
+import {
+  ACTION_OPEN_OUTPUT_LOG,
+  ACTION_REBUILD_KB_INDEX,
+  NavigationErrorNotifier,
+} from "../../utils/NavigationErrorNotifier";
 
 const NO_TOKEN = {} as vscode.CancellationToken;
 
@@ -689,5 +694,128 @@ suite("GxCallHierarchyProvider", () => {
     } finally {
       tokenSource.dispose();
     }
+  });
+
+  test("notifies user without blocking when prepareCallHierarchy encounters queryObjects exception or error payload", async () => {
+    const doc = await openUntitledGxDoc("CalcInvoice.Call(&Id)");
+    const fsProvider = new GxFileSystemProvider();
+    const shownWarnings: Array<{ message: string; actions: string[] }> = [];
+    const loggedErrors: string[] = [];
+    const loggedWarns: string[] = [];
+
+    // Spy on showWarningMessage while returning a never-settling promise to prove
+    // prepareCallHierarchy returns immediately without blocking on user toast interaction.
+    const spyNotifier = new NavigationErrorNotifier(
+      {
+        showWarningMessage: (message, ...actions) => {
+          shownWarnings.push({ message, actions });
+          return new Promise<string | undefined>(() => {});
+        },
+        logError: (msg) => loggedErrors.push(msg),
+        logWarn: (msg) => loggedWarns.push(msg),
+      },
+      { cooldownMs: 0 },
+    );
+
+    const provider = new GxCallHierarchyProvider(fsProvider, undefined, spyNotifier);
+
+    (fsProvider as any).queryObjects = async () => {
+      throw new Error("Gateway unreachable");
+    };
+    const fromException = await provider.prepareCallHierarchy(
+      doc,
+      new vscode.Position(0, 3),
+      NO_TOKEN,
+    );
+    assert.strictEqual(fromException, undefined);
+    assert.strictEqual(loggedErrors.length, 1);
+    assert.strictEqual(shownWarnings.length, 1);
+    assert.ok(shownWarnings[0].message.includes("CalcInvoice"));
+    assert.ok(shownWarnings[0].message.includes("Gateway unreachable"));
+    assert.deepStrictEqual(shownWarnings[0].actions, [ACTION_OPEN_OUTPUT_LOG]);
+
+    (fsProvider as any).queryObjects = async () => ({
+      status: "Indexing",
+      code: "IndexNotReady",
+      message: "KB search index is still building",
+    });
+    const fromIndexNotReady = await provider.prepareCallHierarchy(
+      doc,
+      new vscode.Position(0, 3),
+      NO_TOKEN,
+    );
+    assert.strictEqual(fromIndexNotReady, undefined);
+    assert.strictEqual(loggedWarns.length, 1);
+    assert.strictEqual(shownWarnings.length, 2);
+    assert.deepStrictEqual(shownWarnings[1].actions, [
+      ACTION_OPEN_OUTPUT_LOG,
+      ACTION_REBUILD_KB_INDEX,
+    ]);
+  });
+
+  test("notifies user when incoming/outgoing Call Hierarchy receives MCP error payload, malformed response, or exception", async () => {
+    GxUriParser.configureShadowRoot(undefined);
+    const fsProvider = new GxFileSystemProvider();
+    const shownWarnings: Array<{ message: string; actions: string[] }> = [];
+    const loggedErrors: string[] = [];
+    const loggedWarns: string[] = [];
+
+    const notifier = new NavigationErrorNotifier(
+      {
+        showWarningMessage: async (message, ...actions) => {
+          shownWarnings.push({ message, actions });
+          return undefined;
+        },
+        logError: (msg) => loggedErrors.push(msg),
+        logWarn: (msg) => loggedWarns.push(msg),
+      },
+      { cooldownMs: 0 },
+    );
+
+    const provider = new GxCallHierarchyProvider(fsProvider, undefined, notifier);
+    const item = new vscode.CallHierarchyItem(
+      vscode.SymbolKind.Method,
+      "TargetProc",
+      "Procedure",
+      vscode.Uri.parse("gxkb18:/Procedure/TargetProc.gx"),
+      new vscode.Range(0, 0, 0, 0),
+      new vscode.Range(0, 0, 0, 0),
+    );
+
+    // 1. Incoming MCP error payload
+    (fsProvider as any).callMcpTool = async () => ({
+      status: "error",
+      error: "Impact graph unavailable",
+    });
+    assert.deepStrictEqual(
+      await provider.provideCallHierarchyIncomingCalls(item, NO_TOKEN),
+      [],
+    );
+
+    // 2. Incoming malformed response missing affected array
+    (fsProvider as any).callMcpTool = async () => ({
+      status: "ok",
+      result: {},
+    });
+    assert.deepStrictEqual(
+      await provider.provideCallHierarchyIncomingCalls(item, NO_TOKEN),
+      [],
+    );
+
+    // 3. Outgoing exception
+    (fsProvider as any).callMcpTool = async () => {
+      throw new Error("MCP timeout");
+    };
+    assert.deepStrictEqual(
+      await provider.provideCallHierarchyOutgoingCalls(item, NO_TOKEN),
+      [],
+    );
+
+    assert.strictEqual(loggedWarns.length, 2);
+    assert.strictEqual(loggedErrors.length, 1);
+    assert.strictEqual(shownWarnings.length, 3);
+    assert.ok(shownWarnings[0].message.includes("Impact graph unavailable"));
+    assert.ok(shownWarnings[1].message.includes("'affected'"));
+    assert.ok(shownWarnings[2].message.includes("MCP timeout"));
   });
 });

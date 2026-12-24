@@ -5,6 +5,10 @@ import { Logger } from "./utils/Logger";
 import { isVariableToken } from "./utils/GxVariableToken";
 import { isAbortError, linkCancellationToken } from "./utils/cancellation";
 import {
+  inspectNavigationPayload,
+  NavigationErrorNotifier,
+} from "./utils/NavigationErrorNotifier";
+import {
   BATCH_READ_TIMEOUT_MS,
   decodeGxSource,
   scanGxObjectSourcesInBatches,
@@ -79,6 +83,7 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
     private readonly notifyWarning: (message: string) => void = (message) => {
       void vscode.window.showWarningMessage(message);
     },
+    private readonly errorNotifier: NavigationErrorNotifier = new NavigationErrorNotifier(),
   ) {}
 
   async prepareCallHierarchy(
@@ -134,7 +139,18 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
       );
       if (token?.isCancellationRequested) return undefined;
 
-      const entries: any[] = Array.isArray(result?.results) ? result.results : [];
+      const payloadFailure = inspectNavigationPayload(result, "results");
+      if (payloadFailure) {
+        this.errorNotifier.notifyPayloadFailure(
+          "call-hierarchy-prepare",
+          word,
+          payloadFailure,
+          token,
+        );
+        return undefined;
+      }
+
+      const entries: any[] = result.results;
       const exactMatch = entries.find(
         (obj: any) =>
           typeof obj?.name === "string" &&
@@ -164,7 +180,7 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
       if (isAbortError(e) || token?.isCancellationRequested) {
         return undefined;
       }
-      Logger.error(`[Nexus IDE] Call Hierarchy prepare error for '${word}': ${e}`);
+      this.errorNotifier.notifyException("call-hierarchy-prepare", word, e, token);
       return undefined;
     } finally {
       dispose();
@@ -195,7 +211,7 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
       );
       if (token?.isCancellationRequested) return [];
 
-      const payload = this.unwrapImpactPayload(response, item.name, "incoming");
+      const payload = this.unwrapImpactPayload(response, item.name, "incoming", token);
       if (!payload) return [];
 
       this.maybeNotifyPartialCoverage(payload, item.name, "incoming");
@@ -234,8 +250,11 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
       if (isAbortError(e) || token?.isCancellationRequested) {
         return [];
       }
-      Logger.error(
-        `[Nexus IDE] Call Hierarchy incoming calls error for '${item.name}': ${e}`,
+      this.errorNotifier.notifyException(
+        "call-hierarchy-incoming",
+        item.name,
+        e,
+        token,
       );
       return [];
     } finally {
@@ -264,7 +283,7 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
       );
       if (token?.isCancellationRequested) return [];
 
-      const payload = this.unwrapImpactPayload(response, item.name, "outgoing");
+      const payload = this.unwrapImpactPayload(response, item.name, "outgoing", token);
       if (!payload) return [];
 
       this.maybeNotifyPartialCoverage(payload, item.name, "outgoing");
@@ -288,8 +307,11 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
       if (isAbortError(e) || token?.isCancellationRequested) {
         return [];
       }
-      Logger.error(
-        `[Nexus IDE] Call Hierarchy outgoing calls error for '${item.name}': ${e}`,
+      this.errorNotifier.notifyException(
+        "call-hierarchy-outgoing",
+        item.name,
+        e,
+        token,
       );
       return [];
     } finally {
@@ -650,18 +672,20 @@ export class GxCallHierarchyProvider implements vscode.CallHierarchyProvider {
   private unwrapImpactPayload(
     response: any,
     targetName: string,
-    directionLabel: string,
+    directionLabel: "incoming" | "outgoing",
+    token?: vscode.CancellationToken,
   ): any | undefined {
-    if (!response || typeof response !== "object") {
-      return undefined;
-    }
-    if (response.status === "error" || response.error) {
-      const errorDetail =
-        typeof response.error === "string"
-          ? response.error
-          : response.error?.message ?? JSON.stringify(response.error);
-      Logger.warn(
-        `[Nexus IDE] Call Hierarchy ${directionLabel} impact failed for '${targetName}': ${errorDetail}`,
+    const operation =
+      directionLabel === "incoming"
+        ? "call-hierarchy-incoming"
+        : "call-hierarchy-outgoing";
+    const payloadFailure = inspectNavigationPayload(response, "affected", true);
+    if (payloadFailure) {
+      this.errorNotifier.notifyPayloadFailure(
+        operation,
+        targetName,
+        payloadFailure,
+        token,
       );
       return undefined;
     }
