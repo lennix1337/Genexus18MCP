@@ -304,7 +304,7 @@ namespace GxMcp.Gateway
         }
 
         private static string Sha256Hex(string text)
-            => Convert.ToHexString(SHA256.HashData(Utf8NoBom.GetBytes(text))).ToLowerInvariant();
+            => Convert.ToHexStringLower(SHA256.HashData(Utf8NoBom.GetBytes(text)));
 
         private void Git(string repo, CancellationToken token, params string[] arguments)
         {

@@ -50,11 +50,7 @@ namespace GxMcp.Gateway
             string profile = NormalizePath(profileConfigPath);
             string material = string.Join("\n", executable, kb, installation, normalizedDriver, normalizedMajor, profile);
 
-            using var sha = SHA256.Create();
-            byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(material));
-            var key = new StringBuilder(digest.Length * 2);
-            foreach (byte value in digest)
-                key.Append(value.ToString("x2"));
+            string key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(material)));
 
             return new SharedWorkerIdentity
             {
@@ -64,7 +60,7 @@ namespace GxMcp.Gateway
                 Driver = normalizedDriver,
                 Major = normalizedMajor,
                 ProfileConfigPath = profile,
-                Key = key.ToString(),
+                Key = key,
                 KbKey = kb.Length == 0 ? string.Empty : SharedHostKbKey.Compute(kb)
             };
         }
