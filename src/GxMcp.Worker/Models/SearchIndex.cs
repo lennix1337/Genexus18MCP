@@ -442,10 +442,12 @@ namespace GxMcp.Worker.Models
         {
             if (string.IsNullOrWhiteSpace(guid) || Objects == null) return null;
             string trimmed = guid.Trim();
-            if (GuidToKey != null && GuidToKey.TryGetValue(trimmed, out var key) && key != null)
+            if (GuidToKey != null)
             {
-                if (Objects.TryGetValue(key, out var entry) && entry != null)
-                    return entry;
+                return GuidToKey.TryGetValue(trimmed, out var key) && key != null
+                    && Objects.TryGetValue(key, out var entry)
+                    ? entry
+                    : null;
             }
             foreach (var e in EnumerateObjects())
             {
