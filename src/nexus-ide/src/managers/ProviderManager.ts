@@ -49,6 +49,7 @@ export class ProviderManager {
   }
 
   register() {
+    const formatProvider = new GxFormatProvider(this.provider);
     this.context.subscriptions.push(
       vscode.languages.registerDocumentSymbolProvider(
         "genexus",
@@ -94,7 +95,11 @@ export class ProviderManager {
       ),
       vscode.languages.registerDocumentFormattingEditProvider(
         "genexus",
-        new GxFormatProvider(this.provider),
+        formatProvider,
+      ),
+      vscode.languages.registerDocumentRangeFormattingEditProvider(
+        "genexus",
+        formatProvider,
       ),
       vscode.languages.registerWorkspaceSymbolProvider(
         new GxWorkspaceSymbolProvider(this.provider),
