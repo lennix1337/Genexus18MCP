@@ -475,18 +475,20 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
 
       await HistoryView.show(uri, provider, historyProvider);
       assert.strictEqual(calls, 1);
-      assert.ok(handle.panel.webview.html.includes('<html lang="pt-BR">'), "expected HistoryView error page to declare lang=pt-BR");
-      assert.ok(handle.panel.webview.html.includes("Erro ao carregar historico"), "expected Portuguese error heading in HistoryView");
+      assert.ok(handle.htmlHistory[0].includes('<html lang="en">'), "expected HistoryView loading page to declare lang=en");
+      assert.ok(handle.htmlHistory[0].includes("Loading history for MyProc..."), "expected English loading copy in HistoryView");
+      assert.ok(handle.panel.webview.html.includes('<html lang="en">'), "expected HistoryView error page to declare lang=en");
+      assert.ok(handle.panel.webview.html.includes("History Load Error"), "expected English error heading in HistoryView");
       assert.ok(
-        handle.panel.webview.html.includes('id="btn-retry" class="nexus-btn nexus-btn-primary retry-btn" aria-label="Tentar novamente carregar o historico">Tentar novamente</button>'),
-        "expected Portuguese retry button with matching accessible name in HistoryView",
+        handle.panel.webview.html.includes('id="btn-retry" class="nexus-btn nexus-btn-primary retry-btn" aria-label="Retry loading">Retry</button>'),
+        "expected English retry button with matching accessible name in HistoryView",
       );
       assert.ok(
-        handle.panel.webview.html.includes('const retryingText = "Tentando novamente...";'),
-        "expected Portuguese retrying status text in HistoryView",
+        handle.panel.webview.html.includes('const retryingText = "Retrying...";'),
+        "expected English retrying status text in HistoryView",
       );
       assert.ok(
-        handle.panel.webview.html.includes("Historico: | History unavailable | Object: MyProc"),
+        handle.panel.webview.html.includes("History Error: | History unavailable | Object: MyProc"),
         "expected formatted MCP error in HistoryView",
       );
 
@@ -494,14 +496,31 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
       const retry2 = handle.emitMessage({ command: "retry" });
       assert.strictEqual(calls, 2, "overlapping retry in HistoryView must be ignored");
 
-      retryDeferred.resolve({ history: [{ version: 1, date: "2026-12-20", user: "dev", comment: "Init" }] });
+      retryDeferred.resolve({
+        history: [
+          { version: 1, date: "2026-12-20", user: "dev", comment: "" },
+          { version: 2, date: "2026-12-21", user: "dev", comment: "Init" },
+        ],
+      });
       await Promise.all([retry1, retry2]);
 
-      assert.ok(handle.panel.webview.html.includes("Historico de revisoes: MyProc"), "expected HistoryView table after retry");
+      assert.ok(handle.panel.webview.html.includes('<html lang="en">'), "expected HistoryView table shell to declare lang=en");
+      assert.ok(handle.panel.webview.html.includes("Revision History: MyProc"), "expected English HistoryView heading after retry");
+      assert.ok(handle.panel.webview.html.includes("Native SDK"), "expected English Native SDK badge in HistoryView");
+      assert.ok(handle.panel.webview.html.includes("Date / Time"), "expected English Date / Time header in HistoryView");
+      assert.ok(handle.panel.webview.html.includes("Author"), "expected English Author header in HistoryView");
+      assert.ok(handle.panel.webview.html.includes("Commit Comment"), "expected English Commit Comment header in HistoryView");
+      assert.ok(handle.panel.webview.html.includes("Actions"), "expected English Actions header in HistoryView");
+      assert.ok(handle.panel.webview.html.includes("No comment"), "expected English No comment fallback in HistoryView");
+      assert.ok(handle.panel.webview.html.includes(">Compare (Diff)</button>"), "expected English Compare (Diff) button in HistoryView");
+      assert.ok(!handle.panel.webview.html.includes('lang="pt-BR"'), "HistoryView must not emit lang=pt-BR");
+
+      const emptyHtml = HistoryView.getHtml("MyProc", "", CSP_SOURCE, NONCE);
+      assert.ok(emptyHtml.includes("No revisions found."), "expected English empty state in HistoryView");
     });
   });
 
-  test("DiagramView and LayoutView mark Portuguese fallback error messages with lang=pt-BR", async () => {
+  test("DiagramView and LayoutView render English loading pages and single-language English fallback errors", async () => {
     const extensionUri = vscode.Uri.joinPath(vscode.Uri.file(__dirname), "..", "..", "..");
 
     await withMockWebviewPanel(async (handle) => {
@@ -510,13 +529,16 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
       } as unknown as GxFileSystemProvider;
 
       await DiagramView.show({ gxName: "Customer" } as GxTreeItem, provider, extensionUri);
+      assert.ok(handle.htmlHistory[0].includes('<html lang="en">'), "expected English loading page in DiagramView");
+      assert.ok(handle.htmlHistory[0].includes("Generating diagram for Customer..."), "expected English loading copy in DiagramView");
       assert.ok(handle.panel.webview.html.includes('<html lang="en">'), "expected English error card shell in DiagramView");
       assert.ok(
         handle.panel.webview.html.includes(
-          '<p id="error-message" class="error-message" lang="pt-BR">Diagram Error: | Não foi possível gerar o diagrama para este objeto.</p>',
+          '<p id="error-message" class="error-message">Diagram Error: | Unable to generate the diagram for this object.</p>',
         ),
-        "expected lang=pt-BR on Portuguese fallback error message in DiagramView",
+        "expected single-language English fallback error message in DiagramView without lang=pt-BR",
       );
+      assert.ok(!handle.panel.webview.html.includes('lang="pt-BR"'), "DiagramView must not emit lang=pt-BR");
     });
 
     await withMockWebviewPanel(async (handle) => {
@@ -526,13 +548,35 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
       } as unknown as GxFileSystemProvider;
 
       await LayoutView.show(uri, provider);
+      assert.ok(handle.htmlHistory[0].includes('<html lang="en">'), "expected English loading page in LayoutView");
+      assert.ok(handle.htmlHistory[0].includes("Loading layout for Home..."), "expected English loading copy in LayoutView");
       assert.ok(handle.panel.webview.html.includes('<html lang="en">'), "expected English error card shell in LayoutView");
       assert.ok(
         handle.panel.webview.html.includes(
-          '<p id="error-message" class="error-message" lang="pt-BR">Layout Error: | Erro ao carregar Layout</p>',
+          '<p id="error-message" class="error-message">Layout Error: | Unable to load layout.</p>',
         ),
-        "expected lang=pt-BR on Portuguese fallback error message in LayoutView",
+        "expected single-language English fallback error message in LayoutView without lang=pt-BR",
       );
+      assert.ok(!handle.panel.webview.html.includes('lang="pt-BR"'), "LayoutView must not emit lang=pt-BR");
     });
+  });
+
+  test("HistoryView and DiagramView show English missing-selection error toasts", async () => {
+    const extensionUri = vscode.Uri.joinPath(vscode.Uri.file(__dirname), "..", "..", "..");
+    const messages: string[] = [];
+    const originalShowError = vscode.window.showErrorMessage;
+    (vscode.window as any).showErrorMessage = async (msg: string) => {
+      messages.push(msg);
+      return undefined;
+    };
+    try {
+      const provider = {} as unknown as GxFileSystemProvider;
+      await HistoryView.show(undefined, provider, { clear() {}, update() {} });
+      await DiagramView.show(undefined, provider, extensionUri);
+      assert.strictEqual(messages[0], "Open or select an object to view its history.");
+      assert.strictEqual(messages[1], "Select an object to generate the diagram.");
+    } finally {
+      (vscode.window as any).showErrorMessage = originalShowError;
+    }
   });
 });

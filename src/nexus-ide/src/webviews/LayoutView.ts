@@ -105,9 +105,9 @@ export class LayoutView {
     const loadLayout = async () => {
       if (isLoading || disposed) return;
       isLoading = true;
-      panel.webview.html = messagePage(`Carregando Layout de ${objName}...`, {
-        lang: "pt-BR",
-        title: `${objName} - Carregando Layout`,
+      panel.webview.html = messagePage(`Loading layout for ${objName}...`, {
+        lang: "en",
+        title: `${objName} - Loading Layout`,
       });
 
       try {
@@ -128,15 +128,16 @@ export class LayoutView {
           panel.webview.html = LayoutView.buildHtml(panel.webview, sdkHtml, objName);
         } else {
           panel.webview.html = retryableErrorPage({
+            lang: "en",
             title: "Layout Load Error",
-            message: formatMcpErrorMessage("Layout Error:", result || "Erro ao carregar Layout"),
-            messageLang: result ? undefined : "pt-BR",
+            message: formatMcpErrorMessage("Layout Error:", result || "Unable to load layout."),
             cspSource: panel.webview.cspSource,
           });
         }
       } catch (e) {
         if (!disposed) {
           panel.webview.html = retryableErrorPage({
+            lang: "en",
             title: "Layout Load Error",
             message: formatMcpErrorMessage("Layout Error:", e),
             cspSource: panel.webview.cspSource,

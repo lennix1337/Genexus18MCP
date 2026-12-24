@@ -45,7 +45,7 @@ export class HistoryView {
 
     if (!objName) {
       vscode.window.showErrorMessage(
-        "Abra ou selecione um objeto para ver o historico.",
+        "Open or select an object to view its history.",
       );
       return;
     }
@@ -58,7 +58,7 @@ export class HistoryView {
 
     const panel = vscode.window.createWebviewPanel(
       "gxHistory",
-      `Historico: ${objName}`,
+      `History: ${objName}`,
       vscode.ViewColumn.Beside,
       { enableScripts: true, localResourceRoots: [] },
     );
@@ -76,9 +76,9 @@ export class HistoryView {
     const loadHistory = async () => {
       if (isLoading || disposed) return;
       isLoading = true;
-      panel.webview.html = messagePage(`Carregando historico de ${objName}...`, {
-        lang: "pt-BR",
-        title: `Historico: ${objName}`,
+      panel.webview.html = messagePage(`Loading history for ${objName}...`, {
+        lang: "en",
+        title: `History: ${objName}`,
       });
 
       try {
@@ -93,24 +93,18 @@ export class HistoryView {
           panel.webview.html = this.getHtml(objName, rows, panel.webview.cspSource);
         } else {
           panel.webview.html = retryableErrorPage({
-            lang: "pt-BR",
-            title: "Erro ao carregar historico",
-            message: formatMcpErrorMessage("Historico:", result || "Historico nao encontrado."),
-            retryLabel: "Tentar novamente",
-            retryAriaLabel: "Tentar novamente carregar o historico",
-            retryingLabel: "Tentando novamente...",
+            lang: "en",
+            title: "History Load Error",
+            message: formatMcpErrorMessage("History Error:", result || "History not found."),
             cspSource: panel.webview.cspSource,
           });
         }
       } catch (e) {
         if (!disposed) {
           panel.webview.html = retryableErrorPage({
-            lang: "pt-BR",
-            title: "Erro ao carregar historico",
-            message: formatMcpErrorMessage("Erro critico:", e),
-            retryLabel: "Tentar novamente",
-            retryAriaLabel: "Tentar novamente carregar o historico",
-            retryingLabel: "Tentando novamente...",
+            lang: "en",
+            title: "History Load Error",
+            message: formatMcpErrorMessage("History Error:", e),
             cspSource: panel.webview.cspSource,
           });
         }
@@ -128,7 +122,7 @@ export class HistoryView {
       const versionId = parseViewDiffMessage(message, objName);
       if (versionId !== undefined) {
         vscode.window.setStatusBarMessage(
-          `$(sync~spin) Buscando revisao #${versionId} para diff...`,
+          `$(sync~spin) Fetching revision #${versionId} for diff...`,
           3000,
         );
         try {
@@ -152,20 +146,20 @@ export class HistoryView {
               "vscode.diff",
               historyUri,
               targetUri!,
-              `${objName} (Revisao #${versionId}) <-> (Atual)`,
+              `${objName} (Revision #${versionId}) <-> (Current)`,
             );
           } else {
             vscode.window.showErrorMessage(
               formatMcpErrorMessage(
-                "Historico:",
+                "History Error:",
                 codeResult ||
-                  "A revisao selecionada nao retornou codigo-fonte para diff.",
+                  "The selected revision did not return source code for diff.",
               ),
             );
           }
         } catch (e) {
           vscode.window.showErrorMessage(
-            formatMcpErrorMessage("Erro ao buscar versao:", e),
+            formatMcpErrorMessage("Error fetching revision:", e),
           );
         }
       }
@@ -185,8 +179,8 @@ export class HistoryView {
             ? rev.version
             : (rev.Id ?? "");
         const diffBtn = accessibleButton({
-          label: "Comparar (Diff)",
-          ariaLabel: `Comparar (Diff) revisao #${rawRev}`,
+          label: "Compare (Diff)",
+          ariaLabel: `Compare (Diff) revision #${rawRev}`,
           className: "nexus-btn nexus-btn-primary diff-btn",
           dataAttributes: { version: Number(rev.version ?? rev.Id) || 0 },
         });
@@ -195,7 +189,7 @@ export class HistoryView {
                     <td class="rev-cell">#${escapeHtml(rawRev)}</td>
                     <td class="date-cell">${escapeHtml(rev.date || rev.Date || "")}</td>
                     <td>${escapeHtml(rev.user || rev.User || "")}</td>
-                    <td class="comment-cell">${rev.comment || rev.Comment ? escapeHtml(rev.comment || rev.Comment) : '<span class="nexus-muted">Sem comentario</span>'}</td>
+                    <td class="comment-cell">${rev.comment || rev.Comment ? escapeHtml(rev.comment || rev.Comment) : '<span class="nexus-muted">No comment</span>'}</td>
                     <td class="actions-cell">
                         ${diffBtn}
                     </td>
@@ -208,8 +202,8 @@ export class HistoryView {
   /** Exported for testing. */
   static getHtml(objName: string, rows: string, cspSource: string, nonce = createNonce()): string {
     return renderWebviewShell({
-      lang: "pt-BR",
-      title: `Historico de revisoes: ${objName}`,
+      lang: "en",
+      title: `Revision History: ${objName}`,
       csp: scriptNonceCsp(cspSource, nonce),
       styles: `
         ${flexShellCss()}
@@ -231,20 +225,20 @@ export class HistoryView {
         .empty-cell { padding: 20px; text-align: center; color: var(--nexus-muted-fg); }
       `,
       bodyHtml: `
-        <h1>Historico de revisoes: ${escapeHtml(objName)} <span class="nexus-badge badge">SDK Nativo</span></h1>
+        <h1>Revision History: ${escapeHtml(objName)} <span class="nexus-badge badge">Native SDK</span></h1>
         <div class="table-scroll-wrapper history-table-wrap">
           <table>
-            <caption class="sr-only">Historico de revisoes de ${escapeHtml(objName)}</caption>
+            <caption class="sr-only">Revision history for ${escapeHtml(objName)}</caption>
             <thead>
               <tr>
                 <th scope="col">Rev</th>
-                <th scope="col">Data / Hora</th>
-                <th scope="col">Autor</th>
-                <th scope="col">Comentario de Commit</th>
-                <th scope="col">Acoes</th>
+                <th scope="col">Date / Time</th>
+                <th scope="col">Author</th>
+                <th scope="col">Commit Comment</th>
+                <th scope="col">Actions</th>
               </tr>
             </thead>
-            <tbody>${rows || '<tr><td colspan="5" class="empty-cell">Nenhuma revisao encontrada.</td></tr>'}</tbody>
+            <tbody>${rows || '<tr><td colspan="5" class="empty-cell">No revisions found.</td></tr>'}</tbody>
           </table>
         </div>
       `,

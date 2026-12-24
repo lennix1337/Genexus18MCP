@@ -121,7 +121,7 @@ suite("Webviews - script CSP, escaping and message validation", () => {
 
   test("All webviews emit lang, escaped <title>, one <main> landmark, and top-level <h1>", () => {
     const expectedLangs: Array<[string, string, string]> = [
-      ["HistoryView", HistoryView.getHtml("Customer", "", CSP_SOURCE, NONCE), "pt-BR"],
+      ["HistoryView", HistoryView.getHtml("Customer", "", CSP_SOURCE, NONCE), "en"],
       ["IndexView", IndexView.getHtml("Customer", CSP_SOURCE, NONCE), "en"],
       ["PropertiesView", PropertiesView.getHtml("Customer", "Caption", CSP_SOURCE, NONCE), "en"],
       ["StructureView (editable)", StructureView.getHtml("Customer", false, CSP_SOURCE, NONCE), "en"],

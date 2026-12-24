@@ -397,7 +397,7 @@ export class DiagramView {
     }
 
     if (!objName) {
-      vscode.window.showErrorMessage("Selecione um objeto para gerar o diagrama.");
+      vscode.window.showErrorMessage("Select an object to generate the diagram.");
       return;
     }
 
@@ -428,9 +428,9 @@ export class DiagramView {
     const loadDiagram = async () => {
       if (isLoading || disposed) return;
       isLoading = true;
-      panel.webview.html = messagePage(`Gerando Diagrama para ${objName}...`, {
-        lang: "pt-BR",
-        title: `${objName} - Gerando Diagrama`,
+      panel.webview.html = messagePage(`Generating diagram for ${objName}...`, {
+        lang: "en",
+        title: `${objName} - Generating Diagram`,
       });
 
       try {
@@ -444,18 +444,19 @@ export class DiagramView {
           panel.webview.html = DiagramView.buildHtml(panel.webview, extensionUri, result.mermaid, objName);
         } else {
           panel.webview.html = retryableErrorPage({
+            lang: "en",
             title: "Diagram Load Error",
             message: formatMcpErrorMessage(
               "Diagram Error:",
-              result || "Não foi possível gerar o diagrama para este objeto.",
+              result || "Unable to generate the diagram for this object.",
             ),
-            messageLang: result ? undefined : "pt-BR",
             cspSource: panel.webview.cspSource,
           });
         }
       } catch (e) {
         if (!disposed) {
           panel.webview.html = retryableErrorPage({
+            lang: "en",
             title: "Diagram Load Error",
             message: formatMcpErrorMessage("Diagram Error:", e),
             cspSource: panel.webview.cspSource,
