@@ -273,5 +273,148 @@ namespace GxMcp.Worker.Tests
             Assert.Equal(100, observed.Count);
             Assert.DoesNotContain(observed, name => name.StartsWith("AddedDuringEnum", StringComparison.Ordinal));
         }
+
+        private static List<SearchIndex.IndexEntry> BuildRealisticKbEntriesWithEdges(int count, int hotTargetCount)
+        {
+            var entries = new List<SearchIndex.IndexEntry>(count);
+            var types = new[] { "Procedure", "Transaction", "WebPanel", "SDT", "Attribute", "Table" };
+
+            // Seed hot targets that will be queried with `usedby:`
+            for (int t = 0; t < hotTargetCount; t++)
+            {
+                entries.Add(new SearchIndex.IndexEntry
+                {
+                    Name = $"HotTarget{t:D3}",
+                    Type = t % 2 == 0 ? "Table" : "Procedure",
+                    RootTable = t % 2 == 0 ? $"HotTarget{t:D3}" : null,
+                    CalledBy = new List<string> { $"CustomerBillingObj{t + hotTargetCount:D5}" },
+                    BusinessDomain = "Billing",
+                    Parent = "Billing",
+                    ParentPath = "Root Module/Billing",
+                    Path = $"Root Module/Billing/HotTarget{t:D3}",
+                    Guid = new Guid(t + 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7).ToString(),
+                    LastUpdate = new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc).AddSeconds(-t)
+                });
+            }
+
+            for (int i = hotTargetCount; i < count; i++)
+            {
+                string type = types[i % types.Length];
+                var calls = new List<string>(4)
+                {
+                    $"HelperProc{(i * 7) % 400:D3}",
+                    $"HelperProc{(i * 13) % 400:D3}",
+                    $"HelperProc{(i * 19) % 400:D3}"
+                };
+                var tables = new List<string>(3)
+                {
+                    $"Table{(i * 5) % 250:D3}",
+                    $"Table{(i * 11) % 250:D3}"
+                };
+
+                // Give each hot target ~15 referencing objects spread across Calls, Tables, and RootTable
+                string rootTable = null;
+                int hotSlot = i % 1000;
+                if (hotSlot < hotTargetCount)
+                {
+                    string hotName = $"HotTarget{hotSlot:D3}";
+                    if (i % 3 == 0) calls.Add(hotName);
+                    else if (i % 3 == 1) tables.Add(hotName);
+                    else rootTable = hotName;
+                }
+
+                entries.Add(new SearchIndex.IndexEntry
+                {
+                    Name = $"CustomerBillingObj{i:D5}",
+                    Type = type,
+                    Description = "Handles customer billing and invoice totals for account " + (i % 100),
+                    Calls = calls,
+                    Tables = tables,
+                    RootTable = rootTable,
+                    BusinessDomain = i % 3 == 0 ? "Billing" : "Core",
+                    Parent = "Billing",
+                    ParentPath = "Root Module/Billing",
+                    Path = $"Root Module/Billing/CustomerBillingObj{i:D5}",
+                    Guid = new Guid(i + 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7).ToString(),
+                    LastUpdate = new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc).AddSeconds(-i)
+                });
+            }
+
+            return entries;
+        }
+
+        [Fact]
+        public void Benchmark_UsedBy_ColdQuery_BaselineVsReverseReferenceIndex_15k()
+        {
+            const int objectCount = 15000;
+            const int hotTargets = 20;
+            int iters = int.TryParse(Environment.GetEnvironmentVariable("GXMCP_BENCH_ITERS"), out int envIters) && envIters > 0
+                ? envIters
+                : 20;
+
+            var baselineEntries = BuildRealisticKbEntriesWithEdges(objectCount, hotTargets);
+            var indexedEntries = BuildRealisticKbEntriesWithEdges(objectCount, hotTargets);
+
+            var baselineCache = new IndexCacheService();
+            baselineCache.LoadFromEntries(baselineEntries); // ReferencedByIndex is null -> full-KB scan baseline
+            var baselineSvc = new SearchService(baselineCache);
+
+            var indexedCache = new IndexCacheService();
+            indexedCache.ReplaceAll(indexedEntries); // ReferencedByIndex built -> O(K) reverse lookup
+            indexedCache.MarkIndexComplete(indexedEntries.Count);
+            var indexedSvc = new SearchService(indexedCache);
+
+            // Warmup + parity check
+            SearchService.ResetQueryCacheForTest();
+            var warmBase = JObject.Parse(baselineSvc.Search("usedby:HotTarget000", limit: 100));
+            SearchService.ResetQueryCacheForTest();
+            var warmIdx = JObject.Parse(indexedSvc.Search("usedby:HotTarget000", limit: 100));
+            Assert.Equal((int)warmBase["total"], (int)warmIdx["total"]);
+            Assert.True((int)warmIdx["total"] > 10);
+
+            // Baseline: cold usedby: queries without ReferencedByIndex
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            int g0Base = GC.CollectionCount(0);
+            var sw = Stopwatch.StartNew();
+            for (int i = 0; i < iters; i++)
+            {
+                SearchService.ResetQueryCacheForTest();
+                _ = baselineSvc.Search($"usedby:HotTarget{i % hotTargets:D3}", limit: 100);
+            }
+            sw.Stop();
+            double msBaseline = sw.Elapsed.TotalMilliseconds / iters;
+            g0Base = GC.CollectionCount(0) - g0Base;
+
+            // Post-fix: cold usedby: queries with ReferencedByIndex
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            int g0Indexed = GC.CollectionCount(0);
+            sw.Restart();
+            for (int i = 0; i < iters; i++)
+            {
+                SearchService.ResetQueryCacheForTest();
+                _ = indexedSvc.Search($"usedby:HotTarget{i % hotTargets:D3}", limit: 100);
+            }
+            sw.Stop();
+            double msIndexed = sw.Elapsed.TotalMilliseconds / iters;
+            g0Indexed = GC.CollectionCount(0) - g0Indexed;
+
+            double speedup = msIndexed > 0 ? msBaseline / msIndexed : double.PositiveInfinity;
+            string report = $@"
+=== USEDBY_COLD_QUERY_BENCHMARK (15,000 objs, iters={iters}) ===
+  Baseline (FullScan, no ReferencedByIndex) : {msBaseline:F3} ms/op (Gen0={g0Base})
+  Post-fix (ReferencedByIndex)              : {msIndexed:F3} ms/op (Gen0={g0Indexed})
+  Speedup                                   : {speedup:F1}x
+================================================================";
+            _output.WriteLine(report);
+            Console.WriteLine(report);
+
+            Assert.True(msIndexed < msBaseline, $"Expected indexed usedby: ({msIndexed:F3} ms) to be faster than full-scan baseline ({msBaseline:F3} ms).");
+            Assert.False(indexedSvc.LastSearchUsedFullScan);
+            Assert.False(indexedSvc.LastSearchUsedParallelScan);
+        }
     }
 }

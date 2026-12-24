@@ -64,6 +64,13 @@ namespace GxMcp.Worker.Models
         [JsonIgnore]
         public ConcurrentDictionary<string, HashSet<string>> SourceTokenIndex { get; set; }
 
+        // Reverse reference index: referenced target name (case-insensitive) -> set of
+        // referencing storage keys (from RootTable, CallsOrNull, and TablesOrNull). Built
+        // in BuildParentIndex alongside TypeIndex/DomainIndex/ByNameIndex and maintained
+        // incrementally on mutations and background edge enrichment; not serialized.
+        [JsonIgnore]
+        public ConcurrentDictionary<string, HashSet<string>> ReferencedByIndex { get; set; }
+
         public class IndexEntry
         {
             public string Guid { get; set; }
@@ -323,6 +330,74 @@ namespace GxMcp.Worker.Models
             {
                 if (string.Equals(e.Name, trimmed, StringComparison.OrdinalIgnoreCase))
                     results.Add(e);
+            }
+            return results;
+        }
+
+        /// <summary>
+        /// Finds all candidate objects that reference <paramref name="targetName"/> via
+        /// <c>RootTable</c>, <c>Calls</c>, <c>Tables</c> (via <see cref="ReferencedByIndex"/>),
+        /// or via <c>CalledBy</c> consumer names on any entry named <paramref name="targetName"/>
+        /// (resolved via <see cref="ByNameIndex"/>).
+        /// Returns <c>null</c> when <see cref="ReferencedByIndex"/> or <see cref="ByNameIndex"/>
+        /// has not been built so callers can fall back to full-KB scanning.
+        /// </summary>
+        public List<IndexEntry> FindReferencedBy(string targetName)
+        {
+            if (ReferencedByIndex == null || ByNameIndex == null)
+                return null;
+            if (string.IsNullOrWhiteSpace(targetName) || Objects == null)
+                return new List<IndexEntry>(0);
+
+            string trimmed = targetName.Trim();
+            HashSet<string> refKeys = null;
+            ReferencedByIndex.TryGetValue(trimmed, out refKeys);
+
+            List<string> consumerNames = null;
+            var targetEntries = FindByName(trimmed);
+            for (int i = 0; i < targetEntries.Count; i++)
+            {
+                var calledBy = targetEntries[i]?.CalledByOrNull;
+                if (calledBy == null) continue;
+                lock (calledBy)
+                {
+                    if (calledBy.Count == 0) continue;
+                    if (consumerNames == null) consumerNames = new List<string>(calledBy.Count);
+                    for (int j = 0; j < calledBy.Count; j++)
+                    {
+                        var c = calledBy[j];
+                        if (!string.IsNullOrEmpty(c)) consumerNames.Add(c);
+                    }
+                }
+            }
+
+            if (consumerNames == null || consumerNames.Count == 0)
+            {
+                return refKeys != null ? ResolveKeys(refKeys) : new List<IndexEntry>(0);
+            }
+
+            var candidateKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (refKeys != null)
+            {
+                lock (refKeys) { candidateKeys.UnionWith(refKeys); }
+            }
+
+            for (int i = 0; i < consumerNames.Count; i++)
+            {
+                if (ByNameIndex.TryGetValue(consumerNames[i], out var consumerKeys) && consumerKeys != null)
+                {
+                    lock (consumerKeys) { candidateKeys.UnionWith(consumerKeys); }
+                }
+            }
+
+            if (candidateKeys.Count == 0)
+                return new List<IndexEntry>(0);
+
+            var results = new List<IndexEntry>(candidateKeys.Count);
+            foreach (var k in candidateKeys)
+            {
+                if (Objects.TryGetValue(k, out var entry) && entry != null)
+                    results.Add(entry);
             }
             return results;
         }
