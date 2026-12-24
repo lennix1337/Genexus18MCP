@@ -28,7 +28,7 @@ namespace GxMcp.Worker.Compatibility
         /// </summary>
         internal static Type TryResolveFactoryType()
         {
-            Type found = GxMcp.Worker.Helpers.WebFormSdkReflection.FindType(FactoryTypeName);
+            Type found = GxMcp.Worker.Helpers.SdkReflection.FindType(FactoryTypeName);
             if (found != null) return found;
             try
             {

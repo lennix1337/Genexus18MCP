@@ -65,7 +65,7 @@ namespace GxMcp.Worker.Helpers
 
             try
             {
-                Type helperType = FindType("Artech.Genexus.Common.Parts.WebForm.WebFormHelper");
+                Type helperType = SdkReflection.FindType("Artech.Genexus.Common.Parts.WebForm.WebFormHelper");
                 if (helperType == null)
                 {
                     report.Error = "WebFormHelper was not found in the loaded GeneXus SDK.";
@@ -301,16 +301,6 @@ namespace GxMcp.Worker.Helpers
             if (string.Equals(text, position.GetType().FullName, StringComparison.Ordinal)
                 || string.Equals(text, position.GetType().Name, StringComparison.Ordinal)) return null;
             return text.Length > 160 ? text.Substring(0, 160) + "..." : text;
-        }
-
-        private static Type FindType(string fullName)
-        {
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                var t = asm.GetType(fullName, false, true);
-                if (t != null) return t;
-            }
-            return null;
         }
 
         private static object TryCreateOutputMessages(Type t)

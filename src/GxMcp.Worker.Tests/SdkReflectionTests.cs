@@ -164,6 +164,21 @@ namespace GxMcp.Worker.Tests
         // ------------------------------------------------------------- finders
 
         [Fact]
+        public void FindType_UnknownOrBlankName_ReturnsNull()
+        {
+            Assert.Null(SdkReflection.FindType("No.Such.Type.Anywhere"));
+            Assert.Null(SdkReflection.FindType(null));
+            Assert.Null(SdkReflection.FindType(string.Empty));
+            Assert.Null(SdkReflection.FindType("   "));
+        }
+
+        [Fact]
+        public void FindType_LoadedAssemblyType_Resolves()
+        {
+            Assert.Same(typeof(DerivedProbe), SdkReflection.FindType(typeof(DerivedProbe).FullName));
+        }
+
+        [Fact]
         public void FindMethod_WalksTheBaseChain()
         {
             Assert.NotNull(SdkReflection.FindMethod(typeof(DerivedProbe), "Inherited"));
