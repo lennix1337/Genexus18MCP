@@ -139,13 +139,7 @@ namespace GxMcp.Gateway
         internal static string BuildKey(string workerExecutable, string kbPath)
         {
             string material = Normalize(workerExecutable) + "\n" + Normalize(kbPath);
-            using (var sha = SHA256.Create())
-            {
-                byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(material));
-                var sb = new StringBuilder(digest.Length * 2);
-                foreach (byte b in digest) sb.Append(b.ToString("x2"));
-                return sb.ToString();
-            }
+            return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(material)));
         }
 
         internal static bool IsSameProcess(Process process, WorkerOwnershipRecord record)

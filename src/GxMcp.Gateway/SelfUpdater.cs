@@ -437,8 +437,7 @@ namespace GxMcp.Gateway
 
         private static string Sha256Hex(byte[] data)
         {
-            using var sha = SHA256.Create();
-            return Convert.ToHexString(sha.ComputeHash(data)).ToLowerInvariant();
+            return Convert.ToHexStringLower(SHA256.HashData(data));
         }
 
         private static string GetRelative(string root, string full)

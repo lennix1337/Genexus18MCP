@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using GxMcp.Worker.Helpers;
 using GxMcp.Worker.Models;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -434,11 +435,7 @@ namespace GxMcp.Worker.Services
 
         private static string HashText(string value)
         {
-            using (var sha = SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(value ?? string.Empty));
-                return BitConverter.ToString(hash).Replace("-", string.Empty).ToLowerInvariant();
-            }
+            return SdkReflection.Sha256OrEmpty(value);
         }
 
         private static string HashFile(string path)

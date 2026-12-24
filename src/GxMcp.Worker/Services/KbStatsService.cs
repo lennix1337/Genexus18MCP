@@ -45,9 +45,9 @@ namespace GxMcp.Worker.Services
                     hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.");
 
             var result = new JObject();
-            DateTime lastObj = SafeDate(() => info.GetLastModifiedObjectTimestamp(model));
-            DateTime lastTbl = SafeDate(() => info.GetLastModifiedTableTimestamp(model));
-            DateTime lastReorg = SafeDate(() => info.GetLastReorgTimestamp(model));
+            DateTime lastObj = SdkReflection.Safe(() => info.GetLastModifiedObjectTimestamp(model));
+            DateTime lastTbl = SdkReflection.Safe(() => info.GetLastModifiedTableTimestamp(model));
+            DateTime lastReorg = SdkReflection.Safe(() => info.GetLastReorgTimestamp(model));
 
             result["lastModifiedObject"] = Iso(lastObj);
             result["lastModifiedTable"] = Iso(lastTbl);
@@ -73,10 +73,10 @@ namespace GxMcp.Worker.Services
                             if (ev == null) continue;
                             ops.Add(new JObject
                             {
-                                ["date"] = Iso(SafeDate(() => ev.Date)),
-                                ["user"] = SafeStr(() => ev.OperationUser?.Name),
-                                ["value"] = SafeInt(() => ev.Value),
-                                ["info"] = SafeStr(() => ev.AdditionalInfo)
+                                ["date"] = Iso(SdkReflection.Safe(() => ev.Date)),
+                                ["user"] = SdkReflection.Safe(() => ev.OperationUser?.Name),
+                                ["value"] = SdkReflection.Safe(() => ev.Value),
+                                ["info"] = SdkReflection.Safe(() => ev.AdditionalInfo)
                             });
                         }
                         result["operations"] = ops;
@@ -89,9 +89,6 @@ namespace GxMcp.Worker.Services
             return McpResponse.Ok(code: "KbStatsRetrieved", result: result);
         }
 
-        private static DateTime SafeDate(Func<DateTime> f) { try { return f(); } catch { return default; } }
-        private static string SafeStr(Func<string> f) { try { return f(); } catch { return null; } }
-        private static int SafeInt(Func<int> f) { try { return f(); } catch { return 0; } }
         private static JToken Iso(DateTime d) => d == default ? (JToken)JValue.CreateNull() : d.ToUniversalTime().ToString("o");
     }
 }

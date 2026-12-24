@@ -54,7 +54,9 @@ $tests = @(
     'test-domain-variable-roundtrip-guard.ps1',
     'test-workwith-persistence-smoke.ps1',
     'test-workwith-persistence-smoke-behavior.ps1',
-    'test-run-gate.ps1'
+    'test-run-gate.ps1',
+    'test-sdk-local-build.ps1',
+    'test-validate-engine-tds-live.ps1'
 )
 if ($Name) { $tests = @($Name) }
 

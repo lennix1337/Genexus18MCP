@@ -70,7 +70,7 @@ namespace GxMcp.Worker.Services
                     result: new JObject
                     {
                         ["transaction"] = name,
-                        ["associatedTable"] = SafeStr(() => table.Name),
+                        ["associatedTable"] = SdkReflection.Safe(() => table.Name),
                         ["associatedTransactions"] = associatedTrns,
                         ["redundantAttributes"] = KeysToNames(model, () => svc.GetRedundantAttributes(table)),
                         ["possibleRedundantAttributes"] = KeysToNames(model, () => svc.GetPossibleRedundantAttributes(table)),
@@ -104,7 +104,5 @@ namespace GxMcp.Worker.Services
         {
             try { return (o as KBObject)?.Name ?? o?.ToString(); } catch { return null; }
         }
-
-        private static string SafeStr(Func<string> f) { try { return f(); } catch { return null; } }
     }
 }

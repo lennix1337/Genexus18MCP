@@ -2993,11 +2993,6 @@ namespace GxMcp.Worker.Services
             try { return SdkTimestampNormalizer.NormalizeUtc(read()); } catch { return DateTime.MinValue; }
         }
 
-        private static string SafeReadString(Func<string> read)
-        {
-            try { return read(); } catch { return null; }
-        }
-
         // SourceSearchService already paid the SDK read for this complete primary source.
         // Promote it into the existing index snapshot so a later worker process can
         // answer the same literal search without reopening every candidate source.
@@ -3189,7 +3184,7 @@ namespace GxMcp.Worker.Services
                 Module = SearchIndex.InternShared(hierarchy.ModuleName),
                 LastUpdate = SafeReadDate(() => obj.LastUpdate),
                 CreatedAt = SafeReadDate(() => obj.VersionDate),
-                LastModifiedBy = SafeReadString(() => obj.UserName),
+                LastModifiedBy = SdkReflection.Safe(() => obj.UserName),
                 // This entry IS being enriched (type/embedding synchronously here; edges async
                 // via EnrichEdges). Mark it so the LIVE index entry reflects enriched state —
                 // otherwise AnalyzeService re-reads IsEnriched=false and re-promotes on every
@@ -3423,7 +3418,7 @@ namespace GxMcp.Worker.Services
                 LastUpdate = SafeReadDate(() => obj.LastUpdate)
             };
             if (obj is global::Artech.Genexus.Common.Objects.Table tbl) entry.RootTable = tbl.Name;
-            else if (obj is global::Artech.Genexus.Common.Objects.Transaction trn) entry.RootTable = SafeReadString(() => trn.Structure.Root.Name);
+            else if (obj is global::Artech.Genexus.Common.Objects.Transaction trn) entry.RootTable = SdkReflection.Safe(() => trn.Structure.Root.Name);
             return entry;
         }
 

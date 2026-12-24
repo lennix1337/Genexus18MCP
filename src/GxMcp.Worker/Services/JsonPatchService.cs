@@ -50,11 +50,7 @@ namespace GxMcp.Worker.Services
 
         private static string ComputeShortHash(string s)
         {
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-            {
-                var bytes = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(s ?? ""));
-                return "sha256:" + BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
-            }
+            return "sha256:" + SdkReflection.Sha256OrEmpty(s);
         }
 
         public string Apply(string xml, string rootName, JArray patch)

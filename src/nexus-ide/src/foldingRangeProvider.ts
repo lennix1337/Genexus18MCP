@@ -1,13 +1,11 @@
 import * as vscode from "vscode";
-
-type BlockKind =
-  | "event"
-  | "sub"
-  | "for"
-  | "if"
-  | "docase"
-  | "dowhile"
-  | "new";
+import {
+  BlockKind,
+  CLOSE_PATTERNS,
+  OPEN_PATTERNS,
+  createGxScannerState,
+  scanGxLine,
+} from "./utils/GxBlockScanner";
 
 interface BlockFrame {
   kind: BlockKind;
@@ -17,27 +15,6 @@ interface BlockFrame {
 
 const REGION_START_REGEX = /^\s*\/\/\s*#?region\b/i;
 const REGION_END_REGEX = /^\s*\/\/\s*#?endregion\b/i;
-
-const OPEN_PATTERNS: ReadonlyArray<{ kind: BlockKind; regex: RegExp }> = [
-  { kind: "event", regex: /^event\b/i },
-  { kind: "sub", regex: /^sub\b/i },
-  { kind: "for", regex: /^for\s+each\b/i },
-  { kind: "for", regex: /^for\b(?!\s*\()/i },
-  { kind: "if", regex: /^if\b/i },
-  { kind: "docase", regex: /^do\s+case\b/i },
-  { kind: "dowhile", regex: /^do\s+while\b/i },
-  { kind: "new", regex: /^new\b(?!\s*\()/i },
-];
-
-const CLOSE_PATTERNS: ReadonlyArray<{ kind: BlockKind; regex: RegExp }> = [
-  { kind: "event", regex: /^endevent\b/i },
-  { kind: "sub", regex: /^endsub\b/i },
-  { kind: "for", regex: /^endfor\b/i },
-  { kind: "if", regex: /^endif\b/i },
-  { kind: "docase", regex: /^endcase\b/i },
-  { kind: "dowhile", regex: /^endwhile\b/i },
-  { kind: "new", regex: /^endnew\b/i },
-];
 
 const ELSE_REGEX = /^else\b/i;
 const CASE_BRANCH_REGEX = /^(?:case|otherwise)\b/i;
@@ -52,8 +29,7 @@ export class GxFoldingRangeProvider implements vscode.FoldingRangeProvider {
     const blockStack: BlockFrame[] = [];
     const regionStack: number[] = [];
 
-    let inBlockComment = false;
-    let blockCommentStart = -1;
+    const scannerState = createGxScannerState();
     let lineCommentStart = -1;
     let lineCommentEnd = -1;
 
@@ -85,76 +61,21 @@ export class GxFoldingRangeProvider implements vscode.FoldingRangeProvider {
       }
 
       const lineText = document.lineAt(lineIndex).text;
-      const startedInBlockComment = inBlockComment;
-      let sawBlockComment = startedInBlockComment;
-      let sawLineComment = false;
-      let codeChars = "";
+      const scanned = scanGxLine(lineText, lineIndex, scannerState);
 
-      let i = 0;
-      while (i < lineText.length) {
-        const ch = lineText[i];
-        const next = i + 1 < lineText.length ? lineText[i + 1] : "";
-
-        if (inBlockComment) {
-          if (ch === "*" && next === "/") {
-            inBlockComment = false;
-            if (blockCommentStart !== -1 && blockCommentStart < lineIndex) {
-              pushRange(
-                blockCommentStart,
-                lineIndex,
-                vscode.FoldingRangeKind.Comment,
-              );
-            }
-            blockCommentStart = -1;
-            codeChars += " ";
-            i += 2;
-            continue;
-          }
-          i += 1;
-          continue;
-        }
-
-        if (ch === "/" && next === "/") {
-          sawLineComment = true;
-          break;
-        }
-
-        if (ch === "/" && next === "*") {
-          inBlockComment = true;
-          sawBlockComment = true;
-          blockCommentStart = lineIndex;
-          codeChars += " ";
-          i += 2;
-          continue;
-        }
-
-        if (ch === '"' || ch === "'") {
-          const quote = ch;
-          codeChars += " ";
-          i += 1;
-          while (i < lineText.length) {
-            if (lineText[i] === "\\" && i + 1 < lineText.length) {
-              i += 2;
-              continue;
-            }
-            if (lineText[i] === quote) {
-              i += 1;
-              break;
-            }
-            i += 1;
-          }
-          continue;
-        }
-
-        codeChars += ch;
-        i += 1;
+      for (const closed of scanned.closedBlockComments) {
+        pushRange(
+          closed.startLine,
+          closed.endLine,
+          vscode.FoldingRangeKind.Comment,
+        );
       }
 
-      const trimmedCode = codeChars.trim();
+      const { trimmedCode } = scanned;
       const isPureLineComment =
-        !startedInBlockComment &&
-        !sawBlockComment &&
-        sawLineComment &&
+        !scanned.startedInBlockComment &&
+        !scanned.sawBlockComment &&
+        scanned.sawLineComment &&
         trimmedCode.length === 0;
 
       if (isPureLineComment) {

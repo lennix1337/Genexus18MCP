@@ -143,10 +143,10 @@ namespace GxMcp.Worker.Services
                             {
                                 ["connected"] = true,
                                 ["kbAlias"] = kbAlias ?? string.Empty,
-                                ["serverUrl"] = SafeStr(() => svc.GetServerUrl(kb)),
-                                ["host"] = SafeStr(() => svc.GetGXserverHost(kb)),
-                                ["remoteKbName"] = SafeStr(() => svc.GetRemoteKBName(kb)),
-                                ["remoteVersionName"] = SafeStr(() => svc.RemoteVersionName(model)),
+                                ["serverUrl"] = SdkReflection.Safe(() => svc.GetServerUrl(kb)),
+                                ["host"] = SdkReflection.Safe(() => svc.GetGXserverHost(kb)),
+                                ["remoteKbName"] = SdkReflection.Safe(() => svc.GetRemoteKBName(kb)),
+                                ["remoteVersionName"] = SdkReflection.Safe(() => svc.RemoteVersionName(model)),
                                 ["source"] = "sdk:ITeamDevClientService"
                             });
                     }
@@ -166,10 +166,10 @@ namespace GxMcp.Worker.Services
                             if (ignored) ignoredCount++;
                             objects.Add(new JObject
                             {
-                                ["name"] = SafeStr(() => (string)h.ObjectName) ?? SafeStr(() => h.GetName()),
-                                ["operation"] = SafeStr(() => h.Operation.ToString()),
-                                ["lastChange"] = SafeStr(() => h.LastChange.ToUniversalTime().ToString("o")),
-                                ["user"] = SafeStr(() => (string)h.Username),
+                                ["name"] = SdkReflection.Safe(() => (string)h.ObjectName) ?? SdkReflection.Safe<string>(() => h.GetName()),
+                                ["operation"] = SdkReflection.Safe<string>(() => h.Operation.ToString()),
+                                ["lastChange"] = SdkReflection.Safe<string>(() => h.LastChange.ToUniversalTime().ToString("o")),
+                                ["user"] = SdkReflection.Safe(() => (string)h.Username),
                                 // true = object is in the IDE's "Ignored Objects" tab; a full commit
                                 // skips it. false = staged in "Pending Commits".
                                 ["ignoredForCommit"] = ignored
@@ -204,11 +204,11 @@ namespace GxMcp.Worker.Services
                             {
                                 commitIgnored.Add(new JObject
                                 {
-                                    ["name"] = SafeStr(() => (string)h.ObjectName) ?? SafeStr(() => h.GetName()),
+                                    ["name"] = SdkReflection.Safe(() => (string)h.ObjectName) ?? SdkReflection.Safe<string>(() => h.GetName()),
                                     ["type"] = LocalChangeType(model, h),
-                                    ["operation"] = SafeStr(() => h.Operation.ToString()),
-                                    ["lastChange"] = SafeStr(() => h.LastChange.ToUniversalTime().ToString("o")),
-                                    ["user"] = SafeStr(() => (string)h.Username)
+                                    ["operation"] = SdkReflection.Safe<string>(() => h.Operation.ToString()),
+                                    ["lastChange"] = SdkReflection.Safe<string>(() => h.LastChange.ToUniversalTime().ToString("o")),
+                                    ["user"] = SdkReflection.Safe(() => (string)h.Username)
                                 });
                             }
                             else committable++;
@@ -220,10 +220,10 @@ namespace GxMcp.Worker.Services
                         {
                             updateIgnored.Add(new JObject
                             {
-                                ["name"] = SafeStr(() => (string)d.Name),
-                                ["guid"] = SafeStr(() => d.Guid.ToString()),
-                                ["objectType"] = SafeStr(() => d.ObjectType.ToString()),
-                                ["versionDate"] = SafeStr(() => SdkTimestampNormalizer.NormalizeUtc((DateTime)d.VersionDate).ToString("o"))
+                                ["name"] = SdkReflection.Safe(() => (string)d.Name),
+                                ["guid"] = SdkReflection.Safe<string>(() => d.Guid.ToString()),
+                                ["objectType"] = SdkReflection.Safe<string>(() => d.ObjectType.ToString()),
+                                ["versionDate"] = SdkReflection.Safe(() => SdkTimestampNormalizer.NormalizeUtc((DateTime)d.VersionDate).ToString("o"))
                             });
                         }
                         return McpResponse.Ok(
@@ -279,10 +279,10 @@ namespace GxMcp.Worker.Services
                         {
                             rows.Add(new JObject
                             {
-                                ["name"] = SafeStr(() => (string)h.ObjectName) ?? SafeStr(() => h.GetName()),
-                                ["operation"] = SafeStr(() => h.Operation.ToString()),
-                                ["lastChange"] = SafeStr(() => h.LastChange.ToUniversalTime().ToString("o")),
-                                ["user"] = SafeStr(() => (string)h.Username)
+                                ["name"] = SdkReflection.Safe(() => (string)h.ObjectName) ?? SdkReflection.Safe<string>(() => h.GetName()),
+                                ["operation"] = SdkReflection.Safe<string>(() => h.Operation.ToString()),
+                                ["lastChange"] = SdkReflection.Safe<string>(() => h.LastChange.ToUniversalTime().ToString("o")),
+                                ["user"] = SdkReflection.Safe(() => (string)h.Username)
                             });
                         }
                         rows.Sort((a, b) => string.CompareOrdinal((string)b["lastChange"], (string)a["lastChange"]));
@@ -410,11 +410,6 @@ namespace GxMcp.Worker.Services
             IEnumerable raw = svc.GetConflictEntities(model, ct);
             if (raw == null) yield break;
             foreach (var e in raw) yield return e;
-        }
-
-        private static string SafeStr(Func<string> f)
-        {
-            try { return f(); } catch { return null; }
         }
 
         // ----- legacy file-heuristic fallback (also exercised by unit tests) -----

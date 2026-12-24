@@ -137,9 +137,9 @@ namespace GxMcp.Worker.Helpers
             try
             {
                 Log(">>> " + label + " " + t.FullName + " (interfaces: " + string.Join(",", t.GetInterfaces().Select(i => i.Name)) + ")");
-                foreach (var f in SafeFields(t)) Log("   FIELD " + (f.IsStatic ? "static " : "") + Safe(() => f.FieldType.Name) + " " + f.Name);
-                foreach (var p in SafeProps(t)) Log("   PROP  " + Safe(() => p.PropertyType.Name) + " " + p.Name + " idx=" + p.GetIndexParameters().Length + " [" + (p.CanRead ? "R" : "") + (p.CanWrite ? "W" : "") + "]");
-                foreach (var m in SafeMethods(t)) Log("   METH  " + (m.IsStatic ? "static " : "") + Safe(() => m.ReturnType.Name) + " " + m.Name + "(" + Safe(() => string.Join(",", m.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name))) + ")");
+                foreach (var f in SafeFields(t)) Log("   FIELD " + (f.IsStatic ? "static " : "") + SdkReflection.Safe(() => f.FieldType.Name, "?") + " " + f.Name);
+                foreach (var p in SafeProps(t)) Log("   PROP  " + SdkReflection.Safe(() => p.PropertyType.Name, "?") + " " + p.Name + " idx=" + p.GetIndexParameters().Length + " [" + (p.CanRead ? "R" : "") + (p.CanWrite ? "W" : "") + "]");
+                foreach (var m in SafeMethods(t)) Log("   METH  " + (m.IsStatic ? "static " : "") + SdkReflection.Safe(() => m.ReturnType.Name, "?") + " " + m.Name + "(" + SdkReflection.Safe(() => string.Join(",", m.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name)), "?") + ")");
             }
             catch (Exception ex)
             {
@@ -155,7 +155,6 @@ namespace GxMcp.Worker.Helpers
             catch { return new MethodInfo[0]; }
         }
 
-        private static string Safe(Func<string> fn) { try { return fn(); } catch { return "?"; } }
         private static string SafeLoc(Assembly a) { try { return a.Location; } catch { return "?"; } }
     }
 }

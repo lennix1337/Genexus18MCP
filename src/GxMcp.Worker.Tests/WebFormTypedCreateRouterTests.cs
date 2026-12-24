@@ -290,23 +290,5 @@ namespace GxMcp.Worker.Tests
 
             Assert.Equal("Cell", WebFormSdkReflection.GetControlIdentity(button.ParentNode as XmlElement));
         }
-
-        [Fact]
-        public void FindType_UnknownName_ReturnsNull()
-        {
-            Assert.Null(WebFormSdkReflection.FindType("No.Such.Type.Anywhere"));
-            Assert.Null(WebFormSdkReflection.FindType(null));
-        }
-
-        private sealed class FakeFactoryShape
-        {
-            public static object Create(XmlNode node, object kb, object parent, bool ro) => "fake";
-        }
-
-        [Fact]
-        public void FindType_LoadedAssemblyType_Resolves()
-        {
-            Assert.Same(typeof(FakeFactoryShape), WebFormSdkReflection.FindType(typeof(FakeFactoryShape).FullName));
-        }
     }
 }

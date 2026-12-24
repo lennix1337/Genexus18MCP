@@ -145,7 +145,7 @@ namespace GxMcp.Worker.Services
             if (wanted != null)
             {
                 var pendingNames = new HashSet<string>(
-                    pending.Select(h => SafeStr(() => h.ObjectName)).Where(n => !string.IsNullOrEmpty(n)),
+                    pending.Select(h => SdkReflection.Safe(() => h.ObjectName)).Where(n => !string.IsNullOrEmpty(n)),
                     StringComparer.OrdinalIgnoreCase);
                 var unknown = wanted.Where(w => !pendingNames.Contains(w)).ToList();
                 if (unknown.Count > 0)
@@ -153,7 +153,7 @@ namespace GxMcp.Worker.Services
                         code: "NoMatchingPending",
                         message: "These targets are not in the pending changelist: " + string.Join(", ", unknown) + ". Nothing was committed.",
                         hint: "Check action=pending for the exact committable object names, then retry.");
-                toCommit = pending.Where(h => wanted.Contains(SafeStr(() => h.ObjectName) ?? "\0")).ToList();
+                toCommit = pending.Where(h => wanted.Contains(SdkReflection.Safe(() => h.ObjectName) ?? "\0")).ToList();
             }
             else
             {
@@ -184,7 +184,7 @@ namespace GxMcp.Worker.Services
                     Model = model,
                     // Identify WHICH server KB — the url alone isn't enough (a server hosts many
                     // KBs). Without this the send has no target and SendChanges returns false.
-                    KnowledgeBase = SafeStr(() => tdSvc.GetRemoteKBName(kb)),
+                    KnowledgeBase = SdkReflection.Safe(() => tdSvc.GetRemoteKBName(kb)),
                     Comments = message,
                     ObjectList = toCommit,
                     Options = GxMcp.Worker.Compatibility.SdkCompat.SilentExportOptions(),
@@ -215,7 +215,7 @@ namespace GxMcp.Worker.Services
                     {
                         var states = new JArray();
                         foreach (var h in toCommit)
-                            states.Add(new JObject { ["name"] = SafeStr(() => h.ObjectName), ["insertedForCommit"] = TryBool(() => (bool)((dynamic)tdSvc).IsInsertedForCommit(model, h.Key)) });
+                            states.Add(new JObject { ["name"] = SdkReflection.Safe(() => h.ObjectName), ["insertedForCommit"] = SdkReflection.Safe<bool?>(() => (bool)((dynamic)tdSvc).IsInsertedForCommit(model, h.Key)) });
                         diag["objects"] = states;
                     }
                     catch { }
@@ -229,7 +229,7 @@ namespace GxMcp.Worker.Services
                 }
 
                 var committedNames = toCommit
-                    .Select(h => SafeStr(() => h.ObjectName)).Where(n => !string.IsNullOrEmpty(n)).ToList();
+                    .Select(h => SdkReflection.Safe(() => h.ObjectName)).Where(n => !string.IsNullOrEmpty(n)).ToList();
 
                 var result = new JObject
                 {
@@ -237,7 +237,7 @@ namespace GxMcp.Worker.Services
                     ["message"] = message,
                     ["committedObjects"] = new JArray(committedNames),
                     ["committedCount"] = committedNames.Count,
-                    ["remoteVersion"] = SafeStr(() => tdSvc.RemoteVersionName(model)),
+                    ["remoteVersion"] = SdkReflection.Safe(() => tdSvc.RemoteVersionName(model)),
                     ["source"] = "sdk:ITeamDevClientService.SendChanges"
                 };
                 if (wanted != null)
@@ -281,7 +281,7 @@ namespace GxMcp.Worker.Services
                     Model = model,
                     // Identify WHICH server KB (see commit) — without it JustReceiveChanges
                     // can't resolve the remote and returns null.
-                    KnowledgeBase = SafeStr(() => tdSvc.GetRemoteKBName(kb)),
+                    KnowledgeBase = SdkReflection.Safe(() => tdSvc.GetRemoteKBName(kb)),
                     Url = creds.Url,
                     User = creds.User,
                     Password = creds.Password,
@@ -464,7 +464,7 @@ namespace GxMcp.Worker.Services
                             }
                             else // automerge
                             {
-                                KBObject baseObj = SafeObj(() => tdSvc.GetLastSynchedObject(model, key));
+                                KBObject baseObj = SdkReflection.Safe<KBObject>(() => tdSvc.GetLastSynchedObject(model, key));
                                 KBObject merged = baseObj != null
                                     ? mergeSvc.MergeObjects(baseObj, mine, theirs, model)
                                     : mergeSvc.MergeObjects(mine, theirs, model, false);
@@ -566,7 +566,7 @@ namespace GxMcp.Worker.Services
                 // add the credentials.
                 var td = new ClientTeamDev.TeamDevelopmentData(model);
                 if (string.IsNullOrWhiteSpace(td.Url)) td.Url = creds.Url;
-                if (string.IsNullOrWhiteSpace(td.KnowledgeBase)) td.KnowledgeBase = SafeStr(() => tdSvc.GetRemoteKBName(kb));
+                if (string.IsNullOrWhiteSpace(td.KnowledgeBase)) td.KnowledgeBase = SdkReflection.Safe(() => tdSvc.GetRemoteKBName(kb));
                 // The OAuth token endpoint requires the username as "AuthType\user"
                 // (TokenRequestBodyFields splits on '\\' and indexes [0]=authType, [1]=user —
                 // a bare username throws IndexOutOfRange). This KB's Authentication Type is
@@ -630,23 +630,12 @@ namespace GxMcp.Worker.Services
             return names;
         }
 
-        private static KBObject SafeObj(Func<KBObject> f)
-        {
-            try { return f(); } catch { return null; }
-        }
-
         private static string ServerServiceUnavailable()
         {
             return McpResponse.Err(
                 code: "GxServerServiceUnavailable",
                 message: "The GeneXus SDK's IGXserverService is not registered in this worker session (self-heal retries were exhausted).",
                 hint: "Restart the worker (genexus_worker_reload mode=soft) and retry.");
-        }
-
-
-        private static string SafeStr(Func<string> f)
-        {
-            try { return f(); } catch { return null; }
         }
 
         // The real object name behind a conflict entity (its own ToString/Name is the type,
@@ -659,12 +648,7 @@ namespace GxMcp.Worker.Services
                 if (o != null && !string.IsNullOrEmpty(o.Name)) return o.Name;
             }
             catch { }
-            return SafeStr(() => e.Name);
-        }
-
-        private static bool? TryBool(Func<bool> f)
-        {
-            try { return f(); } catch { return null; }
+            return SdkReflection.Safe(() => e.Name);
         }
     }
 }

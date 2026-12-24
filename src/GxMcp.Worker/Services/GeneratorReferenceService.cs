@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
@@ -732,11 +731,7 @@ namespace GxMcp.Worker.Services
                     .Append(snapshot.CompilerFlags ?? string.Empty).Append('\n');
                 foreach (KeyValuePair<string, GeneratorState> item in snapshot.Generators.OrderBy(x => x.Key, StringComparer.Ordinal))
                     raw.Append(item.Key).Append('\n').Append(item.Value.PropertiesXml).Append('\n');
-                using (var sha = SHA256.Create())
-                {
-                    byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(raw.ToString()));
-                    return "sha256:" + BitConverter.ToString(hash).Replace("-", string.Empty).ToLowerInvariant();
-                }
+                return "sha256:" + SdkReflection.Sha256Hex(raw.ToString());
             }
         }
 
