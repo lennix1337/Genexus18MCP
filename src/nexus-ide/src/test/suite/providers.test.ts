@@ -72,34 +72,247 @@ suite("GxDefinitionProvider - local Sub resolution", () => {
   });
 });
 
-suite("GxDocumentSymbolProvider - regex extraction", () => {
-  test("extracts Sub, Event and rule (parm/order/where) declarations", async () => {
+function assertRangeContainsSelection(symbols: vscode.DocumentSymbol[]): void {
+  for (const sym of symbols) {
+    assert.ok(
+      sym instanceof vscode.DocumentSymbol,
+      `expected DocumentSymbol instance for ${sym.name}`,
+    );
+    assert.ok(
+      sym.range.contains(sym.selectionRange),
+      `expected range ${JSON.stringify(sym.range)} to contain selectionRange ${JSON.stringify(sym.selectionRange)} for ${sym.name}`,
+    );
+    assertRangeContainsSelection(sym.children);
+  }
+}
+
+suite("GxDocumentSymbolProvider - hierarchical document symbols", () => {
+  test("extracts Sub, Event and rule (parm/order/where) declarations as DocumentSymbols with full ranges", async () => {
     const source = [
-      "Sub 'CalcularTotal'",
-      "    &total = 0",
-      "Endsub",
-      "",
-      "Event 'Enter'",
-      "    &x = 1",
-      "Endevent",
-      "",
-      "parm(in:&a, out:&b)",
-      "order(AttributeId)",
-      "where(AttributeId > 0)",
+      "Sub 'CalcularTotal'", // 0
+      "    &total = 0", // 1
+      "Endsub", // 2
+      "", // 3
+      "Event 'Enter'", // 4
+      "    &x = 1", // 5
+      "Endevent", // 6
+      "", // 7
+      "parm(in:&a, out:&b)", // 8
+      "order(AttributeId)", // 9
+      "where(AttributeId > 0)", // 10
     ].join("\n");
     const doc = await openDoc(source);
     const provider = new GxDocumentSymbolProvider();
 
     const symbols = provider.provideDocumentSymbols(doc, NO_TOKEN);
+    assertRangeContainsSelection(symbols);
 
     const byKind = (kind: vscode.SymbolKind) => symbols.filter((s) => s.kind === kind);
-    assert.strictEqual(byKind(vscode.SymbolKind.Function).length, 1);
-    assert.strictEqual(byKind(vscode.SymbolKind.Function)[0].name, "CalcularTotal");
+    const subs = byKind(vscode.SymbolKind.Function);
+    assert.strictEqual(subs.length, 1);
+    assert.strictEqual(subs[0].name, "CalcularTotal");
+    assert.strictEqual(subs[0].range.start.line, 0);
+    assert.strictEqual(subs[0].range.end.line, 2);
+    assert.strictEqual(subs[0].selectionRange.start.line, 0);
+    assert.strictEqual(subs[0].selectionRange.start.character, 5);
+    assert.strictEqual(subs[0].selectionRange.end.character, 18);
 
-    assert.strictEqual(byKind(vscode.SymbolKind.Event).length, 1);
-    assert.strictEqual(byKind(vscode.SymbolKind.Event)[0].name, "Enter");
+    const events = byKind(vscode.SymbolKind.Event);
+    assert.strictEqual(events.length, 1);
+    assert.strictEqual(events[0].name, "Enter");
+    assert.strictEqual(events[0].range.start.line, 4);
+    assert.strictEqual(events[0].range.end.line, 6);
+    assert.strictEqual(events[0].selectionRange.start.line, 4);
+    assert.strictEqual(events[0].selectionRange.start.character, 7);
+    assert.strictEqual(events[0].selectionRange.end.character, 12);
 
-    assert.strictEqual(byKind(vscode.SymbolKind.Property).length, 3);
+    const rules = byKind(vscode.SymbolKind.Property);
+    assert.strictEqual(rules.length, 3);
+    assert.strictEqual(rules[0].name, "parm(in:&a, out:&b)");
+    assert.strictEqual(rules[0].selectionRange.start.character, 0);
+    assert.strictEqual(rules[0].selectionRange.end.character, 4);
+    assert.strictEqual(rules[1].name, "order(AttributeId)");
+    assert.strictEqual(rules[2].name, "where(AttributeId > 0)");
+  });
+
+  test("builds nested DocumentSymbol trees for structural blocks and nested rules", async () => {
+    const source = [
+      "parm(in:&CustomerId)", // 0
+      "Sub 'ProcessOrders'", // 1
+      "    For Each Order", // 2
+      "        order(OrderId)", // 3
+      "        where(CustomerId = &CustomerId)", // 4
+      "        If &total > 0", // 5
+      "            New", // 6
+      "                AuditMsg = 'ok'", // 7
+      "            EndNew", // 8
+      "        EndIf", // 9
+      "    EndFor", // 10
+      "    Do Case", // 11
+      "        Case &flag = 1", // 12
+      "            Do While &i < 10", // 13
+      "                &i += 1", // 14
+      "            EndWhile", // 15
+      "    EndCase", // 16
+      "EndSub", // 17
+    ].join("\n");
+    const doc = await openDoc(source);
+    const provider = new GxDocumentSymbolProvider();
+
+    const symbols = provider.provideDocumentSymbols(doc, NO_TOKEN);
+    assertRangeContainsSelection(symbols);
+
+    assert.strictEqual(symbols.length, 2);
+    assert.strictEqual(symbols[0].name, "parm(in:&CustomerId)");
+    assert.strictEqual(symbols[0].kind, vscode.SymbolKind.Property);
+
+    const sub = symbols[1];
+    assert.strictEqual(sub.name, "ProcessOrders");
+    assert.strictEqual(sub.kind, vscode.SymbolKind.Function);
+    assert.strictEqual(sub.range.start.line, 1);
+    assert.strictEqual(sub.range.end.line, 17);
+    assert.strictEqual(sub.children.length, 2);
+
+    const forEach = sub.children[0];
+    assert.strictEqual(forEach.name, "For Each");
+    assert.strictEqual(forEach.detail, "Order");
+    assert.strictEqual(forEach.range.start.line, 2);
+    assert.strictEqual(forEach.range.end.line, 10);
+    assert.strictEqual(forEach.selectionRange.start.character, 4);
+    assert.strictEqual(forEach.selectionRange.end.character, 12);
+    assert.strictEqual(forEach.children.length, 3);
+    assert.strictEqual(forEach.children[0].name, "order(OrderId)");
+    assert.strictEqual(forEach.children[0].kind, vscode.SymbolKind.Property);
+    assert.strictEqual(forEach.children[1].name, "where(CustomerId = &CustomerId)");
+    assert.strictEqual(forEach.children[1].kind, vscode.SymbolKind.Property);
+
+    const ifBlock = forEach.children[2];
+    assert.strictEqual(ifBlock.name, "If");
+    assert.strictEqual(ifBlock.range.start.line, 5);
+    assert.strictEqual(ifBlock.range.end.line, 9);
+    assert.strictEqual(ifBlock.children.length, 1);
+
+    const newBlock = ifBlock.children[0];
+    assert.strictEqual(newBlock.name, "New");
+    assert.strictEqual(newBlock.range.start.line, 6);
+    assert.strictEqual(newBlock.range.end.line, 8);
+
+    const doCase = sub.children[1];
+    assert.strictEqual(doCase.name, "Do Case");
+    assert.strictEqual(doCase.range.start.line, 11);
+    assert.strictEqual(doCase.range.end.line, 16);
+    assert.strictEqual(doCase.children.length, 1);
+
+    const doWhile = doCase.children[0];
+    assert.strictEqual(doWhile.name, "Do While");
+    assert.strictEqual(doWhile.range.start.line, 13);
+    assert.strictEqual(doWhile.range.end.line, 15);
+  });
+
+  test("ignores commented declarations and string literals while keeping exact selectionRange columns", async () => {
+    const source = [
+      "// Sub 'LineCommented'", // 0
+      "/* Block comment start", // 1
+      "Sub 'BlockCommented'", // 2
+      "    Event 'AlsoCommented'", // 3
+      "    parm(in:&ignored)", // 4
+      "EndSub", // 5
+      "*/", // 6
+      "&msg = \"Sub 'InsideString'\"", // 7
+      "/* lead */ Sub 'Calc\\'Total' // trailing", // 8
+      "    &obj = new()", // 9
+      "    Do 'OtherSub'", // 10
+      "EndSub", // 11
+      "Event \"Btn\\\"Click\"", // 12
+      "    &x = 1", // 13
+      "EndEvent", // 14
+    ].join("\n");
+    const doc = await openDoc(source);
+    const provider = new GxDocumentSymbolProvider();
+
+    const symbols = provider.provideDocumentSymbols(doc, NO_TOKEN);
+    assertRangeContainsSelection(symbols);
+
+    assert.strictEqual(symbols.length, 2);
+
+    const sub = symbols[0];
+    assert.strictEqual(sub.name, "Calc'Total");
+    assert.strictEqual(sub.kind, vscode.SymbolKind.Function);
+    assert.strictEqual(sub.range.start.line, 8);
+    assert.strictEqual(sub.range.end.line, 11);
+    assert.strictEqual(
+      doc.getText(sub.selectionRange),
+      "Calc\\'Total",
+    );
+    assert.strictEqual(sub.children.length, 0);
+
+    const ev = symbols[1];
+    assert.strictEqual(ev.name, 'Btn"Click');
+    assert.strictEqual(ev.kind, vscode.SymbolKind.Event);
+    assert.strictEqual(ev.range.start.line, 12);
+    assert.strictEqual(ev.range.end.line, 14);
+    assert.strictEqual(
+      doc.getText(ev.selectionRange),
+      'Btn\\"Click',
+    );
+  });
+
+  test("handles unclosed blocks at EOF, unclosed inner blocks, and mismatched closing keywords safely", async () => {
+    const source = [
+      "EndIf", // 0 - stray closer
+      "Sub 'Outer'", // 1
+      "    If &a = 1", // 2
+      "        EndFor", // 3 - mismatched closer must not pop If or Sub
+      "        &b = 2", // 4
+      "    EndIf", // 5
+      "    For Each", // 6 - unclosed inner block
+      "        &c = 3", // 7
+      "EndSub", // 8 - closes Sub cleanly; unclosed For Each ends at line 7
+      "Event Start", // 9 - unclosed at EOF
+      "    If &d = 4", // 10 - unclosed at EOF
+      "        &e = 5", // 11
+    ].join("\n");
+    const doc = await openDoc(source);
+    const provider = new GxDocumentSymbolProvider();
+
+    const symbols = provider.provideDocumentSymbols(doc, NO_TOKEN);
+    assertRangeContainsSelection(symbols);
+
+    assert.strictEqual(symbols.length, 2);
+
+    const outer = symbols[0];
+    assert.strictEqual(outer.name, "Outer");
+    assert.strictEqual(outer.range.start.line, 1);
+    assert.strictEqual(outer.range.end.line, 8);
+    assert.strictEqual(outer.children.length, 2);
+    assert.strictEqual(outer.children[0].name, "If");
+    assert.strictEqual(outer.children[0].range.start.line, 2);
+    assert.strictEqual(outer.children[0].range.end.line, 5);
+    assert.strictEqual(outer.children[1].name, "For Each");
+    assert.strictEqual(outer.children[1].range.start.line, 6);
+    assert.strictEqual(outer.children[1].range.end.line, 7);
+
+    const unclosedEvent = symbols[1];
+    assert.strictEqual(unclosedEvent.name, "Start");
+    assert.strictEqual(unclosedEvent.kind, vscode.SymbolKind.Event);
+    assert.strictEqual(unclosedEvent.range.start.line, 9);
+    assert.strictEqual(unclosedEvent.range.end.line, 11);
+    assert.strictEqual(unclosedEvent.children.length, 1);
+    assert.strictEqual(unclosedEvent.children[0].name, "If");
+    assert.strictEqual(unclosedEvent.children[0].range.start.line, 10);
+    assert.strictEqual(unclosedEvent.children[0].range.end.line, 11);
+  });
+
+  test("returns empty array when cancellation is requested", async () => {
+    const doc = await openDoc(["Sub 'Cancelled'", "    &x = 1", "EndSub"].join("\n"));
+    const provider = new GxDocumentSymbolProvider();
+    const cancelledToken = {
+      isCancellationRequested: true,
+      onCancellationRequested: () => ({ dispose: () => {} }),
+    } as vscode.CancellationToken;
+
+    const symbols = provider.provideDocumentSymbols(doc, cancelledToken);
+    assert.deepStrictEqual(symbols, []);
   });
 
   test("returns no symbols for a source file with none of the recognized declarations", async () => {
@@ -108,6 +321,28 @@ suite("GxDocumentSymbolProvider - regex extraction", () => {
 
     const symbols = provider.provideDocumentSymbols(doc, NO_TOKEN);
     assert.strictEqual(symbols.length, 0);
+  });
+
+  test("is registered via ProviderManager and returns DocumentSymbol trees from VS Code command", async () => {
+    const extension = vscode.extensions.getExtension("lennix1337.nexus-ide");
+    if (extension && !extension.isActive) {
+      await extension.activate();
+    }
+
+    const doc = await openDoc(
+      ["Sub 'Registered'", "    If &ok = true", "        &x = 1", "    EndIf", "EndSub"].join("\n"),
+    );
+    const symbols = await vscode.commands.executeCommand<vscode.DocumentSymbol[]>(
+      "vscode.executeDocumentSymbolProvider",
+      doc.uri,
+    );
+
+    assert.ok(Array.isArray(symbols) && symbols.length === 1);
+    assert.strictEqual(symbols[0].name, "Registered");
+    assert.strictEqual(symbols[0].range.start.line, 0);
+    assert.strictEqual(symbols[0].range.end.line, 4);
+    assert.strictEqual(symbols[0].children.length, 1);
+    assert.strictEqual(symbols[0].children[0].name, "If");
   });
 });
 
