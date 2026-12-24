@@ -151,42 +151,6 @@ suite("Async KB bootstrap, single-read index, migration marker, and async reset"
     }
   });
 
-  test("GxShadowService constructor does not call synchronous GxUriParser.loadMirrorIndex", () => {
-    const tempRoot = makeTempDir("nexus-ide-ctor-no-sync-load-");
-    const origLoadMirrorIndex = GxUriParser.loadMirrorIndex;
-    let syncLoadCalls = 0;
-
-    try {
-      fs.writeFileSync(
-        path.join(tempRoot, ".gx_index.json"),
-        JSON.stringify([
-          {
-            type: "Procedure",
-            name: "NoSyncLoad",
-            part: "Source",
-            path: "NoSyncLoad.gx",
-          },
-        ]),
-        "utf8",
-      );
-
-      GxUriParser.loadMirrorIndex = function (...args: Parameters<typeof GxUriParser.loadMirrorIndex>) {
-        syncLoadCalls++;
-        return origLoadMirrorIndex.apply(this, args);
-      };
-
-      new GxShadowService("http://127.0.0.1:1", tempRoot);
-      assert.strictEqual(
-        syncLoadCalls,
-        0,
-        "GxShadowService constructor must not call synchronous GxUriParser.loadMirrorIndex",
-      );
-    } finally {
-      GxUriParser.loadMirrorIndex = origLoadMirrorIndex;
-      cleanupTempDir(tempRoot);
-    }
-  });
-
   test("migrates legacy mirror without format marker asynchronously, resolves conflicts, writes marker, and takes O(1) fast path next bootstrap", async () => {
     const tempRoot = makeTempDir("nexus-ide-legacy-migration-");
     const moduleDir = path.join(tempRoot, "Sales");

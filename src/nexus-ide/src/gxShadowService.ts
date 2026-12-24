@@ -224,6 +224,8 @@ export class GxShadowService {
     }
 
     GxUriParser.configureShadowRoot(this._shadowRoot);
+    // Saves can arrive before bootstrap; an unloaded index would be flushed over the one on disk.
+    GxUriParser.loadMirrorIndex(this._shadowRoot);
   }
 
   private resolveShadowRoot(): string {
