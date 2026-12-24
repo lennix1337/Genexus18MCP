@@ -175,6 +175,139 @@ namespace GxMcp.Gateway.Tests
             }
         }
 
+        [Fact]
+        public void TryRegisterCurrentProcess_ShouldRejectDuplicateLease_WhenProcessStartTimeMatches()
+        {
+            var config = CreateUniqueConfig(5513);
+            var leasePath = GatewayProcessLease.GetLeasePath(GatewayProcessLease.BuildInstanceKey(config));
+            using var holder = StartSleeperProcess();
+
+            try
+            {
+                WriteLease(leasePath, config, holder.Id, holder.StartTime.ToUniversalTime().Ticks);
+
+                var registration = GatewayProcessLease.TryRegisterCurrentProcess(config);
+
+                Assert.False(registration.Success);
+                Assert.True(registration.IsDuplicate);
+                Assert.Equal(holder.Id, registration.Lease!.ProcessId);
+            }
+            finally
+            {
+                TryDelete(leasePath);
+                TryStop(holder);
+            }
+        }
+
+        [Fact]
+        public void TryRegisterCurrentProcess_ShouldRecoverFreshLease_WhenPidWasReusedByAnotherProcess()
+        {
+            // The recorded Gateway is gone and Windows gave its PID to an unrelated process before the lease
+            // went stale. Trusting the PID alone would make this Gateway a proxy of a master that does not exist.
+            var config = CreateUniqueConfig(5514);
+            var leasePath = GatewayProcessLease.GetLeasePath(GatewayProcessLease.BuildInstanceKey(config));
+            using var stranger = StartSleeperProcess();
+
+            try
+            {
+                WriteLease(leasePath, config, stranger.Id, stranger.StartTime.ToUniversalTime().AddSeconds(-10).Ticks);
+
+                var registration = GatewayProcessLease.TryRegisterCurrentProcess(config);
+
+                Assert.True(registration.Success);
+                var written = JsonConvert.DeserializeObject<GatewayLeaseRecord>(File.ReadAllText(leasePath))!;
+                Assert.Equal(Environment.ProcessId, written.ProcessId);
+                Assert.Equal(CurrentProcessStartTicks(), written.ProcessStartTimeUtcTicks);
+            }
+            finally
+            {
+                GatewayProcessLease.ReleaseCurrentProcess(config);
+                TryDelete(leasePath);
+                TryStop(stranger);
+            }
+        }
+
+        [Fact]
+        public void TryRegisterCurrentProcess_ShouldIgnorePortLease_WhenPidWasReusedByAnotherProcess()
+        {
+            // Same port, different KB: this lease is found by the port scan, not by the instance key.
+            var config = CreateUniqueConfig(5515);
+            var otherConfig = CreateUniqueConfig(5515);
+            var leasePath = GatewayProcessLease.GetLeasePath(GatewayProcessLease.BuildInstanceKey(config));
+            var otherLeasePath = GatewayProcessLease.GetLeasePath(GatewayProcessLease.BuildInstanceKey(otherConfig));
+            using var stranger = StartSleeperProcess();
+
+            try
+            {
+                WriteLease(otherLeasePath, otherConfig, stranger.Id, stranger.StartTime.ToUniversalTime().AddSeconds(-10).Ticks);
+
+                var registration = GatewayProcessLease.TryRegisterCurrentProcess(config);
+
+                Assert.True(registration.Success);
+                Assert.False(File.Exists(otherLeasePath));
+            }
+            finally
+            {
+                GatewayProcessLease.ReleaseCurrentProcess(config);
+                TryDelete(leasePath);
+                TryDelete(otherLeasePath);
+                TryStop(stranger);
+            }
+        }
+
+        [Fact]
+        public void RefreshCurrentProcess_ShouldReplaceStartTimeLeftByAnEarlierProcessWithTheSamePid()
+        {
+            // The heartbeat reuses the record on disk when the PID is its own. Keeping an earlier process's
+            // start time there would make every other Gateway treat this live master as dead.
+            var config = CreateUniqueConfig(5516);
+            var leasePath = GatewayProcessLease.GetLeasePath(GatewayProcessLease.BuildInstanceKey(config));
+
+            try
+            {
+                WriteLease(leasePath, config, Environment.ProcessId, CurrentProcessStartTicks() - TimeSpan.FromSeconds(10).Ticks);
+
+                GatewayProcessLease.RefreshCurrentProcess(config);
+
+                var written = JsonConvert.DeserializeObject<GatewayLeaseRecord>(File.ReadAllText(leasePath))!;
+                Assert.Equal(CurrentProcessStartTicks(), written.ProcessStartTimeUtcTicks);
+                Assert.True(GatewayProcessLease.IsLeaseActive(written));
+            }
+            finally
+            {
+                GatewayProcessLease.ReleaseCurrentProcess(config);
+                TryDelete(leasePath);
+            }
+        }
+
+        private static long CurrentProcessStartTicks()
+        {
+            using var self = Process.GetCurrentProcess();
+            return self.StartTime.ToUniversalTime().Ticks;
+        }
+
+        private static Configuration CreateUniqueConfig(int httpPort) => CreateConfig(
+            Path.Combine(Path.GetTempPath(), "GenexusMcpTests", Guid.NewGuid().ToString("N"), "kb"),
+            Path.Combine(Path.GetTempPath(), "GenexusMcpTests", Guid.NewGuid().ToString("N"), "gx"),
+            null,
+            httpPort);
+
+        private static void WriteLease(string leasePath, Configuration config, int processId, long startTimeUtcTicks)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(leasePath)!);
+            File.WriteAllText(leasePath, JsonConvert.SerializeObject(new GatewayLeaseRecord
+            {
+                InstanceKey = GatewayProcessLease.BuildInstanceKey(config),
+                ProcessId = processId,
+                ProcessStartTimeUtcTicks = startTimeUtcTicks,
+                HttpPort = config.Server!.HttpPort,
+                KBPath = config.Environment!.KBPath!,
+                ProgramDir = config.GeneXus!.InstallationPath!,
+                ShadowPath = config.Environment.GX_SHADOW_PATH!,
+                UpdatedUtc = DateTime.UtcNow
+            }));
+        }
+
         private static Configuration CreateConfig(string kbPath, string installationPath, string? shadowPath, int httpPort = 5500)
         {
             var effectiveShadow = shadowPath ?? Path.Combine(kbPath, ".gx_mirror");
