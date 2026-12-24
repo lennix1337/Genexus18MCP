@@ -810,6 +810,7 @@ namespace GxMcp.Worker.Services
             // bare Name across types), so usedby:/name lookups skip the O(n) scan.
             var nameIndex = new System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Generic.HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             var sourceTokenIndex = new System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Generic.HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            var referencedByIndex = new System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Generic.HashSet<string>>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var kv in index.Objects)
             {
@@ -853,6 +854,7 @@ namespace GxMcp.Worker.Services
                 {
                     nameIndex.GetOrAdd(entry.Name, _ => new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)).Add(storageKey);
                 }
+                AddEntryToReferencedByIndexUnlocked(referencedByIndex, entry, storageKey);
                 AddSourceTokens(sourceTokenIndex, entry);
             }
             index.ChildrenByParent = byParent;
@@ -862,6 +864,7 @@ namespace GxMcp.Worker.Services
             index.DomainIndex = domainIndex;
             index.ByNameIndex = nameIndex;
             index.SourceTokenIndex = sourceTokenIndex;
+            index.ReferencedByIndex = referencedByIndex;
             if (index.GraphRevision <= 0)
             {
                 index.GraphRevision = 1;
@@ -1119,6 +1122,7 @@ namespace GxMcp.Worker.Services
                 var set = index.ByNameIndex.GetOrAdd(entry.Name, _ => new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase));
                 lock (set) { set.Add(entryKey); }
             }
+            AddEntryToReferencedByIndex(index, entry, entryKey);
         }
 
         private void RemoveEntryFromSecondaryIndexes(SearchIndex index, SearchIndex.IndexEntry entry)
@@ -1140,6 +1144,98 @@ namespace GxMcp.Worker.Services
                 && index.ByNameIndex.TryGetValue(entry.Name, out var nameSet))
             {
                 lock (nameSet) { nameSet.Remove(entryKey); }
+            }
+            RemoveEntryFromReferencedByIndex(index, entry, entryKey);
+        }
+
+        private static void AddReferencedByTargetUnlocked(
+            System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Generic.HashSet<string>> referencedByIndex,
+            string targetName,
+            string entryKey)
+        {
+            if (referencedByIndex == null || string.IsNullOrWhiteSpace(targetName) || string.IsNullOrEmpty(entryKey))
+                return;
+            referencedByIndex.GetOrAdd(targetName, _ => new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase))
+                .Add(entryKey);
+        }
+
+        private static void AddEntryToReferencedByIndexUnlocked(
+            System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Generic.HashSet<string>> referencedByIndex,
+            SearchIndex.IndexEntry entry,
+            string entryKey)
+        {
+            if (referencedByIndex == null || entry == null || string.IsNullOrEmpty(entryKey))
+                return;
+            AddReferencedByTargetUnlocked(referencedByIndex, entry.RootTable, entryKey);
+            var calls = entry.CallsOrNull;
+            if (calls != null)
+            {
+                for (int i = 0; i < calls.Count; i++)
+                    AddReferencedByTargetUnlocked(referencedByIndex, calls[i], entryKey);
+            }
+            var tables = entry.TablesOrNull;
+            if (tables != null)
+            {
+                for (int i = 0; i < tables.Count; i++)
+                    AddReferencedByTargetUnlocked(referencedByIndex, tables[i], entryKey);
+            }
+        }
+
+        private static void AddReferencedByTarget(SearchIndex index, string targetName, string entryKey)
+        {
+            var referencedByIndex = index?.ReferencedByIndex;
+            if (referencedByIndex == null || string.IsNullOrWhiteSpace(targetName) || string.IsNullOrEmpty(entryKey))
+                return;
+            var set = referencedByIndex.GetOrAdd(targetName, _ => new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            lock (set) { set.Add(entryKey); }
+        }
+
+        private static void RemoveReferencedByTarget(SearchIndex index, string targetName, string entryKey)
+        {
+            var referencedByIndex = index?.ReferencedByIndex;
+            if (referencedByIndex == null || string.IsNullOrWhiteSpace(targetName) || string.IsNullOrEmpty(entryKey))
+                return;
+            if (referencedByIndex.TryGetValue(targetName, out var set) && set != null)
+            {
+                lock (set) { set.Remove(entryKey); }
+            }
+        }
+
+        private static void AddEntryToReferencedByIndex(SearchIndex index, SearchIndex.IndexEntry entry, string entryKey)
+        {
+            if (index?.ReferencedByIndex == null || entry == null || string.IsNullOrEmpty(entryKey))
+                return;
+            AddReferencedByTarget(index, entry.RootTable, entryKey);
+            var calls = entry.CallsOrNull;
+            if (calls != null)
+            {
+                for (int i = 0; i < calls.Count; i++)
+                    AddReferencedByTarget(index, calls[i], entryKey);
+            }
+            var tables = entry.TablesOrNull;
+            if (tables != null)
+            {
+                for (int i = 0; i < tables.Count; i++)
+                    AddReferencedByTarget(index, tables[i], entryKey);
+            }
+        }
+
+        private static void RemoveEntryFromReferencedByIndex(SearchIndex index, SearchIndex.IndexEntry entry, string entryKey)
+        {
+            if (index?.ReferencedByIndex == null || entry == null || string.IsNullOrEmpty(entryKey))
+                return;
+            RemoveReferencedByTarget(index, entry.RootTable, entryKey);
+            var calls = entry.CallsOrNull;
+            if (calls != null)
+            {
+                for (int i = 0; i < calls.Count; i++)
+                    RemoveReferencedByTarget(index, calls[i], entryKey);
+            }
+            var tables = entry.TablesOrNull;
+            if (tables != null)
+            {
+                for (int i = 0; i < tables.Count; i++)
+                    RemoveReferencedByTarget(index, tables[i], entryKey);
             }
         }
 
@@ -1338,13 +1434,15 @@ namespace GxMcp.Worker.Services
         {
             if (index?.ChildrenByParent == null || entry == null) return;
             string parent = entry.ParentPath ?? entry.Parent ?? "";
-            if (!index.ChildrenByParent.TryGetValue(parent, out var list)) return;
-            var keys = index.ChildKeysByParent != null && index.ChildKeysByParent.TryGetValue(parent, out var k) ? k : null;
-            string entryKey = GetEntryStorageKey(entry);
-            lock (list)
+            if (index.ChildrenByParent.TryGetValue(parent, out var list))
             {
-                list.RemoveAll(e => string.Equals(GetEntryStorageKey(e), entryKey, StringComparison.OrdinalIgnoreCase));
-                keys?.Remove(entryKey);
+                var keys = index.ChildKeysByParent != null && index.ChildKeysByParent.TryGetValue(parent, out var k) ? k : null;
+                string entryKey = GetEntryStorageKey(entry);
+                lock (list)
+                {
+                    list.RemoveAll(e => string.Equals(GetEntryStorageKey(e), entryKey, StringComparison.OrdinalIgnoreCase));
+                    keys?.Remove(entryKey);
+                }
             }
             RemoveEntryFromSecondaryIndexes(index, entry);
             RemoveSourceTokens(index.SourceTokenIndex, entry);
@@ -3230,6 +3328,7 @@ namespace GxMcp.Worker.Services
                         _liteWalkMutations.TryRemove(oldKey, out _);
                     }
                     if (index.ChildrenByParent != null) RemoveEntryFromParentIndex(index, stale);
+                    else RemoveEntryFromSecondaryIndexes(index, stale);
                     RemoveSourceTokens(index.SourceTokenIndex, stale);
                     MarkShardDirty(oldKey); // the old key's shard lost an entry too
                 }
@@ -3454,13 +3553,13 @@ namespace GxMcp.Worker.Services
         // Plain-data copy of everything the edge scan needs from the SDK, so the SDK is
         // only touched inside SdkGate (CollectEdgeSdkSnapshot) and the rest of the work
         // (ApplyEdgeSnapshot) runs outside it.
-        private sealed class EdgeSdkSnapshot
+        internal sealed class EdgeSdkSnapshot
         {
             public readonly List<EdgeReference> References = new List<EdgeReference>();
             public List<string> SourceParts; // null when the textual scan was skipped
         }
 
-        private struct EdgeReference
+        internal struct EdgeReference
         {
             public string TargetName;
             public string TargetType;
@@ -3514,9 +3613,10 @@ namespace GxMcp.Worker.Services
 
         // Runs OUTSIDE SdkGate: populate this entry's Calls/Tables and the inverted CalledBy
         // edges from the snapshot, then the FR#3 textual call-site scan.
-        private void ApplyEdgeSnapshot(EdgeSdkSnapshot snapshot, SearchIndex.IndexEntry entry, SearchIndex index)
+        internal void ApplyEdgeSnapshot(EdgeSdkSnapshot snapshot, SearchIndex.IndexEntry entry, SearchIndex index)
         {
             bool changed = false;
+            string entryKey = GetEntryStorageKey(entry);
             foreach (var reference in snapshot.References)
             {
                 try
@@ -3524,9 +3624,17 @@ namespace GxMcp.Worker.Services
                     string targetName = reference.TargetName;
                     string targetType = reference.TargetType;
                     if (targetType == "Attribute" || targetType == "Table") {
-                        if (AddTableCow(entry, targetName)) changed = true;
+                        if (AddTableCow(entry, targetName))
+                        {
+                            changed = true;
+                            AddReferencedByTarget(index, targetName, entryKey);
+                        }
                     } else {
-                        if (AddCallCow(entry, targetName)) changed = true;
+                        if (AddCallCow(entry, targetName))
+                        {
+                            changed = true;
+                            AddReferencedByTarget(index, targetName, entryKey);
+                        }
                     }
 
                     // Inverted Index (CalledBy) - copy-on-write, see AddEdgeCow.
@@ -3773,6 +3881,7 @@ namespace GxMcp.Worker.Services
 
             if (candidates.Count == 0) return false;
             bool changed = false;
+            string entryKey = GetEntryStorageKey(entry);
 
             foreach (var name in candidates)
             {
@@ -3792,7 +3901,11 @@ namespace GxMcp.Worker.Services
                         && !calls.Any(call => CallSiteMatcher.Matches(call, target.Name, moduleQualifiedName)))
                         continue;
 
-                    if (AddCallCow(entry, target.Name)) changed = true;
+                    if (AddCallCow(entry, target.Name))
+                    {
+                        changed = true;
+                        AddReferencedByTarget(index, target.Name, entryKey);
+                    }
                     if (AddCalledByCow(target, entry.Name)) { changed = true; MarkShardDirty(key); }
                     break; // first matching object type wins
                 }
@@ -3969,7 +4082,7 @@ namespace GxMcp.Worker.Services
                 if (_index == null) _index = new SearchIndex();
                 idx = _index;
                 if (idx.ChildrenByParent == null || idx.GuidToKey == null || idx.ByNameIndex == null
-                    || idx.SourceTokenIndex == null) BuildParentIndex(idx);
+                    || idx.SourceTokenIndex == null || idx.ReferencedByIndex == null) BuildParentIndex(idx);
                 _initialized = true;
             }
 
@@ -3988,10 +4101,35 @@ namespace GxMcp.Worker.Services
                 {
                     continue; // never demote an enriched entry to a stub
                 }
+                // Rename collapse: if this Guid was previously stored under a different key,
+                // drop the stale entry from Objects and all derived indexes before inserting.
+                if (idx.GuidToKey != null && !string.IsNullOrEmpty(e.Guid)
+                    && idx.GuidToKey.TryGetValue(e.Guid, out var oldKey)
+                    && !string.Equals(oldKey, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (idx.Objects.TryRemove(oldKey, out var stale))
+                    {
+                        if (_liteWalkActive)
+                        {
+                            _liteWalkRemovals[oldKey] = 1;
+                            _liteWalkMutations.TryRemove(oldKey, out _);
+                        }
+                        if (idx.ChildrenByParent != null) RemoveEntryFromParentIndex(idx, stale);
+                        else RemoveEntryFromSecondaryIndexes(idx, stale);
+                        if (idx.SourceTokenIndex != null) RemoveSourceTokens(idx.SourceTokenIndex, stale);
+                        if (stale?.FullSource != null) AddFullSourceChars(-stale.FullSource.Length);
+                        MarkShardDirty(oldKey);
+                    }
+                }
                 SearchIndex.IndexEntry priorEntry = null;
                 idx.Objects.TryGetValue(key, out priorEntry);
+                if (priorEntry != null)
+                {
+                    RemoveEntryFromSecondaryIndexes(idx, priorEntry);
+                }
                 idx.Objects[key] = e;
                 if (idx.ChildrenByParent != null) AddOrUpdateEntryInParentIndex(idx, e);
+                else AddOrUpdateEntryInSecondaryIndexes(idx, e);
                 if (idx.GuidToKey != null && !string.IsNullOrEmpty(e.Guid)) idx.GuidToKey[e.Guid] = key;
                 if (idx.SourceTokenIndex != null)
                 {
