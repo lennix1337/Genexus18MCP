@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using GxMcp.Worker.Helpers;
@@ -267,14 +266,7 @@ namespace GxMcp.Worker.Services
 
             internal static LockGuard TryAcquire(string lockPath, TimeSpan timeout)
             {
-                string name;
-                using (var sha = SHA256.Create())
-                {
-                    byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(lockPath ?? string.Empty));
-                    var hex = new StringBuilder(digest.Length * 2);
-                    foreach (byte value in digest) hex.Append(value.ToString("x2"));
-                    name = "Local\\GxMcp.MultiAgentLock." + hex;
-                }
+                string name = "Local\\GxMcp.MultiAgentLock." + SdkReflection.Sha256OrEmpty(lockPath);
 
                 var mutex = new Mutex(false, name);
                 bool acquired = false;

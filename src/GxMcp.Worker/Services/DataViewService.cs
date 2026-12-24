@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Artech.Architecture.Common.Objects;
@@ -10,6 +9,7 @@ using Artech.Genexus.Common.Entities;
 using Artech.Genexus.Common.ModelParts;
 using Artech.Genexus.Common.Objects;
 using Artech.Genexus.Common.Parts;
+using GxMcp.Worker.Helpers;
 using GxMcp.Worker.Models;
 using Newtonsoft.Json.Linq;
 using GxAttribute = Artech.Genexus.Common.Objects.Attribute;
@@ -717,11 +717,7 @@ namespace GxMcp.Worker.Services
                     if (mapping.Attribute != null) text.Append(':').Append(mapping.Attribute.SerializeToXml());
                 }
             }
-            using (var sha = SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(text.ToString()));
-                return string.Concat(hash.Select(b => b.ToString("x2")));
-            }
+            return SdkReflection.Sha256Hex(text.ToString());
         }
 
         private static string ValidateExpectedVersion(Request request, string currentVersion)

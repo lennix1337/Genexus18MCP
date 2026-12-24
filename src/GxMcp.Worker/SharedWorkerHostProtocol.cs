@@ -7,6 +7,7 @@ using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using GxMcp.Common.SharedHost;
+using GxMcp.Worker.Helpers;
 
 namespace GxMcp.Worker
 {
@@ -911,13 +912,7 @@ namespace GxMcp.Worker
             }
 
             string material = string.Join("\n", executable, kb, installation, normalizedDriver, normalizedMajor);
-            using (var sha = SHA256.Create())
-            {
-                var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(material));
-                var builder = new StringBuilder(bytes.Length * 2);
-                foreach (byte value in bytes) builder.Append(value.ToString("x2"));
-                identityKey = builder.ToString();
-            }
+            identityKey = SdkReflection.Sha256Hex(material);
             return true;
         }
 

@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace GxMcp.Worker.Helpers
@@ -120,13 +119,7 @@ namespace GxMcp.Worker.Helpers
 
         private static string HashKey(string key)
         {
-            using (var sha = SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(key ?? "standalone"));
-                var builder = new StringBuilder(hash.Length * 2);
-                foreach (byte value in hash) builder.Append(value.ToString("x2"));
-                return builder.ToString();
-            }
+            return SdkReflection.Sha256Hex(key ?? "standalone");
         }
     }
 }

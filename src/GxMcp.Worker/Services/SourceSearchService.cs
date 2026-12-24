@@ -4,7 +4,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Artech.Architecture.Common.Objects;
@@ -311,12 +310,7 @@ namespace GxMcp.Worker.Services
 
         private static string Fingerprint(string value)
         {
-            using (var sha = SHA256.Create())
-            {
-                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(value ?? string.Empty)))
-                    .Replace("-", string.Empty)
-                    .ToLowerInvariant();
-            }
+            return SdkReflection.Sha256OrEmpty(value);
         }
 
         private static void AppendFingerprintPart(StringBuilder builder, string name, string value)

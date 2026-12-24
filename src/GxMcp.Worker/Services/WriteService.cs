@@ -955,11 +955,7 @@ namespace GxMcp.Worker.Services
 
         internal static string ComputeContentFingerprint(string content)
         {
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-            {
-                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(content ?? string.Empty);
-                return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", string.Empty).ToLowerInvariant();
-            }
+            return SdkReflection.Sha256OrEmpty(content);
         }
 
         // The fingerprint (last segment) of the token a read of <partName> returns for <content>. Every part is

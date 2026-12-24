@@ -8,7 +8,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Artech.Genexus.Common.Objects;
@@ -352,8 +351,7 @@ namespace GxMcp.Worker.Services
 
         private static string Hash(string value)
         {
-            using (var sha = SHA256.Create())
-                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(value ?? ""))).Replace("-", "").ToLowerInvariant();
+            return SdkReflection.Sha256OrEmpty(value);
         }
 
         private static string IssuePreview(string digest)
@@ -1472,11 +1470,7 @@ namespace GxMcp.Worker.Services
                 ["where"] = ToObject(filters),
                 ["rows"] = new JArray((rows ?? Enumerable.Empty<JObject>()).Select(CloneRow).OrderBy(Canonical, StringComparer.Ordinal))
             };
-            using (var sha = SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(Canonical(payload)));
-                return "trn-v1:" + BitConverter.ToString(hash).Replace("-", string.Empty).ToLowerInvariant();
-            }
+            return "trn-v1:" + SdkReflection.Sha256Hex(Canonical(payload));
         }
 
         private static JObject ToObject(Dictionary<string, JToken> values)
