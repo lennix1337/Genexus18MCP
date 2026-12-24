@@ -412,12 +412,12 @@ suite("Webviews - shared accessibility helpers and markup", () => {
       { Id: `13${XSS_PAYLOAD}`, Date: "2026-12-02", User: "bob", Comment: "Fix" },
     ]);
     assert.ok(
-      rows.includes(`aria-label="Comparar (Diff) revisao #12"`),
+      rows.includes(`aria-label="Compare (Diff) revision #12"`),
       "expected revision #12 aria-label",
     );
     assert.ok(
       rows.includes(
-        `aria-label="Comparar (Diff) revisao #13&quot;&gt;&lt;img src=x onerror=alert(1)&gt;&#39;&amp;"`,
+        `aria-label="Compare (Diff) revision #13&quot;&gt;&lt;img src=x onerror=alert(1)&gt;&#39;&amp;"`,
       ),
       "expected escaped revision identifier in aria-label",
     );

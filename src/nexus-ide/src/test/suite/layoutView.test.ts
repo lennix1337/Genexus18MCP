@@ -56,13 +56,13 @@ suite("LayoutView - CSP + sandboxed iframe containment", () => {
     }
   });
 
-  test("pt-BR loading and error pages emitted via messagePage include full shell metadata", () => {
-    const loading = messagePage("Carregando Layout...", {
-      lang: "pt-BR",
-      title: "Customer - Carregando Layout",
+  test("English loading and error pages emitted via messagePage include full shell metadata", () => {
+    const loading = messagePage("Loading layout for Customer...", {
+      lang: "en",
+      title: "Customer - Loading Layout",
     });
-    assert.ok(loading.includes('<html lang="pt-BR">'), "expected lang=\"pt-BR\"");
-    assert.ok(loading.includes("<title>Customer - Carregando Layout</title>"), "expected descriptive title");
-    assert.ok(/<main\b[^>]*>[\s\S]*<h1>Carregando Layout\.\.\.<\/h1>[\s\S]*<\/main>/.test(loading), "expected <h1> inside <main>");
+    assert.ok(loading.includes('<html lang="en">'), "expected lang=\"en\"");
+    assert.ok(loading.includes("<title>Customer - Loading Layout</title>"), "expected descriptive title");
+    assert.ok(/<main\b[^>]*>[\s\S]*<h1>Loading layout for Customer\.\.\.<\/h1>[\s\S]*<\/main>/.test(loading), "expected <h1> inside <main>");
   });
 });
