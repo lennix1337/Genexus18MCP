@@ -374,3 +374,166 @@ fn get_cross_references_for_model_merges_20000_rows_linearly_and_caches_model_co
         .expect("scoped prefetch skipped when model is covered");
     assert_eq!(query_count.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+#[test]
+fn in_memory_get_entity_version_properties_batch_reads_cached_entries_with_zero_sql() {
+    let client = UdmClient::new_in_memory();
+    client
+        .insert_entity_version(EntityVersionRecord {
+            entity_type_id: 47,
+            entity_id: 1,
+            entity_version_id: 1,
+            data: vec![1, 2, 3],
+            properties: Some("<Properties/>".into()),
+        })
+        .expect("insert 1");
+    client
+        .insert_entity_version(EntityVersionRecord {
+            entity_type_id: 47,
+            entity_id: 2,
+            entity_version_id: 1,
+            data: vec![4, 5, 6],
+            properties: None,
+        })
+        .expect("insert 2");
+
+    let map = client
+        .get_entity_version_properties_batch(&[(47, 1, 1), (47, 2, 1), (47, 99, 1), (47, 1, 1)])
+        .expect("batch read");
+    assert_eq!(map.len(), 2);
+    assert_eq!(
+        map.get(&(47, 1, 1)),
+        Some(&Some("<Properties/>".to_string()))
+    );
+    assert_eq!(map.get(&(47, 2, 1)), Some(&None));
+    assert_eq!(map.get(&(47, 99, 1)), None);
+    assert!(
+        client
+            .get_entity_version_properties_batch(&[])
+            .expect("empty")
+            .is_empty()
+    );
+}
+
+#[test]
+fn live_get_entity_version_properties_batch_chunks_at_500_omits_data_and_preserves_cache_integrity()
+{
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_hook = Arc::clone(&captured);
+    let client = unreachable_live_client().with_live_sql_hook(move |sql| {
+        captured_hook.lock().expect("lock").push(sql.to_string());
+        if sql.contains("SELECT 'PRESENT'") {
+            // Single-row full EntityVersion read (after batch read) must still reach SQL for full data.
+            return Ok("PRESENT\t3\t414243\t13\t3C50726F706572746965732F3E\r\n".to_string());
+        }
+        // Return one properties-only row for each tuple in VALUES (47, id, 1).
+        let values_start = sql.find("VALUES ").expect("VALUES clause");
+        let rest = &sql[values_start + "VALUES ".len()..];
+        let values_end = rest.find(") AS k").expect("AS k");
+        let mut out = String::new();
+        for tuple in rest[..values_end].split("), (") {
+            let clean = tuple.trim_matches(|c| c == '(' || c == ')' || c == ' ');
+            let parts: Vec<&str> = clean.split(',').map(str::trim).collect();
+            let id: i32 = parts[1].parse().expect("id");
+            if id == 600 {
+                out.push_str(&format!("47\t{id}\t1\t0\tNULL\r\n"));
+            } else {
+                out.push_str(&format!("47\t{id}\t1\t13\t3C50726F706572746965732F3E\r\n"));
+            }
+        }
+        Ok(out)
+    });
+
+    // Seed one cached key and one bulk-covered absent key so neither is queried live.
+    client
+        .storage
+        .write()
+        .expect("storage")
+        .insert_entity_version_record(EntityVersionRecord {
+            entity_type_id: 47,
+            entity_id: 1,
+            entity_version_id: 1,
+            data: vec![9, 9],
+            properties: Some("<Properties><Cached/></Properties>".into()),
+        });
+    client
+        .bulk
+        .write()
+        .expect("bulk")
+        .entity_versions
+        .insert((47, 999, 1));
+
+    // 600 uncached keys (2..=601 -> wait: 2..=600 is 599 + 601 = 600) plus cached (1), covered (999), and duplicates.
+    let mut keys: Vec<(i32, i32, i32)> = (1..=601).map(|id| (47, id, 1)).collect();
+    keys.push((47, 999, 1));
+    keys.push((47, 2, 1));
+    keys.push((47, 502, 1));
+
+    let map = client
+        .get_entity_version_properties_batch(&keys)
+        .expect("batch read");
+    assert_eq!(map.len(), 601);
+    assert_eq!(
+        map.get(&(47, 1, 1)),
+        Some(&Some("<Properties><Cached/></Properties>".to_string()))
+    );
+    assert_eq!(
+        map.get(&(47, 2, 1)),
+        Some(&Some("<Properties/>".to_string()))
+    );
+    assert_eq!(map.get(&(47, 600, 1)), Some(&None));
+    assert_eq!(map.get(&(47, 999, 1)), None);
+
+    {
+        let queries = captured.lock().expect("lock");
+        assert_eq!(queries.len(), 2, "600 uncached keys should take 2 chunks");
+        for (idx, expected_tuples) in [(0, 500usize), (1, 100usize)] {
+            let sql = &queries[idx];
+            assert!(!sql.contains("EntityVersionData"), "chunk {idx}: {sql}");
+            assert!(
+                sql.contains("EntityVersionProperties"),
+                "chunk {idx}: {sql}"
+            );
+            assert!(sql.contains("FROM EntityVersion e JOIN (VALUES "), "{sql}");
+            assert_eq!(sql.matches("(47, ").count(), expected_tuples);
+            assert!(
+                !sql.contains("(47, 1, 1)"),
+                "cached key must not be queried"
+            );
+            assert!(
+                !sql.contains("(47, 999, 1)"),
+                "covered key must not be queried"
+            );
+        }
+    }
+
+    // Batch properties read must NOT populate storage.entity_versions or bulk.entity_versions with partial data.
+    assert!(
+        !client
+            .storage
+            .read()
+            .expect("storage")
+            .entity_versions
+            .contains_key(&(47, 2, 1))
+    );
+    assert!(!client.entity_version_is_covered(47, 2, 1));
+
+    // A subsequent get_entity_version must still query live and retrieve the full EntityVersionData.
+    let full = client
+        .get_entity_version(47, 2, 1)
+        .expect("full read")
+        .expect("present");
+    assert_eq!(full.data, b"ABC".to_vec());
+    assert_eq!(full.properties.as_deref(), Some("<Properties/>"));
+    assert_eq!(captured.lock().expect("lock").len(), 3);
+}
+
+#[test]
+fn live_get_entity_version_properties_batch_refuses_duplicate_rows() {
+    let client = unreachable_live_client()
+        .with_live_sql_hook(|_sql| Ok("47\t5\t1\t0\tNULL\r\n47\t5\t1\t0\tNULL\r\n".to_string()));
+    let err = client
+        .get_entity_version_properties_batch(&[(47, 5, 1)])
+        .unwrap_err();
+    assert!(err.contains("matched more than one row"), "{err}");
+}

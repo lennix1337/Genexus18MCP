@@ -764,7 +764,7 @@ pub fn query_objects(
         }
     };
 
-    let mut matched: Vec<(&ObjectRow, &'static str)> = rows
+    let filtered: Vec<&ObjectRow> = rows
         .iter()
         .filter(|row| {
             if let Some(wanted) = name_filter {
@@ -784,8 +784,23 @@ pub fn query_objects(
             }
             true
         })
+        .collect();
+
+    let webpanel_keys: Vec<(i32, i32, i32)> = filtered
+        .iter()
+        .filter(|row| row.kind == ObjectKind::WebPanel)
+        .map(|row| (row.entity_type_id, row.entity_id, row.entity_version_id))
+        .collect();
+    let webpanel_properties = if webpanel_keys.is_empty() {
+        std::collections::BTreeMap::new()
+    } else {
+        client.get_entity_version_properties_batch(&webpanel_keys)?
+    };
+
+    let mut matched: Vec<(&ObjectRow, &'static str)> = filtered
+        .into_iter()
         .map(|row| {
-            query_classification::query_object_type(client, row)
+            query_classification::query_object_type_from_properties(row, &webpanel_properties)
                 .map(|object_type| (row, object_type))
         })
         .collect::<Result<_, _>>()?;
