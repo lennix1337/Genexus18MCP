@@ -23,13 +23,12 @@ impl UdmReader {
         let target = targets
             .get(&(ty, id))
             .ok_or_else(|| format!("DataProvider output SDT {id} is not in this model"))?;
-        let data_type = match self.root_collections(targets, resolver)?.get(&id) {
+        let data_type = match self.root_collection_of(id, targets, resolver)? {
             Some(root) => DataType::BaseCollection {
                 schema: format!("{}_{}", root.name, root.item),
-                item: root.item.clone(),
+                item: root.item,
                 namespace: root
                     .namespace
-                    .clone()
                     .ok_or("DataProvider output collection namespace is missing")?,
             },
             None => DataType::Record {
@@ -54,6 +53,12 @@ impl UdmReader {
     /// structure it could not prove.
     /// The XML namespace the SDK writes on an SDT's classes: the SDT's stored `ExternalNamespace` when it
     /// stores a non-empty one, else the Knowledge Base's name; `None` when neither is read.
+    fn cached_kb_name(&self) -> Option<String> {
+        self.knowledge_base_name
+            .get_or_init(|| self.client.knowledge_base_name().ok().flatten())
+            .clone()
+    }
+
     pub(super) fn sdt_xml_namespace(&self, record: &ModelEntityVersionRecord) -> Option<String> {
         let external = self
             .client
@@ -68,7 +73,7 @@ impl UdmReader {
             .and_then(|raw| stored_variables::named_property(&raw, "ExternalNamespace").ok())
             .flatten()
             .filter(|namespace| !namespace.is_empty());
-        external.or_else(|| self.client.knowledge_base_name().ok().flatten())
+        external.or_else(|| self.cached_kb_name())
     }
 
     pub(super) fn held_sdt_structure(
@@ -80,17 +85,19 @@ impl UdmReader {
         resolver: &EntityTypeResolver,
         xml_namespace: Option<&str>,
     ) -> Option<String> {
-        let root_collections = match self.root_collections(targets, resolver) {
-            Ok(roots) => roots,
-            Err(error) => {
-                object.refusal.get_or_insert(format!("STRUCTURE: {error}"));
-                return None;
-            }
-        };
         let sdt_type = resolver.object_type_id(ObjectKind::StructuredDataType).ok();
+        let lookup_error: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
         let sdt_name = |id: i32| {
-            if root_collections.contains_key(&id) {
-                return None;
+            match self.root_collection_of(id, targets, resolver) {
+                Ok(Some(_)) => return None,
+                Ok(None) => {}
+                Err(error) => {
+                    let mut slot = lookup_error.borrow_mut();
+                    if slot.is_none() {
+                        *slot = Some(error);
+                    }
+                    return None;
+                }
             }
             sdt_type
                 .and_then(|ty| targets.get(&(ty, id)))
@@ -106,6 +113,10 @@ impl UdmReader {
                 let json = decoded.to_portable_json_in(xml_namespace)?;
                 Ok((json, decoded.sdt_entity_ids, decoded.domain_entity_ids))
             });
+        if let Some(error) = lookup_error.into_inner() {
+            object.refusal.get_or_insert(format!("STRUCTURE: {error}"));
+            return None;
+        }
         match decoded {
             Ok((json, sdt_ids, domain_ids)) => {
                 for id in sdt_ids {
@@ -256,6 +267,23 @@ impl UdmReader {
             structure.component_entity_id,
             structure.component_entity_version_id,
         )?;
+        let node_keys: Vec<(i32, i32, i32)> = nodes
+            .iter()
+            .filter(|node| {
+                let entity_type = node.component_entity_type_id;
+                entity_type == level_type || entity_type == item_type
+            })
+            .map(|node| {
+                (
+                    node.component_entity_type_id,
+                    node.component_entity_id,
+                    node.component_entity_version_id,
+                )
+            })
+            .collect();
+        if !node_keys.is_empty() {
+            self.client.prefetch_keys(&[], &node_keys)?;
+        }
         let mut node_rows: BTreeMap<i32, String> = BTreeMap::new();
         for node in nodes {
             let entity_type = node.component_entity_type_id;
@@ -292,89 +320,144 @@ impl UdmReader {
         Ok(node_rows)
     }
 
-    /// The SDTs of this model whose root is a collection, read once per reader. Only the root of each
-    /// structure is read (its item name and collection flag), so no nested level is decoded here.
-    pub(super) fn root_collections(
+    /// Resolves whether one SDT's root level is a collection, memoized per SDT ID on this reader.
+    /// Reads only the requested SDT's `Structure` composition, `STRUCTURE` XML, and single root
+    /// `<Level Id>` `EntityVersion` row (plus `ExternalNamespace` only when confirmed as a collection).
+    pub(super) fn root_collection_of(
         &self,
+        sdt_id: i32,
         targets: &BTreeMap<(i32, i32), Target>,
         resolver: &EntityTypeResolver,
-    ) -> Result<BTreeMap<i32, stored_variables::CollectionRoot>, String> {
-        match self
-            .root_collections
-            .get_or_init(|| self.compute_root_collections(targets, resolver))
+    ) -> Result<Option<stored_variables::CollectionRoot>, String> {
         {
-            Ok(roots) => Ok(roots.clone()),
-            Err(error) => Err(error.clone()),
+            let cache = self
+                .root_collections
+                .read()
+                .map_err(|e| format!("root_collections lock poisoned: {e}"))?;
+            if let Some(cached) = cache.get(&sdt_id) {
+                return Ok(cached.clone());
+            }
         }
+
+        let resolved = self.compute_root_collection_for_sdt(sdt_id, targets, resolver)?;
+
+        {
+            let mut cache = self
+                .root_collections
+                .write()
+                .map_err(|e| format!("root_collections lock poisoned: {e}"))?;
+            cache.insert(sdt_id, resolved.clone());
+        }
+        Ok(resolved)
     }
 
-    pub(super) fn compute_root_collections(
+    fn compute_root_collection_for_sdt(
         &self,
+        sdt_id: i32,
         targets: &BTreeMap<(i32, i32), Target>,
         resolver: &EntityTypeResolver,
-    ) -> Result<BTreeMap<i32, stored_variables::CollectionRoot>, String> {
-        let mut roots = BTreeMap::new();
-        // The Knowledge Base's name, the XML namespace of an SDT that declares none. A name that cannot be
-        // read is left unknown, and a variable of such an SDT is refused where it is used.
-        let kb_name = self.client.knowledge_base_name().ok().flatten();
+    ) -> Result<Option<stored_variables::CollectionRoot>, String> {
         let active = self.client.get_active_objects(self.model_id)?;
-        for record in &active {
-            if resolver.object_kind(record.entity_type_id) != Some(ObjectKind::StructuredDataType) {
+        let Some(record) = active.iter().find(|r| {
+            resolver.object_kind(r.entity_type_id) == Some(ObjectKind::StructuredDataType)
+                && r.entity_id == sdt_id
+        }) else {
+            return Ok(None);
+        };
+        let Some(sdt) = targets
+            .get(&(record.entity_type_id, record.entity_id))
+            .map(|target| target.name.clone())
+        else {
+            return Ok(None);
+        };
+
+        let compositions = self.client.get_compositions(
+            record.entity_type_id,
+            record.entity_id,
+            record.entity_version_id,
+        )?;
+        let mut resolved = None;
+        for comp in compositions {
+            if resolver.part_kind(comp.component_entity_type_id) != Some(UdmPartKind::Structure) {
                 continue;
             }
-            let Some(sdt) = targets
-                .get(&(record.entity_type_id, record.entity_id))
-                .map(|target| target.name.clone())
+            let stored = self.component_text(&comp, UdmPartKind::Structure)?;
+            let Ok(root_id) = stored_sdt::root_level_id(&stored, &sdt) else {
+                continue;
+            };
+            let (Ok(level_type), Ok(item_type)) = (
+                resolver.node_type_id("SDTLevelEntity"),
+                resolver.node_type_id("SDTItemEntity"),
+            ) else {
+                continue;
+            };
+            let nodes = self.client.get_compositions(
+                comp.component_entity_type_id,
+                comp.component_entity_id,
+                comp.component_entity_version_id,
+            )?;
+            let mut seen_ids = HashSet::with_capacity(nodes.len());
+            let mut root_node: Option<&EntityVersionCompositionRecord> = None;
+            let mut duplicate_id = false;
+            for node in &nodes {
+                let entity_type = node.component_entity_type_id;
+                if entity_type != level_type && entity_type != item_type {
+                    continue;
+                }
+                if !seen_ids.insert(node.component_entity_id) {
+                    duplicate_id = true;
+                    break;
+                }
+                if node.component_entity_id == root_id {
+                    root_node = Some(node);
+                }
+            }
+            if duplicate_id {
+                continue;
+            }
+            let Some(root_node) = root_node else {
+                continue;
+            };
+            let Some(row) = self.client.get_entity_version(
+                root_node.component_entity_type_id,
+                root_node.component_entity_id,
+                root_node.component_entity_version_id,
+            )?
             else {
                 continue;
             };
-            let compositions = self.client.get_compositions(
-                record.entity_type_id,
-                record.entity_id,
-                record.entity_version_id,
-            )?;
-            for comp in compositions {
-                if resolver.part_kind(comp.component_entity_type_id) != Some(UdmPartKind::Structure)
-                {
-                    continue;
-                }
-                let stored = self.component_text(&comp, UdmPartKind::Structure)?;
-                let verdict = self.structure_node_rows(&comp, &sdt).and_then(|node_rows| {
-                    let node_properties = |id: i32| node_rows.get(&id).cloned();
-                    stored_sdt::root_collection_item(&stored, &sdt, &node_properties)
-                });
-                // Only a root that reads as a collection is indexed. A structure that does not decode is
-                // refused as an object when it is read on its own, and its members fail closed, as for any
-                // SDT that does not build; it does not stop the Procedures that do not use it.
-                if let Ok(Some(item)) = verdict {
-                    // The SDT's own `ExternalNamespace` (SidebarItems: `GeneXusUnanimo`), else the KB's name.
-                    let external = self
-                        .client
-                        .get_entity_version(
-                            record.entity_type_id,
-                            record.entity_id,
-                            record.entity_version_id,
-                        )
-                        .ok()
-                        .flatten()
-                        .and_then(|rec| rec.properties)
-                        .and_then(|raw| {
-                            stored_variables::named_property(&raw, "ExternalNamespace").ok()
-                        })
-                        .flatten()
-                        .filter(|namespace| !namespace.is_empty());
-                    roots.insert(
+            let Some(properties) = row.properties else {
+                continue;
+            };
+            let verdict = stored_sdt::root_collection_item(&stored, &sdt, &|id| {
+                (id == root_id).then(|| properties.clone())
+            });
+            // Only a root that reads as a collection is indexed. A structure that does not decode is
+            // refused as an object when it is read on its own, and its members fail closed, as for any
+            // SDT that does not build; it does not stop the Procedures that do not use it.
+            if let Ok(Some(item)) = verdict {
+                // The SDT's own `ExternalNamespace` (SidebarItems: `GeneXusUnanimo`), else the KB's name.
+                let external = self
+                    .client
+                    .get_entity_version(
+                        record.entity_type_id,
                         record.entity_id,
-                        stored_variables::CollectionRoot {
-                            name: sdt.clone(),
-                            item,
-                            namespace: external.or_else(|| kb_name.clone()),
-                        },
-                    );
-                }
+                        record.entity_version_id,
+                    )?
+                    .and_then(|rec| rec.properties)
+                    .and_then(|raw| {
+                        stored_variables::named_property(&raw, "ExternalNamespace").ok()
+                    })
+                    .flatten()
+                    .filter(|namespace| !namespace.is_empty());
+                resolved = Some(stored_variables::CollectionRoot {
+                    name: sdt.clone(),
+                    item,
+                    namespace: external.or_else(|| self.cached_kb_name()),
+                });
             }
         }
-        Ok(roots)
+        Ok(resolved)
     }
 
     /// Decodes the stored structure of one SDT into the portable JSON the emitter reads.
@@ -423,12 +506,20 @@ impl UdmReader {
         targets: &BTreeMap<(i32, i32), Target>,
         resolver: &EntityTypeResolver,
     ) -> Result<BTreeMap<i32, stored_variables::NestedLevel>, String> {
-        let root_collections = self.root_collections(targets, resolver)?;
         let sdt_type = resolver.object_type_id(ObjectKind::StructuredDataType).ok();
         let domain_type_id = resolver.object_type_id(ObjectKind::Domain).ok();
+        let lookup_error: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
         let sdt_name = |id: i32| {
-            if root_collections.contains_key(&id) {
-                return None;
+            match self.root_collection_of(id, targets, resolver) {
+                Ok(Some(_)) => return None,
+                Ok(None) => {}
+                Err(error) => {
+                    let mut slot = lookup_error.borrow_mut();
+                    if slot.is_none() {
+                        *slot = Some(error);
+                    }
+                    return None;
+                }
             }
             sdt_type
                 .and_then(|ty| targets.get(&(ty, id)))
@@ -460,9 +551,12 @@ impl UdmReader {
                 let stored = self.component_text(&comp, UdmPartKind::Structure)?;
                 // An SDT whose structure does not decode is refused as an object when it is read on
                 // its own. Its levels stay unmapped here, so a variable typed by one is refused by name.
-                let Ok(decoded) =
-                    self.sdt_structure_source(&comp, &stored, &sdt_name, &domain_of, &sdt)
-                else {
+                let decoded =
+                    self.sdt_structure_source(&comp, &stored, &sdt_name, &domain_of, &sdt);
+                if let Some(error) = lookup_error.borrow_mut().take() {
+                    return Err(error);
+                }
+                let Ok(decoded) = decoded else {
                     continue;
                 };
                 for level in decoded.levels {

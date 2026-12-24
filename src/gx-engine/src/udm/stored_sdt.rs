@@ -314,14 +314,9 @@ fn root_holder(
     Ok((schema, dotted))
 }
 
-/// The item name of an SDT whose root is a collection, or `None` for a record root. `node_properties`
-/// is the stored row of each node of the structure, as `decode` reads it. Only the root is read, so
-/// this is cheap enough to run over every SDT of a model.
-pub fn root_collection_item(
-    xml: &str,
-    sdt: &str,
-    node_properties: &dyn Fn(i32) -> Option<String>,
-) -> Result<Option<String>, String> {
+/// Parses the root `<Level Id>` entity id from an SDT's `STRUCTURE` XML without reading any
+/// child elements or node property rows.
+pub fn root_level_id(xml: &str, sdt: &str) -> Result<i32, String> {
     if xml.len() > MAX_XML_BYTES {
         return Err(format!(
             "STRUCTURE of '{sdt}' is {} bytes, above the {MAX_XML_BYTES}-byte limit",
@@ -343,7 +338,17 @@ pub fn root_collection_item(
             root.tag_name().name()
         ));
     }
-    let id = node_id(root, sdt)?;
+    node_id(root, sdt)
+}
+
+/// The item name of an SDT whose root is a collection, or `None` for a record root. `node_properties`
+/// is the stored row of each node of the structure, as `decode` reads it. Only the root is read.
+pub fn root_collection_item(
+    xml: &str,
+    sdt: &str,
+    node_properties: &dyn Fn(i32) -> Option<String>,
+) -> Result<Option<String>, String> {
+    let id = root_level_id(xml, sdt)?;
     let Some(raw) = node_properties(id) else {
         return Ok(None);
     };
