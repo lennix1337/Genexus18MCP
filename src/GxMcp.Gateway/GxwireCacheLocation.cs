@@ -61,7 +61,7 @@ namespace GxMcp.Gateway
                 .ToLowerInvariant();
 
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
-            return Convert.ToHexString(hash)[..32].ToLowerInvariant();
+            return Convert.ToHexStringLower(hash)[..32];
         }
     }
 

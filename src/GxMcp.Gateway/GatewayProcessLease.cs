@@ -244,15 +244,7 @@ namespace GxMcp.Gateway
 
         private static string ComputeHash(string value)
         {
-            using var sha = SHA256.Create();
-            byte[] bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(value));
-            var builder = new StringBuilder(bytes.Length * 2);
-            foreach (byte valueByte in bytes)
-            {
-                builder.Append(valueByte.ToString("x2"));
-            }
-
-            return builder.ToString();
+            return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
         }
 
         private static GatewayLeaseRecord? TryReadLeaseFile(string leasePath)

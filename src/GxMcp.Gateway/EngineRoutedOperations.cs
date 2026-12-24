@@ -405,7 +405,7 @@ namespace GxMcp.Gateway
             // A target build must not pick up whole-KB or another target's old sources.
             string outputDir = targetClosure
                 ? Path.Combine(ctx.KbPath, ".gx-engine", "build-targets",
-                    Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(target!))).ToLowerInvariant())
+                    Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(target!))))
                 : Path.Combine(ctx.KbPath, ".gx-engine", "build");
             var engineArgs = new List<string>
             {

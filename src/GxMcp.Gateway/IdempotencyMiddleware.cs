@@ -111,8 +111,7 @@ namespace GxMcp.Gateway
         private static string HashPayload(JObject args)
         {
             var sorted = JsonCanonicalize(args, isRoot: true);
-            using var sha = SHA256.Create();
-            return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(sorted)));
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sorted)));
         }
 
         private static string JsonCanonicalize(JToken t, bool isRoot = false)
