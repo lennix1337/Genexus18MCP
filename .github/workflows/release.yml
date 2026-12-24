@@ -358,6 +358,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
         with:
           ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
@@ -375,11 +376,6 @@ jobs:
         with:
           name: verified-publish-payload
           path: publish
-
-      - name: Install dependencies
-        # --force: package.json declares os=win32 (correct for end users);
-        # the linux publish runner only needs devDependencies to run npm publish.
-        run: npm install --force --no-audit --no-fund
 
       - name: Enforce OIDC-only npm auth
         shell: bash
