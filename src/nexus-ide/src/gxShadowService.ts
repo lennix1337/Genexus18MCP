@@ -27,6 +27,9 @@ import {
 const PLACEHOLDER_PREFIX = "// GXMCP_PLACEHOLDER:";
 const INDEX_FILE = ".gx_index.json";
 const CONTAINER_INDEX_FILE = ".gx_containers.json";
+export const MIRROR_FORMAT_MARKER_FILE = ".gx_mirror_format.json";
+export const CURRENT_MIRROR_FORMAT_VERSION = 1;
+const LEGACY_TYPE_SUFFIXES = new Set<string>(Object.values(TYPE_SUFFIX));
 const DEFAULT_CATALOG_PAGE_SIZE = 500;
 const MIN_CATALOG_PAGE_SIZE = 25;
 const CATALOG_LIST_TIMEOUT_MS = 120000;
@@ -221,6 +224,7 @@ export class GxShadowService {
     }
 
     GxUriParser.configureShadowRoot(this._shadowRoot);
+    // Saves can arrive before bootstrap; an unloaded index would be flushed over the one on disk.
     GxUriParser.loadMirrorIndex(this._shadowRoot);
   }
 
@@ -340,6 +344,30 @@ export class GxShadowService {
 
   private getContainerIndexPath(): string {
     return path.join(this._shadowRoot, CONTAINER_INDEX_FILE);
+  }
+
+  private getFormatMarkerPath(): string {
+    return path.join(this._shadowRoot, MIRROR_FORMAT_MARKER_FILE);
+  }
+
+  private async hasCurrentFormatMarkerAsync(): Promise<boolean> {
+    const markerPath = this.getFormatMarkerPath();
+    try {
+      const raw = await fs.promises.readFile(markerPath, "utf8");
+      const parsed = JSON.parse(raw);
+      return (
+        Boolean(parsed) &&
+        typeof parsed === "object" &&
+        (parsed as { version?: unknown }).version === CURRENT_MIRROR_FORMAT_VERSION
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private async writeFormatMarkerAsync(signal?: AbortSignal): Promise<void> {
+    const payload = `${JSON.stringify({ version: CURRENT_MIRROR_FORMAT_VERSION })}\n`;
+    await this.writeAtomicFileAsync(this.getFormatMarkerPath(), payload, signal);
   }
 
   private toRelativeShadowPath(targetPath: string): string {
@@ -472,6 +500,18 @@ export class GxShadowService {
     }
   }
 
+  private async cancelPendingMirrorIndexFlushAsync(): Promise<void> {
+    this.cancelPendingMirrorIndexFlush();
+    if (this._activeFlushPromise) {
+      try {
+        await this._activeFlushPromise;
+      } catch {
+        // Expected when an active debounced flush is aborted.
+      }
+    }
+    await this._indexWriteQueue;
+  }
+
   private runMirrorIndexFlushLoop(): Promise<void> {
     if (this._activeFlushPromise) {
       return this._activeFlushPromise;
@@ -581,6 +621,21 @@ export class GxShadowService {
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed);
     } catch (e) {
+      Logger.warn(`[Nexus IDE] Container index at ${indexPath} is unreadable or corrupt: ${e}`);
+      return false;
+    }
+  }
+
+  private async hasContainerIndexAsync(): Promise<boolean> {
+    const indexPath = this.getContainerIndexPath();
+    try {
+      const raw = await fs.promises.readFile(indexPath, "utf8");
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return false;
+      }
       Logger.warn(`[Nexus IDE] Container index at ${indexPath} is unreadable or corrupt: ${e}`);
       return false;
     }
@@ -1549,6 +1604,7 @@ export class GxShadowService {
         this.writeMirrorIndexAsync(indexEntries, signal, { updateInMemoryIndex: true }),
       );
       await this.writeContainerIndexAsync(containerEntries, signal);
+      await this.writeFormatMarkerAsync(signal);
       reportProgress("Complete");
     } finally {
       dispose();
@@ -1572,6 +1628,34 @@ export class GxShadowService {
       const targetPath = path.join(this._shadowRoot, entry.name);
       fs.rmSync(targetPath, { recursive: true, force: true });
     }
+  }
+
+  public async resetMirrorWorkspaceAsync(): Promise<void> {
+    await this.cancelPendingMirrorIndexFlushAsync();
+    GxUriParser.clearMirrorIndex();
+
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(this._shadowRoot, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        await fs.promises.mkdir(this._shadowRoot, { recursive: true });
+        return;
+      }
+      throw error;
+    }
+
+    const toRemove = entries
+      .filter((entry) => entry.name !== ".mcp_config.json")
+      .map((entry) => path.join(this._shadowRoot, entry.name));
+
+    await runBoundedTasks(
+      toRemove,
+      this._materializationConcurrency,
+      async (targetPath) => {
+        await fs.promises.rm(targetPath, { recursive: true, force: true });
+      },
+    );
   }
 
   public async syncToDisk(
@@ -1698,6 +1782,188 @@ export class GxShadowService {
     return files;
   }
 
+  private async collectLegacyMirrorFilesAsync(rootDir: string): Promise<string[]> {
+    const files: string[] = [];
+    const queue: string[] = [rootDir];
+    let sliceStartedAt = Date.now();
+
+    while (queue.length > 0) {
+      const currentDir = queue.shift()!;
+      let entries: fs.Dirent[];
+      try {
+        entries = await fs.promises.readdir(currentDir, { withFileTypes: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          continue;
+        }
+        throw error;
+      }
+
+      for (const entry of entries) {
+        const entryPath = path.join(currentDir, entry.name);
+        if (entry.isDirectory()) {
+          queue.push(entryPath);
+          continue;
+        }
+
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".gx")) {
+          continue;
+        }
+
+        const fileStem = entry.name.replace(/\.gx$/i, "");
+        const stemParts = fileStem.split(".");
+        const possibleSuffixIndex =
+          stemParts.length > 1 &&
+          LEGACY_TYPE_SUFFIXES.has(stemParts[stemParts.length - 1])
+            ? stemParts.length - 1
+            : stemParts.length > 2 &&
+                LEGACY_TYPE_SUFFIXES.has(stemParts[stemParts.length - 2])
+              ? stemParts.length - 2
+              : -1;
+
+        if (possibleSuffixIndex >= 0) {
+          files.push(entryPath);
+        }
+      }
+
+      if (Date.now() - sliceStartedAt >= EVENT_LOOP_YIELD_BUDGET_MS) {
+        await yieldToEventLoop();
+        sliceStartedAt = Date.now();
+      }
+    }
+
+    return files;
+  }
+
+  public async consolidateLegacyMirrorFilesAsync(): Promise<MirrorIndexEntry[]> {
+    await this.cancelPendingMirrorIndexFlushAsync();
+    const currentIndex = await GxUriParser.loadMirrorIndexAsync(this._shadowRoot);
+
+    if (currentIndex.length > 0 && (await this.hasCurrentFormatMarkerAsync())) {
+      return currentIndex;
+    }
+
+    const rewrittenEntries: MirrorIndexEntry[] = [];
+    const seenKeys = new Set<string>();
+    const dirEntriesCache = new Map<string, Set<string>>();
+    const getDirEntries = async (dirPath: string): Promise<Set<string>> => {
+      const key = dirPath.toLowerCase();
+      let cached = dirEntriesCache.get(key);
+      if (!cached) {
+        cached = await this.listExistingDirEntries(dirPath);
+        dirEntriesCache.set(key, cached);
+      }
+      return cached;
+    };
+
+    let changed = false;
+    let sliceStartedAt = Date.now();
+
+    for (let i = 0; i < currentIndex.length; i++) {
+      const entry = currentIndex[i];
+      const resolvedEntryPath = GxUriParser.resolveWithinRoot(this._shadowRoot, entry.path);
+      if (!resolvedEntryPath) {
+        Logger.warn(
+          `[GxShadow] Rejected unsafe mirror index entry path "${entry.path}" for ${entry.type}:${entry.name}; skipping.`,
+        );
+        continue;
+      }
+
+      const targetDir = path.dirname(resolvedEntryPath);
+      const dirEntries = await getDirEntries(targetDir);
+      const canonicalPath = await this.resolveCanonicalShadowPathAsync(
+        targetDir,
+        { name: entry.name, type: entry.type },
+        entry.part,
+        dirEntries,
+      );
+      if (!canonicalPath) {
+        continue;
+      }
+
+      const normalized = this.buildIndexEntry(
+        canonicalPath,
+        {
+          name: entry.name,
+          type: entry.type,
+          parentPath: entry.parentPath,
+          path: entry.containerPath,
+        },
+        entry.part,
+      );
+      const key = `${normalized.type}:${normalized.name}:${normalized.part}`.toLowerCase();
+
+      if (!seenKeys.has(key)) {
+        rewrittenEntries.push(normalized);
+        seenKeys.add(key);
+      }
+
+      if (normalized.path !== entry.path.replace(/\\/g, "/")) {
+        changed = true;
+      }
+
+      if ((i & 63) === 63 && Date.now() - sliceStartedAt >= EVENT_LOOP_YIELD_BUDGET_MS) {
+        await yieldToEventLoop();
+        sliceStartedAt = Date.now();
+      }
+    }
+
+    const legacyFiles = await this.collectLegacyMirrorFilesAsync(this._shadowRoot);
+    for (let i = 0; i < legacyFiles.length; i++) {
+      const legacyFile = legacyFiles[i];
+      const info = GxUriParser.parse(vscode.Uri.file(legacyFile));
+      if (!info?.type || !info?.name) {
+        continue;
+      }
+
+      const targetDir = path.dirname(legacyFile);
+      const dirEntries = await getDirEntries(targetDir);
+      const canonicalPath = await this.resolveCanonicalShadowPathAsync(
+        targetDir,
+        { name: info.name, type: info.type },
+        info.part,
+        dirEntries,
+      );
+      if (!canonicalPath) {
+        continue;
+      }
+
+      const normalized = this.buildIndexEntry(
+        canonicalPath,
+        { name: info.name, type: info.type },
+        info.part,
+      );
+      const key = `${normalized.type}:${normalized.name}:${normalized.part}`.toLowerCase();
+
+      if (!seenKeys.has(key)) {
+        rewrittenEntries.push(normalized);
+        seenKeys.add(key);
+      }
+
+      changed = true;
+
+      if ((i & 63) === 63 && Date.now() - sliceStartedAt >= EVENT_LOOP_YIELD_BUDGET_MS) {
+        await yieldToEventLoop();
+        sliceStartedAt = Date.now();
+      }
+    }
+
+    if (changed) {
+      await this.enqueueMirrorIndexWrite(() =>
+        this.writeMirrorIndexAsync(rewrittenEntries, undefined, { updateInMemoryIndex: true }),
+      );
+      if (rewrittenEntries.length > 0) {
+        await this.writeFormatMarkerAsync();
+      }
+      return rewrittenEntries;
+    }
+
+    if (currentIndex.length > 0) {
+      await this.writeFormatMarkerAsync();
+    }
+    return currentIndex;
+  }
+
   public consolidateLegacyMirrorFiles(): void {
     this.cancelPendingMirrorIndexFlush();
     const currentIndex = this.readCurrentMirrorIndex();
@@ -1788,6 +2054,38 @@ export class GxShadowService {
     for (let i = 0; i < sampleSize; i++) {
       const fullPath = GxUriParser.resolveWithinRoot(this._shadowRoot, index[i].path);
       if (fullPath && fs.existsSync(fullPath)) return true;
+    }
+
+    return false;
+  }
+
+  public async hasMaterializedWorkspaceAsync(
+    mirrorIndex?: readonly MirrorIndexEntry[],
+  ): Promise<boolean> {
+    if (!(await this.hasContainerIndexAsync())) {
+      return false;
+    }
+
+    const index =
+      mirrorIndex !== undefined
+        ? mirrorIndex
+        : await GxUriParser.loadMirrorIndexAsync(this._shadowRoot);
+    if (index.length === 0) {
+      return false;
+    }
+
+    const sampleSize = Math.min(index.length, 5);
+    for (let i = 0; i < sampleSize; i++) {
+      const fullPath = GxUriParser.resolveWithinRoot(this._shadowRoot, index[i].path);
+      if (!fullPath) {
+        continue;
+      }
+      try {
+        await fs.promises.access(fullPath);
+        return true;
+      } catch {
+        // Sample entry missing; continue checking remaining samples.
+      }
     }
 
     return false;
