@@ -156,9 +156,9 @@ impl UdmReader {
         }
 
         let catalog = Catalog::from_objects_map(objects_map);
-        // Ensure catalog passes strict normalization and validation
+        // Validate directly without cloning objects or serializing JSON
         catalog
-            .to_json()
+            .validate()
             .map_err(|e| format!("Catalog validation failed: {e}"))?;
         Ok(catalog)
     }

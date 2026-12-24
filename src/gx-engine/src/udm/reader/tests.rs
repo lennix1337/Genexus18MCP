@@ -879,3 +879,129 @@ fn read_closure_by_name_scopes_cross_references_per_wave_and_skips_covered_entit
         .expect("entry exists");
     assert_eq!(closure_objs, mem_closure);
 }
+
+#[test]
+fn read_catalog_preserves_reader_order_of_parts_and_references() {
+    let client = Arc::new(UdmClient::new_in_memory());
+
+    for (entity_id, name) in [
+        (100, "PMain"),
+        (201, "PZeta"),
+        (202, "PAlpha"),
+        (203, "PMiddle"),
+    ] {
+        client
+            .insert_model_entity_version(ModelEntityVersionRecord {
+                model_id: 1,
+                entity_type_id: 38,
+                entity_id,
+                entity_version_id: 1,
+                name: name.to_string(),
+            })
+            .unwrap();
+    }
+
+    // Insert compositions in reverse-alphabetical order: SOURCE, RULES, CONDITIONS.
+    let part_specs = [
+        (
+            100,
+            1001,
+            encode_blob(&build_token_data_list("Msg('hi')"), true).unwrap(),
+        ),
+        (
+            102,
+            1002,
+            encode_blob(&build_token_data_list("parm(in:&x);"), true).unwrap(),
+        ),
+        (
+            89,
+            1003,
+            encode_blob(&build_token_data_list("&x > 0;"), true).unwrap(),
+        ),
+    ];
+    for (part_type, part_id, data) in part_specs {
+        client
+            .insert_entity_version(EntityVersionRecord {
+                entity_type_id: part_type,
+                entity_id: part_id,
+                entity_version_id: 1,
+                data,
+                properties: None,
+            })
+            .unwrap();
+        client
+            .insert_composition(EntityVersionCompositionRecord {
+                compound_entity_type_id: 38,
+                compound_entity_id: 100,
+                compound_entity_version_id: 1,
+                component_entity_type_id: part_type,
+                component_entity_id: part_id,
+                component_entity_version_id: 1,
+            })
+            .unwrap();
+    }
+
+    // Insert cross-references in non-alphabetical order: PZeta, PAlpha, PMiddle.
+    for (target_id, ref_type) in [(201, 1), (202, 2), (203, 1)] {
+        client
+            .insert_cross_reference(ModelCrossReferenceRecord {
+                model_id: 1,
+                from_entity_type_id: 38,
+                from_entity_id: 100,
+                to_entity_type_id: 38,
+                to_entity_id: target_id,
+                reference_type: ref_type,
+            })
+            .unwrap();
+    }
+
+    let catalog = UdmReader::new(client).read_catalog().expect("read catalog");
+    let main = catalog
+        .get(&ObjectId::new("pmain").unwrap())
+        .expect("pmain object");
+    let part_names: Vec<&str> = main.source_parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(part_names, ["SOURCE", "RULES", "CONDITIONS"]);
+    let ref_targets: Vec<&str> = main.references.iter().map(|r| r.target.as_str()).collect();
+    assert_eq!(ref_targets, ["pzeta", "palpha", "pmiddle"]);
+}
+
+#[test]
+fn read_catalog_rejects_invalid_catalog_via_validate() {
+    let client = Arc::new(UdmClient::new_in_memory());
+    client
+        .insert_model_entity_version(ModelEntityVersionRecord {
+            model_id: 1,
+            entity_type_id: 38,
+            entity_id: 100,
+            entity_version_id: 1,
+            name: "PBadSource".to_string(),
+        })
+        .unwrap();
+    client
+        .insert_entity_version(EntityVersionRecord {
+            entity_type_id: 100,
+            entity_id: 1001,
+            entity_version_id: 1,
+            data: encode_blob("Msg('a\0b')", false).unwrap(),
+            properties: None,
+        })
+        .unwrap();
+    client
+        .insert_composition(EntityVersionCompositionRecord {
+            compound_entity_type_id: 38,
+            compound_entity_id: 100,
+            compound_entity_version_id: 1,
+            component_entity_type_id: 100,
+            component_entity_id: 1001,
+            component_entity_version_id: 1,
+        })
+        .unwrap();
+
+    let err = UdmReader::new(client)
+        .read_catalog()
+        .expect_err("source with NUL byte must fail validation");
+    assert!(
+        err.starts_with("Catalog validation failed: ") && err.contains("contains a NUL byte"),
+        "unexpected error: {err}"
+    );
+}
