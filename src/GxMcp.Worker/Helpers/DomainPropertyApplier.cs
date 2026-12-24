@@ -311,25 +311,26 @@ namespace GxMcp.Worker.Helpers
 
         private static Type ResolveType(string fullName)
         {
+            if (string.IsNullOrWhiteSpace(fullName)) return null;
             if (_typeCache.TryGetValue(fullName, out var cached)) return cached;
             // Prefer the SDK assembly directly; fall back to a full scan for test/fake hosts.
             Type t = null;
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
-                var n = asm.GetName().Name;
-                if (n != null && n.StartsWith("Artech.Genexus.Common", StringComparison.Ordinal))
+                try
                 {
-                    t = asm.GetType(fullName, throwOnError: false);
-                    if (t != null) break;
+                    var n = asm.GetName().Name;
+                    if (n != null && n.StartsWith("Artech.Genexus.Common", StringComparison.Ordinal))
+                    {
+                        t = asm.GetType(fullName, throwOnError: false);
+                        if (t != null) break;
+                    }
                 }
+                catch { }
             }
             if (t == null)
             {
-                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    t = asm.GetType(fullName, throwOnError: false);
-                    if (t != null) break;
-                }
+                t = SdkReflection.FindType(fullName);
             }
             if (t != null) _typeCache[fullName] = t;
             return t;

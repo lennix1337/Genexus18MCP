@@ -82,7 +82,7 @@ namespace GxMcp.Worker.Helpers
                     var parts = partsProp?.GetValue(kbObject, null);
                     if (parts != null)
                     {
-                        var structurePartType = FindType("Artech.Genexus.Common.Parts.StructurePart");
+                        var structurePartType = SdkReflection.FindType("Artech.Genexus.Common.Parts.StructurePart");
                         if (structurePartType != null)
                         {
                             var getGeneric = parts.GetType().GetMethods().FirstOrDefault(m => m.Name == "Get" && m.IsGenericMethodDefinition && m.GetParameters().Length == 0);
@@ -271,11 +271,6 @@ namespace GxMcp.Worker.Helpers
             }
         }
 
-        private static Type FindType(string fullName)
-        {
-            return SdkReflection.FindType(fullName);
-        }
-
         /// <summary>
         /// Bypass path: directly call Entity.SaveModelEntityOutput(outputTypeId, version, ts, bytes)
         /// on the WebFormPart entity. This is the lowest-level persistence primitive on Entity —
@@ -435,8 +430,8 @@ namespace GxMcp.Worker.Helpers
         {
             try
             {
-                Type emType = FindType("Artech.Layers.BL.EntityManager")
-                            ?? FindType("Artech.Udm.Framework.EntityManager")
+                Type emType = SdkReflection.FindType("Artech.Layers.BL.EntityManager")
+                            ?? SdkReflection.FindType("Artech.Udm.Framework.EntityManager")
                             ?? FindFirstType("EntityManager");
                 if (emType == null) { Logger.Info("[DirectSWP] EntityManager type not found"); return; }
                 Logger.Info("[DirectSWP] EntityManager type = " + emType.AssemblyQualifiedName);

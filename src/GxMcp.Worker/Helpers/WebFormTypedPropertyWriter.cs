@@ -49,10 +49,10 @@ namespace GxMcp.Worker.Helpers
             if (webFormPart == null) { failure = "part is null"; return false; }
             if (deltas == null || deltas.Count == 0) { failure = "no deltas"; return false; }
 
-            Type helperType = WebFormSdkReflection.FindType(HelperTypeName);
+            Type helperType = SdkReflection.FindType(HelperTypeName);
             if (helperType == null) { failure = "WebFormHelper type not loaded"; return false; }
 
-            Type editableType = WebFormSdkReflection.FindType(EditableTypeName);
+            Type editableType = SdkReflection.FindType(EditableTypeName);
             if (editableType == null) { failure = "WebFormEditable type not loaded"; return false; }
 
             // Shared with WebFormTypedCreateRouter: one enumeration, one node-resolution
@@ -73,7 +73,7 @@ namespace GxMcp.Worker.Helpers
 
             // Alternative path: IWebTag.SetProperties(IDictionary) — higher-level API exposed by the
             // interface itself. Used when SetTagProperty throws because of TypeDescriptorContext=null.
-            Type webTagInterface = WebFormSdkReflection.FindType("Artech.Genexus.Common.Parts.WebForm.IWebTag");
+            Type webTagInterface = SdkReflection.FindType("Artech.Genexus.Common.Parts.WebForm.IWebTag");
             MethodInfo setPropertiesDict = webTagInterface?.GetMethod("SetProperties", new[] { typeof(IDictionary) });
 
             // Group deltas by control so SetProperties is called once per tag with all changes.
@@ -245,7 +245,7 @@ namespace GxMcp.Worker.Helpers
             // SetModeModified(Modification.Data, null) is the canonical "data changed" notification.
             try
             {
-                Type modEnum = WebFormSdkReflection.FindType("Artech.Udm.Framework.Entity+Modification");
+                Type modEnum = SdkReflection.FindType("Artech.Udm.Framework.Entity+Modification");
                 object dataMod = modEnum != null ? Enum.Parse(modEnum, "Data") : null;
                 if (dataMod != null)
                 {

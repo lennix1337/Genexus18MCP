@@ -147,7 +147,7 @@ namespace GxMcp.Worker.Helpers
             var result = new TagEnumeration();
             if (webFormPart == null) { result.Failure = "part is null"; return result; }
 
-            Type helperType = FindType(HelperTypeName);
+            Type helperType = SdkReflection.FindType(HelperTypeName);
             if (helperType == null) { result.Failure = HelperTypeName + " type not loaded"; return result; }
 
             result.PartDocument = GetPartDocument(webFormPart);
@@ -199,9 +199,6 @@ namespace GxMcp.Worker.Helpers
             return helperType.GetMethods(Compatibility.SdkMemberProbe.Static)
                 .FirstOrDefault(m => m.Name == "EnumerateWebTag" && matches(m.GetParameters()));
         }
-
-        /// <summary>Locates an SDK type by full name in the loaded assemblies.</summary>
-        internal static Type FindType(string fullName) => SdkReflection.FindType(fullName);
 
         /// <summary>Reads a parameterless instance property, public or not. Never throws.</summary>
         internal static object GetReadProperty(object target, string name)

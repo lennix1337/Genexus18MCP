@@ -208,8 +208,8 @@ namespace GxMcp.Worker.Helpers
         }
 
         private static Type FindEntityManagerType()
-            => FindType("Artech.Layers.BL.EntityManager")
-               ?? FindType("Artech.Udm.Framework.EntityManager")
+            => SdkReflection.FindType("Artech.Layers.BL.EntityManager")
+               ?? SdkReflection.FindType("Artech.Udm.Framework.EntityManager")
                ?? FindFirstType("EntityManager");
 
         private static MoveResult Failed(string error, IReadOnlyList<string> attempts)
@@ -268,7 +268,7 @@ namespace GxMcp.Worker.Helpers
         {
             try
             {
-                var t = FindType("Artech.Architecture.Common.Objects.KBObjectSavePreferences");
+                var t = SdkReflection.FindType("Artech.Architecture.Common.Objects.KBObjectSavePreferences");
                 if (t == null) return null;
                 var prefs = Activator.CreateInstance(t);
                 TrySetBool(prefs, "SkipValidation", true);
@@ -302,15 +302,6 @@ namespace GxMcp.Worker.Helpers
         }
 
         private static Exception Unwrap(Exception ex) => ex?.InnerException ?? ex;
-
-        private static Type FindType(string fullName)
-        {
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                try { var t = asm.GetType(fullName, false); if (t != null) return t; } catch { }
-            }
-            return null;
-        }
 
         // Plan 072: the bare simple-name scan used to accept ANY type named "EntityManager"
         // in ANY loaded assembly — a non-GeneXus type with the same simple name (e.g. an ORM

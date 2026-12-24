@@ -127,15 +127,8 @@ namespace GxMcp.Worker.Compatibility
         {
             if (string.IsNullOrWhiteSpace(fullTypeName)) return null;
 
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                try
-                {
-                    Type type = assembly.GetType(fullTypeName, throwOnError: false);
-                    if (type != null) return type;
-                }
-                catch { }
-            }
+            Type found = GxMcp.Worker.Helpers.SdkReflection.FindType(fullTypeName);
+            if (found != null) return found;
 
             try
             {
