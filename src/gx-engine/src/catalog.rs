@@ -6,6 +6,7 @@
 mod native;
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -659,6 +660,112 @@ impl Catalog {
         })
     }
 
+    /// Validates all catalog invariants by borrowing `&self` without cloning objects
+    /// or altering the order of `source_parts` and `references`.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.objects.len() > MAX_OBJECTS {
+            return Err(format!("catalog exceeds the {MAX_OBJECTS}-object limit"));
+        }
+
+        let mut ids: HashSet<Cow<'_, str>> = HashSet::with_capacity(self.objects.len());
+        let mut names = HashSet::with_capacity(self.objects.len());
+        let mut total_bytes = 0usize;
+        let mut total_references = 0usize;
+        let mut system_roots = 0usize;
+        for object in self.objects.values() {
+            let object_id = canonical_id_str(object.id.as_str())?;
+            if object.system_root {
+                system_roots += 1;
+                if system_roots > 1 {
+                    return Err("catalog declares more than one system root module".to_string());
+                }
+            }
+            validate_object_name(object, &object_id)?;
+            add_bounded_bytes(&mut total_bytes, object_id.len())?;
+            add_bounded_bytes(&mut total_bytes, object.name.len())?;
+            if !matches!(object.kind, ObjectKind::Module | ObjectKind::Table)
+                && !names.insert(object.name.to_ascii_uppercase())
+            {
+                return Err(format!(
+                    "duplicate object name '{}' (names are case-insensitive)",
+                    object.name
+                ));
+            }
+            if object.source_parts.len() > MAX_SOURCE_PARTS {
+                return Err(format!(
+                    "object '{object_id}' exceeds the {MAX_SOURCE_PARTS}-source-part limit"
+                ));
+            }
+            let mut parts: HashSet<Cow<'_, str>> =
+                HashSet::with_capacity(object.source_parts.len());
+            for part in &object.source_parts {
+                let part_name = canonical_part_name_str(&part.name)?;
+                if part.source.len() > MAX_SOURCE_PART_BYTES {
+                    return Err(format!(
+                        "source part '{part_name}' on '{object_id}' exceeds the {MAX_SOURCE_PART_BYTES}-byte limit"
+                    ));
+                }
+                if part.source.contains('\0') {
+                    return Err(format!(
+                        "source part '{part_name}' on '{object_id}' contains a NUL byte"
+                    ));
+                }
+                add_bounded_bytes(&mut total_bytes, part_name.len())?;
+                add_bounded_bytes(&mut total_bytes, part.source.len())?;
+                if !parts.insert(part_name) {
+                    return Err(format!(
+                        "duplicate source part name on '{object_id}' (names are case-insensitive)"
+                    ));
+                }
+            }
+
+            if object.references.len() > MAX_REFERENCES_PER_OBJECT {
+                return Err(format!(
+                    "object '{object_id}' exceeds the {MAX_REFERENCES_PER_OBJECT}-reference limit"
+                ));
+            }
+            let mut references: HashSet<(&ReferenceKind, Cow<'_, str>)> =
+                HashSet::with_capacity(object.references.len());
+            for reference in &object.references {
+                let target = canonical_id_str(reference.target.as_str())?;
+                add_bounded_bytes(&mut total_bytes, target.len())?;
+                if !references.insert((&reference.kind, target)) {
+                    return Err(format!("duplicate reference on object '{object_id}'"));
+                }
+            }
+            total_references = total_references
+                .checked_add(references.len())
+                .ok_or_else(|| "catalog reference count overflow".to_owned())?;
+            if total_references > MAX_REFERENCES {
+                return Err(format!(
+                    "catalog exceeds the {MAX_REFERENCES}-reference limit"
+                ));
+            }
+            if let Some(existing) = ids.replace(object_id) {
+                return Err(format!("duplicate object identity '{existing}'"));
+            }
+        }
+
+        for object in self.objects.values() {
+            for reference in &object.references {
+                let target = canonical_id_str(reference.target.as_str())?;
+                if !ids.contains(target.as_ref()) {
+                    let object_id = canonical_id_str(object.id.as_str())?;
+                    return Err(format!(
+                        "object '{object_id}' has a dangling {:?} reference to '{target}'",
+                        reference.kind
+                    ));
+                }
+            }
+        }
+        if total_bytes > MAX_CATALOG_BYTES {
+            return Err(format!(
+                "catalog content exceeds the {MAX_CATALOG_BYTES}-byte limit"
+            ));
+        }
+        Ok(())
+    }
+
     fn normalize_and_validate(&mut self) -> Result<(), String> {
         if self.objects.len() > MAX_OBJECTS {
             return Err(format!("catalog exceeds the {MAX_OBJECTS}-object limit"));
@@ -794,10 +901,23 @@ fn canonical_id(mut id: ObjectId) -> Result<ObjectId, String> {
     Ok(id)
 }
 
+fn canonical_id_str(id: &str) -> Result<Cow<'_, str>, String> {
+    validate_token(id, "object identity", true)?;
+    if id.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Ok(Cow::Owned(id.to_ascii_lowercase()))
+    } else {
+        Ok(Cow::Borrowed(id))
+    }
+}
+
 /// Object names follow the ASCII rule, except the flagged system root. Its exemption
 /// covers exactly one Module under exactly `SYSTEM_ROOT_MODULE_NAME`: a Module with a
 /// space in its name is refused unless the reader identified it as the root.
 fn normalize_object_name(object: &KbObject) -> Result<(), String> {
+    validate_object_name(object, object.id.as_str())
+}
+
+fn validate_object_name(object: &KbObject, object_id: &str) -> Result<(), String> {
     if !object.system_root {
         return normalize_name(&object.name, "object name");
     }
@@ -805,8 +925,7 @@ fn normalize_object_name(object: &KbObject) -> Result<(), String> {
         || !object.name.eq_ignore_ascii_case(SYSTEM_ROOT_MODULE_NAME)
     {
         return Err(format!(
-            "object '{}' is flagged as the system root module but is not the Module named '{SYSTEM_ROOT_MODULE_NAME}'",
-            object.id.as_str()
+            "object '{object_id}' is flagged as the system root module but is not the Module named '{SYSTEM_ROOT_MODULE_NAME}'"
         ));
     }
     Ok(())
@@ -822,6 +941,15 @@ fn normalize_name(name: &str, field: &str) -> Result<(), String> {
 fn canonical_part_name(name: &str) -> Result<String, String> {
     validate_token(name, "source-part name", false)?;
     Ok(name.to_ascii_uppercase())
+}
+
+fn canonical_part_name_str(name: &str) -> Result<Cow<'_, str>, String> {
+    validate_token(name, "source-part name", false)?;
+    if name.bytes().any(|byte| byte.is_ascii_lowercase()) {
+        Ok(Cow::Owned(name.to_ascii_uppercase()))
+    } else {
+        Ok(Cow::Borrowed(name))
+    }
 }
 
 fn validate_token(value: &str, field: &str, allow_hyphen: bool) -> Result<(), String> {

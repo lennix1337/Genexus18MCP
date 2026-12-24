@@ -480,3 +480,254 @@ fn a_snapshot_with_a_repeated_identity_is_rejected() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn raw_id(value: &str) -> ObjectId {
+    serde_json::from_str(&format!("\"{value}\"")).expect("deserialize raw ObjectId")
+}
+
+#[test]
+fn validate_preserves_reader_order_for_parts_and_references() {
+    let catalog = out_of_order_catalog();
+    catalog.validate().expect("out-of-order catalog is valid");
+
+    let main = catalog.get(&id("main-1")).expect("main procedure");
+    let parts: Vec<&str> = main.source_parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(parts, ["VARIABLES", "SOURCE", "RULES"]);
+    let targets: Vec<&str> = main.references.iter().map(|r| r.target.as_str()).collect();
+    assert_eq!(targets, ["zeta-2", "alpha-3", "alpha-2"]);
+}
+
+#[test]
+fn validate_matches_to_json_errors_across_invariants() {
+    let assert_same_error = |label: &str, catalog: Catalog| {
+        let validate_err = catalog
+            .validate()
+            .expect_err(&format!("{label}: validate must fail"));
+        let json_err = catalog
+            .to_json()
+            .expect_err(&format!("{label}: to_json must fail"));
+        assert_eq!(
+            validate_err, json_err,
+            "{label}: validate and to_json must report the exact same error"
+        );
+    };
+
+    // Invalid object identity
+    {
+        let mut objects = BTreeMap::new();
+        let bad = KbObject::new(raw_id("bad/id"), "BadId", ObjectKind::Procedure);
+        objects.insert(bad.id.clone(), bad);
+        assert_same_error("invalid id", Catalog::from_objects_map(objects));
+    }
+
+    // Duplicate canonical object identity with mixed-case map keys
+    {
+        let mut objects = BTreeMap::new();
+        let first = KbObject::new(raw_id("Same-1"), "First", ObjectKind::Procedure);
+        let second = KbObject::new(raw_id("same-1"), "Second", ObjectKind::Procedure);
+        objects.insert(first.id.clone(), first);
+        objects.insert(second.id.clone(), second);
+        assert_same_error("duplicate canonical id", Catalog::from_objects_map(objects));
+    }
+
+    // Multiple system_root modules
+    {
+        let mut objects = BTreeMap::new();
+        let mut root1 = object("root-1", "Root Module", ObjectKind::Module);
+        root1.system_root = true;
+        let mut root2 = object("root-2", "Root Module", ObjectKind::Module);
+        root2.system_root = true;
+        objects.insert(root1.id.clone(), root1);
+        objects.insert(root2.id.clone(), root2);
+        assert_same_error("multiple system roots", Catalog::from_objects_map(objects));
+    }
+
+    // Invalid system_root (non-module with uppercase ID)
+    {
+        let mut objects = BTreeMap::new();
+        let mut bad_root = KbObject::new(raw_id("BAD-ROOT"), "Root Module", ObjectKind::Procedure);
+        bad_root.system_root = true;
+        objects.insert(bad_root.id.clone(), bad_root);
+        assert_same_error("invalid system root", Catalog::from_objects_map(objects));
+    }
+
+    // Invalid object name
+    {
+        let mut objects = BTreeMap::new();
+        let bad = object("proc-1", "Has Space", ObjectKind::Procedure);
+        objects.insert(bad.id.clone(), bad);
+        assert_same_error("invalid object name", Catalog::from_objects_map(objects));
+    }
+
+    // Duplicate case-insensitive object name
+    {
+        let mut objects = BTreeMap::new();
+        objects.insert(
+            id("proc-1"),
+            object("proc-1", "AddDeviceGroups", ObjectKind::Procedure),
+        );
+        objects.insert(
+            id("proc-2"),
+            object("proc-2", "ADDDEVICEGROUPS", ObjectKind::Procedure),
+        );
+        assert_same_error("duplicate object name", Catalog::from_objects_map(objects));
+    }
+
+    // Invalid source part name
+    {
+        let mut objects = BTreeMap::new();
+        let mut proc = object("proc-1", "ProcOne", ObjectKind::Procedure);
+        proc.source_parts.push(SourcePart {
+            name: "bad-part".into(),
+            source: String::new(),
+        });
+        objects.insert(proc.id.clone(), proc);
+        assert_same_error("invalid part name", Catalog::from_objects_map(objects));
+    }
+
+    // Source part containing NUL byte
+    {
+        let mut objects = BTreeMap::new();
+        let mut proc = object("proc-1", "ProcOne", ObjectKind::Procedure);
+        proc.source_parts.push(SourcePart {
+            name: "source".into(),
+            source: "msg('a\0b')".into(),
+        });
+        objects.insert(proc.id.clone(), proc);
+        assert_same_error("NUL byte in source", Catalog::from_objects_map(objects));
+    }
+
+    // Duplicate case-insensitive source part name
+    {
+        let mut objects = BTreeMap::new();
+        let mut proc = object("proc-1", "ProcOne", ObjectKind::Procedure);
+        proc.source_parts.push(SourcePart {
+            name: "source".into(),
+            source: "a".into(),
+        });
+        proc.source_parts.push(SourcePart {
+            name: "SOURCE".into(),
+            source: "b".into(),
+        });
+        objects.insert(proc.id.clone(), proc);
+        assert_same_error("duplicate part name", Catalog::from_objects_map(objects));
+    }
+
+    // Duplicate reference with mixed-case targets
+    {
+        let mut objects = BTreeMap::new();
+        let target = object("target-1", "TargetOne", ObjectKind::Procedure);
+        let mut caller = object("caller-1", "CallerOne", ObjectKind::Procedure);
+        caller.references.push(Reference {
+            kind: ReferenceKind::Calls,
+            target: raw_id("Target-1"),
+        });
+        caller.references.push(Reference {
+            kind: ReferenceKind::Calls,
+            target: id("target-1"),
+        });
+        objects.insert(target.id.clone(), target);
+        objects.insert(caller.id.clone(), caller);
+        assert_same_error(
+            "duplicate reference mixed case",
+            Catalog::from_objects_map(objects),
+        );
+    }
+
+    // Dangling reference with uppercase IDs
+    {
+        let mut objects = BTreeMap::new();
+        let mut caller = KbObject::new(raw_id("CALLER-1"), "CallerOne", ObjectKind::Procedure);
+        caller.references.push(Reference {
+            kind: ReferenceKind::Calls,
+            target: raw_id("MISSING-1"),
+        });
+        objects.insert(caller.id.clone(), caller);
+        assert_same_error(
+            "dangling reference uppercase",
+            Catalog::from_objects_map(objects),
+        );
+    }
+
+    // Uppercase reference target resolves against canonical lowercase object ID
+    {
+        let mut objects = BTreeMap::new();
+        let target = object("target-1", "TargetOne", ObjectKind::Procedure);
+        let mut caller = KbObject::new(raw_id("CALLER-1"), "CallerOne", ObjectKind::Procedure);
+        caller.references.push(Reference {
+            kind: ReferenceKind::Calls,
+            target: raw_id("TARGET-1"),
+        });
+        objects.insert(target.id.clone(), target);
+        objects.insert(caller.id.clone(), caller);
+        let catalog = Catalog::from_objects_map(objects);
+        catalog
+            .validate()
+            .expect("uppercase target matching canonical lowercase id must pass");
+        catalog.to_json().expect("to_json must also accept it");
+    }
+
+    // Exceeds MAX_SOURCE_PARTS (128)
+    {
+        let mut objects = BTreeMap::new();
+        let mut proc = object("proc-1", "ProcOne", ObjectKind::Procedure);
+        for i in 0..=128 {
+            proc.source_parts.push(SourcePart {
+                name: format!("PART_{i}"),
+                source: String::new(),
+            });
+        }
+        objects.insert(proc.id.clone(), proc);
+        assert_same_error("max source parts", Catalog::from_objects_map(objects));
+    }
+
+    // Exceeds MAX_REFERENCES_PER_OBJECT (1024)
+    {
+        let mut objects = BTreeMap::new();
+        let mut proc = object("proc-1", "ProcOne", ObjectKind::Procedure);
+        for i in 0..=1024 {
+            proc.references.push(Reference {
+                kind: ReferenceKind::Calls,
+                target: id(&format!("target-{i}")),
+            });
+        }
+        objects.insert(proc.id.clone(), proc);
+        assert_same_error(
+            "max references per object",
+            Catalog::from_objects_map(objects),
+        );
+    }
+
+    // Exceeds MAX_CATALOG_BYTES (8 MiB) across two objects
+    {
+        let mut objects = BTreeMap::new();
+        let chunk = "x".repeat(4 * 1024 * 1024 + 1024);
+        for i in 0..2 {
+            let mut proc = object(
+                &format!("proc-{i}"),
+                &format!("Proc{i}"),
+                ObjectKind::Procedure,
+            );
+            proc.source_parts.push(SourcePart {
+                name: "SOURCE".into(),
+                source: chunk.clone(),
+            });
+            objects.insert(proc.id.clone(), proc);
+        }
+        assert_same_error("max catalog bytes", Catalog::from_objects_map(objects));
+    }
+
+    // Exceeds MAX_OBJECTS (4096)
+    {
+        let mut objects = BTreeMap::new();
+        for i in 0..=4096 {
+            let proc = object(
+                &format!("proc-{i}"),
+                &format!("Proc{i}"),
+                ObjectKind::Procedure,
+            );
+            objects.insert(proc.id.clone(), proc);
+        }
+        assert_same_error("max objects", Catalog::from_objects_map(objects));
+    }
+}
