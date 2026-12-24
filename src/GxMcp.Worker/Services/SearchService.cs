@@ -17,6 +17,9 @@ namespace GxMcp.Worker.Services
         private readonly VectorService _vectorService = new VectorService();
         private static readonly BoundedStringCache _queryCache = new BoundedStringCache(512, 32L * 1024 * 1024);
         internal static long ResponseCacheBytes => _queryCache.EstimatedBytes;
+        internal bool LastSearchUsedFullScan { get; private set; }
+        internal bool LastSearchUsedParallelScan { get; private set; }
+        internal int LastSearchCandidateCount { get; private set; }
         private static DateTime _lastIndexTime = DateTime.MinValue;
         // The query cache must also be dropped when the object GRAPH changes. A write
         // (genexus_edit / genexus_io / pattern apply) goes through IndexCacheService.UpdateEntry,
@@ -251,7 +254,6 @@ namespace GxMcp.Worker.Services
                 }
                 else
                 {
-                    sourceSet = index.EnumerateObjects();
                     sourceIsFullScan = true;
                 }
 
@@ -261,6 +263,20 @@ namespace GxMcp.Worker.Services
                 {
                     sourceSet = index.FindByName(criteria.NameFilter);
                     sourceIsFullScan = false;
+                }
+
+                // PERFORMANCE: When no parent/path/name filter narrowed sourceSet and criteria.UsedByFilter
+                // is specified, resolve referencing candidates directly via ReferencedByIndex + ByNameIndex
+                // instead of scanning every object in the KB. Falls back to full-KB scan when
+                // ReferencedByIndex has not been built (e.g. LoadFromEntries test fixtures).
+                if (sourceIsFullScan && !string.IsNullOrEmpty(criteria.UsedByFilter))
+                {
+                    var usedByCandidates = index.FindReferencedBy(criteria.UsedByFilter);
+                    if (usedByCandidates != null)
+                    {
+                        sourceSet = usedByCandidates;
+                        sourceIsFullScan = false;
+                    }
                 }
 
                 // Plan 002: when no parent/parentPath filter already narrowed sourceSet,
@@ -386,6 +402,11 @@ namespace GxMcp.Worker.Services
                     }
                 }
 
+                if (sourceIsFullScan)
+                {
+                    sourceSet = index.EnumerateObjects();
+                }
+
                 // PERFORMANCE (W-M4): cap PLINQ parallelism so large KBs (50k+ objects) on
                 // 16+ core machines don't spawn one task per core and pressure the GC.
                 int dop = Math.Min(4, Math.Max(1, Environment.ProcessorCount));
@@ -404,6 +425,9 @@ namespace GxMcp.Worker.Services
                     ? index.Objects.Count
                     : (sourceSet is ICollection<SearchIndex.IndexEntry> sourceCol ? sourceCol.Count : -1);
                 bool parallelize = knownSourceCount < 0 || knownSourceCount >= ParallelScanThreshold;
+                LastSearchUsedFullScan = sourceIsFullScan;
+                LastSearchUsedParallelScan = parallelize;
+                LastSearchCandidateCount = knownSourceCount;
                 IEnumerable<SearchIndex.IndexEntry> queryResults = parallelize
                     ? sourceSet.AsParallel().WithDegreeOfParallelism(dop)
                     : sourceSet;
