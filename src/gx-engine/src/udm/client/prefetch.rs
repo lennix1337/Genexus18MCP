@@ -213,6 +213,26 @@ impl UdmClient {
             )
         }));
         let version_keys = Self::distinct_keys(&version_keys);
+        let version_keys: Vec<(i32, i32, i32)> = {
+            let store = self
+                .storage
+                .read()
+                .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+            version_keys
+                .into_iter()
+                .filter(|key| !store.entity_versions.contains_key(key))
+                .collect()
+        };
+        let version_keys: Vec<(i32, i32, i32)> = {
+            let bulk = self
+                .bulk
+                .read()
+                .map_err(|e| format!("Bulk coverage lock poisoned: {e}"))?;
+            version_keys
+                .into_iter()
+                .filter(|key| !bulk.entity_versions.contains(key))
+                .collect()
+        };
         let mut versions = Vec::new();
         for chunk in version_keys.chunks(KEYS_PER_QUERY) {
             let keys = Self::values_list(chunk);

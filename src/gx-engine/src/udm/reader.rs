@@ -25,7 +25,7 @@ use crate::udm::stored_transaction;
 use crate::udm::stored_variables;
 use crate::webpanel_settings::settings_from_properties;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 mod hydrate;
 mod resolve;
@@ -84,9 +84,14 @@ pub struct UdmReader {
     /// The stored `GenerateObject` value of each Procedure of this model, read once per reader.
     procedure_flags: OnceLock<Result<BTreeMap<i32, String>, String>>,
     main_flags: OnceLock<Result<BTreeMap<i32, bool>, String>>,
-    /// The SDTs of this model whose root is a collection, read once per reader. The SDK has no class
-    /// for such a root, so no SDT name resolves to one: a reference to it is refused, not emitted.
-    root_collections: OnceLock<Result<BTreeMap<i32, stored_variables::CollectionRoot>, String>>,
+    /// Per-SDT memoized collection-root metadata, populated on demand for each referenced SDT.
+    /// `Some(root)` means the SDT's root is a collection (the SDK has no class for such a root, so
+    /// no SDT name resolves to one); `None` means a record root or a structure that could not be
+    /// decoded.
+    root_collections: Arc<RwLock<BTreeMap<i32, Option<stored_variables::CollectionRoot>>>>,
+    /// The Knowledge Base's name (fallback XML namespace for SDTs without `ExternalNamespace`),
+    /// read at most once per reader when needed.
+    knowledge_base_name: OnceLock<Option<String>>,
 }
 
 /// Why a Procedure whose stored `GenerateObject` is False is not generated.
@@ -103,7 +108,8 @@ impl UdmReader {
             nested_levels: OnceLock::new(),
             procedure_flags: OnceLock::new(),
             main_flags: OnceLock::new(),
-            root_collections: OnceLock::new(),
+            root_collections: Arc::new(RwLock::new(BTreeMap::new())),
+            knowledge_base_name: OnceLock::new(),
         }
     }
 
@@ -115,7 +121,8 @@ impl UdmReader {
             nested_levels: OnceLock::new(),
             procedure_flags: OnceLock::new(),
             main_flags: OnceLock::new(),
-            root_collections: OnceLock::new(),
+            root_collections: Arc::new(RwLock::new(BTreeMap::new())),
+            knowledge_base_name: OnceLock::new(),
         }
     }
 
@@ -337,10 +344,7 @@ impl UdmReader {
         let domain_type_id = resolver.object_type_id(ObjectKind::Domain).ok();
         let domain_of = |id: i32| domain_type_id.and_then(|ty| self.domain_type(ty, id, &targets));
         let level_of = |id: i32| self.nested_level(id, &targets, &resolver);
-        let collection_of = |id: i32| {
-            self.root_collections(&targets, &resolver)
-                .map(|roots| roots.get(&id).cloned())
-        };
+        let collection_of = |id: i32| self.root_collection_of(id, &targets, &resolver);
         let lookup = VariablesLookup {
             sdt_type,
             domain_type: domain_type_id,

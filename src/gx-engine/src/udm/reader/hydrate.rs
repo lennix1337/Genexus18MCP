@@ -126,10 +126,7 @@ impl UdmReader {
         let domain_type_id = resolver.object_type_id(ObjectKind::Domain).ok();
         let domain_of = |id: i32| domain_type_id.and_then(|ty| self.domain_type(ty, id, targets));
         let level_of = |id: i32| self.nested_level(id, targets, resolver);
-        let collection_of = |id: i32| {
-            self.root_collections(targets, resolver)
-                .map(|roots| roots.get(&id).cloned())
-        };
+        let collection_of = |id: i32| self.root_collection_of(id, targets, resolver);
         let lookup = VariablesLookup {
             sdt_type,
             domain_type: domain_type_id,

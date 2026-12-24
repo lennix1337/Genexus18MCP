@@ -494,7 +494,7 @@ fn primitive_procedure_reads_do_not_scan_unrelated_sdt_roots() {
             }
         }
         assert!(
-            reader.root_collections.get().is_none(),
+            reader.root_collections.read().unwrap().is_empty(),
             "mode {mode} scanned every SDT for primitive variables"
         );
     }
@@ -1003,5 +1003,716 @@ fn read_catalog_rejects_invalid_catalog_via_validate() {
     assert!(
         err.starts_with("Catalog validation failed: ") && err.contains("contains a NUL byte"),
         "unexpected error: {err}"
+    );
+}
+
+#[derive(Clone)]
+struct SdtFixtureSpec {
+    entity_id: i32,
+    name: String,
+    collection_root: bool,
+    item_name: Option<String>,
+    external_namespace: Option<String>,
+    /// Number of child items under the root level (total nodes = 1 root level + item_count).
+    item_count: usize,
+    /// Optional nested level with one item inside it.
+    include_nested_level: bool,
+    /// Optional colliding item ID equal to root level ID.
+    duplicate_root_node_id: bool,
+}
+
+/// Builds a live `UdmClient` backed by an in-memory SQL hook containing 1 Procedure referencing
+/// `target_sdt` plus `extra_sdts`, supporting `SDT`, `SDTStructure`, `SDTLevelEntity`,
+/// `SDTItemEntity`, `Variables`, `Source`, `ExternalNamespace`, KB root name, `prefetch_model_parts`,
+/// and `prefetch_keys`, while recording every SQL statement executed.
+fn live_sdt_sql_capture_fixture(
+    proc_name: &str,
+    proc_id: i32,
+    referenced_sdt_id: i32,
+    sdts: Vec<SdtFixtureSpec>,
+    kb_name: Option<&str>,
+) -> (Arc<UdmClient>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let captured_hook = Arc::clone(&captured);
+
+    let entity_types_raw = InMemoryDatabase::new()
+        .entity_types
+        .iter()
+        .map(|et| format!("{}\t{}\t{}", et.entity_type_id, et.name, et.namespace))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut active_objects: Vec<(i32, i32, i32, String)> = Vec::new();
+    let mut comp_rows: Vec<(i32, i32, i32, i32, i32, i32)> = Vec::new();
+    // (entity_type, entity_id, version_id, data_blob, properties_opt)
+    let mut ev_rows: Vec<(i32, i32, i32, Vec<u8>, Option<String>)> = Vec::new();
+    let mut cross_refs: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
+
+    // KB root entity (EntityType 9, EntityId 1, Version 1) for knowledge_base_name fallback.
+    if let Some(name) = kb_name {
+        let props = format!(
+            "<Properties><Property><Name>Name</Name><Value>{name}</Value></Property></Properties>"
+        );
+        ev_rows.push((9, 1, 1, Vec::new(), Some(props)));
+    }
+
+    // Target Procedure (EntityType 38) with SOURCE (100) and VARIABLES (105) referencing referenced_sdt_id.
+    active_objects.push((38, proc_id, 1, proc_name.to_string()));
+    let proc_source_id = proc_id * 100 + 1;
+    let proc_vars_id = proc_id * 100 + 2;
+    let source_blob = encode_blob(&build_token_data_list("&Item = new()"), true).unwrap();
+    let vars_xml = format!(
+        "<Variables><Variable Id=\"1\" Name=\"Item\"><Properties><Property><Name>Name</Name><Value>Item</Value></Property><Property><Name>OBJ_TYPE</Name><Value>id_OTYPE_VAR</Value></Property><Property><Name>ATTCUSTOMTYPE</Name><Value>&lt;AttCustomType&gt;&lt;DataType&gt;254&lt;/DataType&gt;&lt;Guid&gt;&amp;lt;StructureTypeReference&amp;gt;&amp;lt;Type&amp;gt;447527b5-9210-4523-898b-5dccb17be60a&amp;lt;/Type&amp;gt;&amp;lt;Id&amp;gt;{referenced_sdt_id}&amp;lt;/Id&amp;gt;&amp;lt;/StructureTypeReference&amp;gt;&lt;/Guid&gt;&lt;/AttCustomType&gt;</Value></Property></Properties></Variable></Variables>"
+    );
+    let vars_blob = encode_blob(&vars_xml, false).unwrap();
+    comp_rows.push((38, proc_id, 1, 100, proc_source_id, 1));
+    comp_rows.push((38, proc_id, 1, 105, proc_vars_id, 1));
+    ev_rows.push((100, proc_source_id, 1, source_blob, None));
+    ev_rows.push((105, proc_vars_id, 1, vars_blob, None));
+    cross_refs.push((38, proc_id, 40, referenced_sdt_id, 2));
+
+    // SDTs (EntityType 40) with SDTStructure (103), root SDTLevelEntity (151), and SDTItemEntity (152).
+    for sdt in &sdts {
+        active_objects.push((40, sdt.entity_id, 1, sdt.name.clone()));
+        let sdt_props = sdt.external_namespace.as_ref().map(|ns| {
+            format!(
+                "<Properties><Property><Name>ExternalNamespace</Name><Value>{ns}</Value></Property></Properties>"
+            )
+        });
+        ev_rows.push((40, sdt.entity_id, 1, Vec::new(), sdt_props));
+
+        let struct_id = sdt.entity_id * 1000 + 1;
+        comp_rows.push((40, sdt.entity_id, 1, 103, struct_id, 1));
+
+        let root_level_id = sdt.entity_id * 1000 + 10;
+        let mut root_props = format!(
+            "<Properties><Property><Name>Name</Name><Value>{}</Value></Property>",
+            sdt.name
+        );
+        if sdt.collection_root {
+            root_props
+                .push_str("<Property><Name>AttCollection</Name><Value>True</Value></Property>");
+            if let Some(item_name) = &sdt.item_name {
+                root_props.push_str(&format!(
+                    "<Property><Name>idCollectionItemName</Name><Value>{item_name}</Value></Property>"
+                ));
+            }
+        }
+        root_props.push_str("</Properties>");
+        comp_rows.push((103, struct_id, 1, 151, root_level_id, 1));
+        ev_rows.push((151, root_level_id, 1, Vec::new(), Some(root_props)));
+
+        let mut structure_xml = format!("<Level Id=\"{root_level_id}\">");
+        for idx in 0..sdt.item_count {
+            let item_id = root_level_id + 1 + (idx as i32);
+            let item_props = format!(
+                "<Properties><Property><Name>Name</Name><Value>Field{idx}</Value></Property><Property><Name>ATTCUSTOMTYPE</Name><Value>&lt;AttCustomType&gt;&lt;DataType&gt;5&lt;/DataType&gt;&lt;/AttCustomType&gt;</Value></Property><Property><Name>Length</Name><Value>20</Value></Property></Properties>"
+            );
+            comp_rows.push((103, struct_id, 1, 152, item_id, 1));
+            ev_rows.push((152, item_id, 1, Vec::new(), Some(item_props)));
+            structure_xml.push_str(&format!("<Item Id=\"{item_id}\" />"));
+        }
+        if sdt.include_nested_level {
+            let nested_level_id = root_level_id + 500;
+            let nested_item_id = root_level_id + 501;
+            let nested_level_props = "<Properties><Property><Name>Name</Name><Value>Child</Value></Property></Properties>".to_string();
+            let nested_item_props = "<Properties><Property><Name>Name</Name><Value>SubField</Value></Property><Property><Name>ATTCUSTOMTYPE</Name><Value>&lt;AttCustomType&gt;&lt;DataType&gt;5&lt;/DataType&gt;&lt;/AttCustomType&gt;</Value></Property><Property><Name>Length</Name><Value>10</Value></Property></Properties>".to_string();
+            comp_rows.push((103, struct_id, 1, 151, nested_level_id, 1));
+            ev_rows.push((
+                151,
+                nested_level_id,
+                1,
+                Vec::new(),
+                Some(nested_level_props),
+            ));
+            comp_rows.push((103, struct_id, 1, 152, nested_item_id, 1));
+            ev_rows.push((152, nested_item_id, 1, Vec::new(), Some(nested_item_props)));
+            structure_xml.push_str(&format!(
+                "<Level Id=\"{nested_level_id}\"><Item Id=\"{nested_item_id}\" /></Level>"
+            ));
+        }
+        if sdt.duplicate_root_node_id {
+            comp_rows.push((103, struct_id, 1, 152, root_level_id, 1));
+            ev_rows.push((
+                152,
+                root_level_id,
+                1,
+                Vec::new(),
+                Some("<Properties><Property><Name>Name</Name><Value>Dup</Value></Property></Properties>".into()),
+            ));
+        }
+        structure_xml.push_str("</Level>");
+        let structure_blob = encode_blob(&structure_xml, false).unwrap();
+        ev_rows.push((103, struct_id, 1, structure_blob, None));
+    }
+
+    let active_objects_raw = active_objects
+        .iter()
+        .map(|(ty, id, ver, name)| format!("{ty}\t{id}\t{ver}\t{name}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let active_key_set: std::collections::HashSet<(i32, i32, i32)> = active_objects
+        .iter()
+        .map(|(ty, id, ver, _)| (*ty, *id, *ver))
+        .collect();
+    let first_level_comp_targets: std::collections::HashSet<(i32, i32, i32)> = comp_rows
+        .iter()
+        .filter(|(ct, ci, cv, _, _, _)| active_key_set.contains(&(*ct, *ci, *cv)))
+        .map(|(_, _, _, pt, pi, pv)| (*pt, *pi, *pv))
+        .collect();
+
+    let format_payload = |blob: &[u8], props: &Option<String>| -> String {
+        let (prop_len, prop_hex) = match props {
+            Some(p) => (p.len(), hex_upper(p.as_bytes())),
+            None => (0, String::new()),
+        };
+        format!(
+            "{}\t{}\t{prop_len}\t{prop_hex}",
+            blob.len(),
+            hex_upper(blob)
+        )
+    };
+
+    let client = UdmClient::from_connection_info(live_test_connection_info()).with_live_sql_hook(
+        move |sql| {
+            captured_hook.lock().unwrap().push(sql.to_string());
+            if sql.contains("FROM EntityType") {
+                return Ok(entity_types_raw.clone());
+            }
+            if sql.contains("FROM ModelEntityVersion") && sql.contains("EntityGuid") {
+                return Ok(String::new());
+            }
+            if sql.contains("FROM ModelEntityVersion") && sql.contains("ModelEntityVersionName") {
+                return Ok(active_objects_raw.clone());
+            }
+            if sql.contains(
+                "SELECT EntityVersionId FROM EntityVersion WHERE EntityTypeId = 9 AND EntityId = 1",
+            ) {
+                if ev_rows.iter().any(|(t, i, _, _, _)| *t == 9 && *i == 1) {
+                    return Ok("1".to_string());
+                }
+                return Ok(String::new());
+            }
+            if sql.contains("FROM EntityVersion") && sql.contains("EntityVersionData") {
+                if sql.contains("JOIN (VALUES ") {
+                    let mut out = Vec::new();
+                    for (pt, pi, pv, blob, props) in &ev_rows {
+                        if sql.contains(&format!("({pt}, {pi}, {pv})")) {
+                            out.push(format!("{pt}\t{pi}\t{pv}\t{}", format_payload(blob, props)));
+                        }
+                    }
+                    return Ok(out.join("\n"));
+                }
+                if sql.contains("e.EntityId % ") {
+                    // prefetch_model_parts sharded first-level read
+                    let shard_suffix = sql.rsplit(" = ").next().unwrap_or("0").trim();
+                    let shard: i32 = shard_suffix.parse().unwrap_or(0);
+                    let mut out = Vec::new();
+                    for (pt, pi, pv, blob, props) in &ev_rows {
+                        let is_first_level = active_key_set.contains(&(*pt, *pi, *pv))
+                            || first_level_comp_targets.contains(&(*pt, *pi, *pv));
+                        if is_first_level && (*pi % 4 == shard) {
+                            out.push(format!("{pt}\t{pi}\t{pv}\t{}", format_payload(blob, props)));
+                        }
+                    }
+                    return Ok(out.join("\n"));
+                }
+                let mut out = Vec::new();
+                for (pt, pi, pv, blob, props) in &ev_rows {
+                    if sql.contains(&format!("EntityTypeId = {pt}"))
+                        && sql.contains(&format!("EntityId = {pi}"))
+                        && sql.contains(&format!("EntityVersionId = {pv}"))
+                    {
+                        out.push(format!("PRESENT\t{}", format_payload(blob, props)));
+                    }
+                }
+                return Ok(out.join("\n"));
+            }
+            if sql.contains("FROM EntityVersionComposition") {
+                if sql.contains("JOIN (VALUES ") {
+                    let mut out = Vec::new();
+                    for &(ct, ci, cv, pt, pi, pv) in &comp_rows {
+                        if sql.contains(&format!("({ct}, {ci}, {cv})")) {
+                            out.push(format!("{ct}\t{ci}\t{cv}\t{pt}\t{pi}\t{pv}"));
+                        }
+                    }
+                    return Ok(out.join("\n"));
+                }
+                if sql.contains("JOIN ModelEntityVersion m") {
+                    let mut out = Vec::new();
+                    for &(ct, ci, cv, pt, pi, pv) in &comp_rows {
+                        if active_key_set.contains(&(ct, ci, cv)) {
+                            out.push(format!("{ct}\t{ci}\t{cv}\t{pt}\t{pi}\t{pv}"));
+                        }
+                    }
+                    return Ok(out.join("\n"));
+                }
+                let mut out = Vec::new();
+                for &(ct, ci, cv, pt, pi, pv) in &comp_rows {
+                    if sql.contains(&format!("CompoundEntityTypeId = {ct}"))
+                        && sql.contains(&format!("CompoundEntityId = {ci}"))
+                        && sql.contains(&format!("CompoundEntityVersionId = {cv}"))
+                    {
+                        out.push(format!("{pt}\t{pi}\t{pv}"));
+                    }
+                }
+                return Ok(out.join("\n"));
+            }
+            if sql.contains("FROM ModelCrossReference") {
+                if sql.contains("JOIN (VALUES ") {
+                    let pairs = parse_values_pairs(sql);
+                    let mut out = Vec::new();
+                    for &(ft, fi, tt, ti, rt) in &cross_refs {
+                        if pairs.contains(&(ft, fi)) {
+                            out.push(format!("{ft}\t{fi}\t{tt}\t{ti}\t{rt}"));
+                        }
+                    }
+                    return Ok(out.join("\n"));
+                }
+                let out = cross_refs
+                    .iter()
+                    .map(|&(ft, fi, tt, ti, rt)| format!("{ft}\t{fi}\t{tt}\t{ti}\t{rt}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Ok(out);
+            }
+            Ok(String::new())
+        },
+    );
+
+    (Arc::new(client), captured)
+}
+
+fn make_sdt_catalog_fixture(
+    unrelated_count: usize,
+    items_per_sdt: usize,
+    target_collection_root: bool,
+) -> (Arc<UdmClient>, Arc<std::sync::Mutex<Vec<String>>>, Vec<i32>) {
+    let mut sdts = Vec::with_capacity(unrelated_count + 1);
+    sdts.push(SdtFixtureSpec {
+        entity_id: 200,
+        name: "TargetSdt".to_string(),
+        collection_root: target_collection_root,
+        item_name: target_collection_root.then(|| "TargetItem".to_string()),
+        external_namespace: target_collection_root.then(|| "CustomNs".to_string()),
+        item_count: items_per_sdt,
+        include_nested_level: false,
+        duplicate_root_node_id: false,
+    });
+    let mut unrelated_ids = Vec::with_capacity(unrelated_count);
+    for idx in 0..unrelated_count {
+        let id = 300 + (idx as i32);
+        unrelated_ids.push(id);
+        sdts.push(SdtFixtureSpec {
+            entity_id: id,
+            name: format!("UnrelatedSdt{idx}"),
+            collection_root: idx % 2 == 0,
+            item_name: Some(format!("UnrelatedItem{idx}")),
+            external_namespace: None,
+            item_count: items_per_sdt,
+            include_nested_level: false,
+            duplicate_root_node_id: false,
+        });
+    }
+    let (client, captured) =
+        live_sdt_sql_capture_fixture("PTarget", 100, 200, sdts, Some("TestKB"));
+    (client, captured, unrelated_ids)
+}
+
+#[test]
+fn scoped_sdt_reads_touch_only_referenced_sdt_and_zero_unrelated_sdts() {
+    // 1 Procedure referencing 1 SDT (id=200) + 20 unrelated SDTs averaging 10 nodes each (1 root + 9 items).
+    let (client_load, cap_load, unrelated_ids) = make_sdt_catalog_fixture(20, 9, true);
+    let reader_load = UdmReader::new(Arc::clone(&client_load));
+    let loaded = reader_load
+        .load_object_by_name("PTarget", None)
+        .expect("load_object_by_name")
+        .expect("PTarget exists");
+    assert!(
+        loaded.object.refusal.is_none(),
+        "{:?}",
+        loaded.object.refusal
+    );
+    let load_sql = cap_load.lock().unwrap().clone();
+    let is_entity_version_query = |s: &&String| {
+        s.contains("FROM EntityVersion ") && !s.contains("FROM EntityVersionComposition")
+    };
+    let load_ev_count = load_sql.iter().filter(is_entity_version_query).count();
+
+    let (client_closure, cap_closure, _) = make_sdt_catalog_fixture(20, 9, true);
+    let reader_closure = UdmReader::new(Arc::clone(&client_closure));
+    let (_, closure_objs) = reader_closure
+        .read_closure_by_name("PTarget")
+        .expect("read_closure_by_name")
+        .expect("PTarget exists");
+    assert_eq!(closure_objs.len(), 2);
+    assert!(
+        closure_objs.iter().all(|o| o.refusal.is_none()),
+        "{:?}",
+        closure_objs
+            .iter()
+            .map(|o| (&o.name, &o.refusal))
+            .collect::<Vec<_>>()
+    );
+    let closure_sql = cap_closure.lock().unwrap().clone();
+    let closure_ev_count = closure_sql.iter().filter(is_entity_version_query).count();
+
+    let (client_all, cap_all, _) = make_sdt_catalog_fixture(20, 9, true);
+    let reader_all = UdmReader::new(Arc::clone(&client_all));
+    let all_objs = reader_all.read_all_objects().expect("read_all_objects");
+    assert_eq!(all_objs.len(), 22);
+    assert!(
+        all_objs.iter().all(|o| o.refusal.is_none()),
+        "{:?}",
+        all_objs
+            .iter()
+            .map(|o| (&o.name, &o.refusal))
+            .collect::<Vec<_>>()
+    );
+    let all_sql = cap_all.lock().unwrap().clone();
+    let all_ev_count = all_sql.iter().filter(is_entity_version_query).count();
+
+    eprintln!(
+        "SQL_COUNTS_20_SDTS: load_total={} load_ev={} closure_total={} closure_ev={} all_total={} all_ev={}",
+        load_sql.len(),
+        load_ev_count,
+        closure_sql.len(),
+        closure_ev_count,
+        all_sql.len(),
+        all_ev_count
+    );
+
+    // Zero SQL statements may reference any unrelated SDT entity ID during load_object_by_name or read_closure_by_name.
+    for unrelated_id in &unrelated_ids {
+        let struct_id = unrelated_id * 1000 + 1;
+        let root_level_id = unrelated_id * 1000 + 10;
+        for (label, queries) in [
+            ("load_object_by_name", &load_sql),
+            ("read_closure_by_name", &closure_sql),
+        ] {
+            for sql in queries {
+                assert!(
+                    !sql.contains(&format!("EntityId = {unrelated_id}"))
+                        && !sql.contains(&format!("CompoundEntityId = {unrelated_id}"))
+                        && !sql.contains(&format!("CompoundEntityId = {struct_id}"))
+                        && !sql.contains(&format!("EntityId = {struct_id}"))
+                        && !sql.contains(&format!("EntityId = {root_level_id}"))
+                        && !sql.contains(&format!("(40, {unrelated_id},")),
+                    "{label} touched unrelated SDT {unrelated_id} in SQL: {sql}"
+                );
+            }
+        }
+    }
+
+    assert!(
+        load_ev_count <= 6,
+        "expected O(1) EntityVersion queries for load_object_by_name, got {load_ev_count}"
+    );
+    assert!(
+        closure_ev_count <= 6,
+        "expected O(1) EntityVersion queries for read_closure_by_name, got {closure_ev_count}"
+    );
+    assert!(
+        all_ev_count <= 30,
+        "expected batched EntityVersion queries for read_all_objects, got {all_ev_count}"
+    );
+}
+
+#[test]
+fn root_collection_resolution_reads_only_root_level_node_and_zero_items_or_nested_levels() {
+    let target_sdt = SdtFixtureSpec {
+        entity_id: 200,
+        name: "TargetSdt".to_string(),
+        collection_root: true,
+        item_name: Some("TargetItem".to_string()),
+        external_namespace: Some("CustomNs".to_string()),
+        item_count: 5,
+        include_nested_level: true,
+        duplicate_root_node_id: false,
+    };
+    let (client, captured) =
+        live_sdt_sql_capture_fixture("PTarget", 100, 200, vec![target_sdt], Some("TestKB"));
+    let reader = UdmReader::new(Arc::clone(&client));
+    let loaded = reader
+        .load_object_by_name("PTarget", None)
+        .expect("load_object_by_name")
+        .expect("PTarget exists");
+    assert!(
+        loaded.object.refusal.is_none(),
+        "{:?}",
+        loaded.object.refusal
+    );
+    let vars_part = loaded
+        .object
+        .source_parts
+        .iter()
+        .find(|p| p.name == "VARIABLES")
+        .expect("VARIABLES part");
+    assert!(
+        vars_part.source.contains("TargetSdt_TargetItem") && vars_part.source.contains("CustomNs"),
+        "expected collection root TargetSdt_TargetItem in CustomNs, got: {}",
+        vars_part.source
+    );
+
+    let queries = captured.lock().unwrap().clone();
+    let root_level_id = 200 * 1000 + 10;
+    let nested_level_id = root_level_id + 500;
+    let nested_item_id = root_level_id + 501;
+    for sql in &queries {
+        if !sql.contains("FROM EntityVersion") {
+            continue;
+        }
+        assert!(
+            !sql.contains("EntityTypeId = 152"),
+            "root-collection check must issue zero SDTItemEntity queries: {sql}"
+        );
+        assert!(
+            !sql.contains(&format!("EntityId = {nested_level_id}"))
+                && !sql.contains(&format!("EntityId = {nested_item_id}")),
+            "root-collection check must issue zero nested level/item queries: {sql}"
+        );
+        for idx in 0..5 {
+            let item_id = root_level_id + 1 + idx;
+            assert!(
+                !sql.contains(&format!("EntityId = {item_id}")),
+                "root-collection check must issue zero item {item_id} queries: {sql}"
+            );
+        }
+    }
+    assert!(
+        queries.iter().any(|s| s.contains("FROM EntityVersion")
+            && s.contains(&format!("EntityId = {root_level_id}"))),
+        "expected single root level EntityVersion query for {root_level_id}"
+    );
+}
+
+#[test]
+fn held_sdt_structure_batches_ten_nodes_into_one_values_query() {
+    // 1 root level + 9 items = 10 nodes.
+    let target_sdt = SdtFixtureSpec {
+        entity_id: 200,
+        name: "TenNodeSdt".to_string(),
+        collection_root: false,
+        item_name: None,
+        external_namespace: None,
+        item_count: 9,
+        include_nested_level: false,
+        duplicate_root_node_id: false,
+    };
+    let (client, captured) =
+        live_sdt_sql_capture_fixture("PTarget", 100, 200, vec![target_sdt], Some("TestKB"));
+    let reader = UdmReader::new(Arc::clone(&client));
+    let loaded = reader
+        .load_object_by_name("TenNodeSdt", None)
+        .expect("load_object_by_name")
+        .expect("TenNodeSdt exists");
+    assert!(
+        loaded.object.refusal.is_none(),
+        "{:?}",
+        loaded.object.refusal
+    );
+    assert!(
+        loaded
+            .object
+            .source_parts
+            .iter()
+            .any(|p| p.name == "STRUCTURE" && p.source.contains("Field8")),
+        "expected decoded STRUCTURE with all 9 fields"
+    );
+
+    let queries = captured.lock().unwrap().clone();
+    let node_values_queries: Vec<&String> = queries
+        .iter()
+        .filter(|s| {
+            s.contains("FROM EntityVersion")
+                && s.contains("JOIN (VALUES ")
+                && (s.contains("(151, ") || s.contains("(152, "))
+        })
+        .collect();
+    let node_sequential_queries: Vec<&String> = queries
+        .iter()
+        .filter(|s| {
+            s.contains("FROM EntityVersion")
+                && !s.contains("JOIN (VALUES ")
+                && (s.contains("EntityTypeId = 151") || s.contains("EntityTypeId = 152"))
+        })
+        .collect();
+
+    assert_eq!(
+        node_values_queries.len(),
+        1,
+        "expected exactly one set-based VALUES query for 10 SDT nodes, got: {node_values_queries:?}"
+    );
+    assert_eq!(
+        node_sequential_queries.len(),
+        0,
+        "expected zero sequential SDT node EntityVersion queries, got: {node_sequential_queries:?}"
+    );
+}
+
+#[test]
+fn duplicate_sdt_node_ids_are_skipped_without_extra_node_queries() {
+    let dup_sdt = SdtFixtureSpec {
+        entity_id: 200,
+        name: "DupSdt".to_string(),
+        collection_root: true,
+        item_name: Some("DupItem".to_string()),
+        external_namespace: Some("CustomNs".to_string()),
+        item_count: 3,
+        include_nested_level: false,
+        duplicate_root_node_id: true,
+    };
+    let (client, captured) =
+        live_sdt_sql_capture_fixture("PTarget", 100, 200, vec![dup_sdt], Some("TestKB"));
+    let reader = UdmReader::new(Arc::clone(&client));
+    let loaded = reader
+        .load_object_by_name("PTarget", None)
+        .expect("load_object_by_name")
+        .expect("PTarget exists");
+    // A colliding node ID means root_collection_of skips it (caches None), so PTarget sees DupSdt as a record, not a collection.
+    assert!(
+        loaded.object.refusal.is_none(),
+        "{:?}",
+        loaded.object.refusal
+    );
+    let vars_part = loaded
+        .object
+        .source_parts
+        .iter()
+        .find(|p| p.name == "VARIABLES")
+        .expect("VARIABLES part");
+    assert!(
+        !vars_part.source.contains("DupSdt_DupItem"),
+        "colliding SDT must not be indexed as collection root: {}",
+        vars_part.source
+    );
+    let queries = captured.lock().unwrap().clone();
+    assert!(
+        queries.iter().all(|s| !(s.contains("FROM EntityVersion")
+            && (s.contains("EntityTypeId = 151") || s.contains("EntityTypeId = 152")))),
+        "duplicate node ID detection must not issue SDT node EntityVersion queries: {queries:?}"
+    );
+}
+
+#[test]
+#[ignore = "benchmark: run explicitly with -- --ignored --nocapture"]
+fn benchmark_200_sdts_15_nodes_scoped_reads() {
+    let (client_load, cap_load, _) = make_sdt_catalog_fixture(199, 14, true);
+    let reader_load = UdmReader::new(Arc::clone(&client_load));
+    let t0 = std::time::Instant::now();
+    let loaded = reader_load
+        .load_object_by_name("PTarget", None)
+        .expect("load_object_by_name")
+        .expect("PTarget exists");
+    let load_elapsed = t0.elapsed();
+    assert!(loaded.object.refusal.is_none());
+    let load_queries = cap_load.lock().unwrap().len();
+    let load_ev_queries = cap_load
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.contains("FROM EntityVersion"))
+        .count();
+
+    let (client_closure, cap_closure, _) = make_sdt_catalog_fixture(199, 14, true);
+    let reader_closure = UdmReader::new(Arc::clone(&client_closure));
+    let t1 = std::time::Instant::now();
+    let (_, closure_objs) = reader_closure
+        .read_closure_by_name("PTarget")
+        .expect("read_closure_by_name")
+        .expect("PTarget exists");
+    let closure_elapsed = t1.elapsed();
+    assert_eq!(closure_objs.len(), 2);
+    let closure_queries = cap_closure.lock().unwrap().len();
+    let closure_ev_queries = cap_closure
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.contains("FROM EntityVersion"))
+        .count();
+
+    eprintln!(
+        "BENCH_200_SDTS_15_NODES: load_total_sql={} load_ev_sql={} load_ms={:.2} | closure_total_sql={} closure_ev_sql={} closure_ms={:.2}",
+        load_queries,
+        load_ev_queries,
+        load_elapsed.as_secs_f64() * 1000.0,
+        closure_queries,
+        closure_ev_queries,
+        closure_elapsed.as_secs_f64() * 1000.0
+    );
+}
+
+#[test]
+fn root_collection_lookup_propagates_database_errors_on_requested_sdt() {
+    let entity_types_raw = InMemoryDatabase::new()
+        .entity_types
+        .iter()
+        .map(|et| format!("{}\t{}\t{}", et.entity_type_id, et.name, et.namespace))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let active_objects_raw = "38\t100\t1\tPTarget\n40\t200\t1\tTargetSdt".to_string();
+    let source_blob = encode_blob(&build_token_data_list("&Item = new()"), true).unwrap();
+    let vars_xml = "<Variables><Variable Id=\"1\" Name=\"Item\"><Properties><Property><Name>Name</Name><Value>Item</Value></Property><Property><Name>OBJ_TYPE</Name><Value>id_OTYPE_VAR</Value></Property><Property><Name>ATTCUSTOMTYPE</Name><Value>&lt;AttCustomType&gt;&lt;DataType&gt;254&lt;/DataType&gt;&lt;Guid&gt;&amp;lt;StructureTypeReference&amp;gt;&amp;lt;Type&amp;gt;447527b5-9210-4523-898b-5dccb17be60a&amp;lt;/Type&amp;gt;&amp;lt;Id&amp;gt;200&amp;lt;/Id&amp;gt;&amp;lt;/StructureTypeReference&amp;gt;&lt;/Guid&gt;&lt;/AttCustomType&gt;</Value></Property></Properties></Variable></Variables>";
+    let vars_blob = encode_blob(vars_xml, false).unwrap();
+
+    let client = UdmClient::from_connection_info(live_test_connection_info()).with_live_sql_hook(
+        move |sql| {
+            if sql.contains("FROM EntityType") {
+                return Ok(entity_types_raw.clone());
+            }
+            if sql.contains("FROM ModelEntityVersion") && sql.contains("EntityGuid") {
+                return Ok(String::new());
+            }
+            if sql.contains("FROM ModelEntityVersion") && sql.contains("ModelEntityVersionName") {
+                return Ok(active_objects_raw.clone());
+            }
+            if sql.contains("FROM EntityVersionComposition") {
+                if sql.contains("CompoundEntityTypeId = 38")
+                    && sql.contains("CompoundEntityId = 100")
+                {
+                    return Ok("100\t10001\t1\n105\t10002\t1".to_string());
+                }
+                if sql.contains("CompoundEntityTypeId = 40")
+                    && sql.contains("CompoundEntityId = 200")
+                {
+                    return Err("simulated SQL transport failure on SDT composition".to_string());
+                }
+            }
+            if sql.contains("FROM EntityVersion") && sql.contains("EntityVersionData") {
+                if sql.contains("EntityTypeId = 100") && sql.contains("EntityId = 10001") {
+                    return Ok(format!(
+                        "PRESENT\t{}\t{}\t0\t",
+                        source_blob.len(),
+                        hex_upper(&source_blob)
+                    ));
+                }
+                if sql.contains("EntityTypeId = 105") && sql.contains("EntityId = 10002") {
+                    return Ok(format!(
+                        "PRESENT\t{}\t{}\t0\t",
+                        vars_blob.len(),
+                        hex_upper(&vars_blob)
+                    ));
+                }
+            }
+            Ok(String::new())
+        },
+    );
+    let reader = UdmReader::new(Arc::new(client));
+    let loaded = reader
+        .load_object_by_name("PTarget", None)
+        .expect("load_object_by_name returns refusal on VARIABLES")
+        .expect("PTarget exists");
+    let refusal = loaded
+        .object
+        .refusal
+        .as_deref()
+        .expect("DB transport failure must refuse VARIABLES instead of treating SDT as record");
+    assert!(
+        refusal.contains("simulated SQL transport failure on SDT composition"),
+        "unexpected refusal: {refusal}"
+    );
+    assert!(
+        reader.root_collections.read().unwrap().is_empty(),
+        "failed DB lookup must not cache None in root_collections"
     );
 }
