@@ -107,8 +107,8 @@ namespace GxMcp.Worker.Services
                             ["name"] = match.Name,
                             ["fullName"] = match.FullName,
                             ["assembly"] = match.Assembly.GetName().Name,
-                            ["methodCount"] = SafeCount(() => match.GetMethods(PublicFlags).Count(m => !m.IsSpecialName)),
-                            ["propertyCount"] = SafeCount(() => match.GetProperties(PublicFlags).Length)
+                            ["methodCount"] = SdkReflection.Safe(() => match.GetMethods(PublicFlags).Count(m => !m.IsSpecialName)),
+                            ["propertyCount"] = SdkReflection.Safe(() => match.GetProperties(PublicFlags).Length)
                         });
                     }
                 }
@@ -389,11 +389,6 @@ namespace GxMcp.Worker.Services
         }
 
         // (SafeTypeName moved to Helpers/SafeTypeName.cs, shared with SdkSurfaceProbe)
-
-        private static int SafeCount(Func<int> f)
-        {
-            try { return f(); } catch { return 0; }
-        }
 
         private static string Err(string msg, string hint)
         {

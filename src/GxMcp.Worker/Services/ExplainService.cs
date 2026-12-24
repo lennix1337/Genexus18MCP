@@ -102,9 +102,9 @@ namespace GxMcp.Worker.Services
                 var variables = BuildVariables(obj);
                 var (procCalls, trnCalls) = BuildCalls(obj, deep);
 
-                string objectType = SafeGet(() => obj.TypeDescriptor?.Name) ?? "Object";
+                string objectType = SdkReflection.Safe(() => obj.TypeDescriptor?.Name) ?? "Object";
                 string objectName = obj.Name ?? target;
-                string description = SafeGet(() => obj.Description) ?? string.Empty;
+                string description = SdkReflection.Safe(() => obj.Description) ?? string.Empty;
                 string purpose = BuildPurpose(objectType, objectName, description, parms);
 
                 DateTime lastModified = DateTime.MinValue;
@@ -192,14 +192,14 @@ namespace GxMcp.Worker.Services
                     try { targetObj = kb.DesignModel.Objects.Get(reference.To); } catch { }
                     if (targetObj == null) continue;
 
-                    string targetType = SafeGet(() => targetObj.TypeDescriptor?.Name) ?? "";
+                    string targetType = SdkReflection.Safe(() => targetObj.TypeDescriptor?.Name) ?? "";
                     string targetName = targetObj.Name ?? "";
                     if (string.IsNullOrEmpty(targetName)) continue;
 
                     var entry = new JObject
                     {
                         ["name"] = targetName,
-                        ["description"] = SafeGet(() => targetObj.Description) ?? string.Empty
+                        ["description"] = SdkReflection.Safe(() => targetObj.Description) ?? string.Empty
                     };
 
                     if (deep)
@@ -290,11 +290,6 @@ namespace GxMcp.Worker.Services
                 sb.Append(c);
             }
             return sb.ToString().ToLowerInvariant();
-        }
-
-        private static string SafeGet(Func<string> f)
-        {
-            try { return f(); } catch { return null; }
         }
     }
 }

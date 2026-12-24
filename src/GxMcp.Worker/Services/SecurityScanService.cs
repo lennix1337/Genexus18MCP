@@ -80,7 +80,7 @@ namespace GxMcp.Worker.Services
                     code: "SecurityScanCompleted",
                     result: new JObject
                     {
-                        ["planName"] = SafeStr(() => plan.Name),
+                        ["planName"] = SdkReflection.Safe(() => plan.Name),
                         ["errorCount"] = output.Errors.Count,
                         ["warningCount"] = output.Warnings.Count,
                         ["findings"] = output.ToJson(),
@@ -100,8 +100,6 @@ namespace GxMcp.Worker.Services
         }
 
 #if HAS_SECURITY_SCANNER
-        private static string SafeStr(Func<string> f) { try { return f(); } catch { return null; } }
-
         // <gxInstall>\Security\Commands holds the scanner's command plugins. Try GX_PATH env,
         // the default install path, then the process cwd (InitializeSdk sets it to gxPath).
         private static string ResolveCommandsFolder()

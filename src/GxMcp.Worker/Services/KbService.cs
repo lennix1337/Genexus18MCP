@@ -1826,12 +1826,12 @@ namespace GxMcp.Worker.Services
                 // Probe all of those representations independently.
                 object[] candidates =
                 {
-                    TryGet(() => (object)_kb.Environment?.TargetModel),
-                    TryGet(() => (object)_kb.DesignModel?.Environment?.TargetModel),
-                    TryGet(() => (object)_kb.ActiveModel),
-                    TryGet(() => (object)_kb.Environment),
-                    TryGet(() => (object)_kb.UserInterface?.ActiveEnvironment),
-                    TryGet(() => (object)_kb.DesignModel?.Environment)
+                    SdkReflection.Safe(() => (object)_kb.Environment?.TargetModel),
+                    SdkReflection.Safe(() => (object)_kb.DesignModel?.Environment?.TargetModel),
+                    SdkReflection.Safe(() => (object)_kb.ActiveModel),
+                    SdkReflection.Safe(() => (object)_kb.Environment),
+                    SdkReflection.Safe(() => (object)_kb.UserInterface?.ActiveEnvironment),
+                    SdkReflection.Safe(() => (object)_kb.DesignModel?.Environment)
                 };
                 foreach (var candidate in candidates)
                 {
@@ -1869,13 +1869,13 @@ namespace GxMcp.Worker.Services
 
                 object[] candidates =
                 {
-                    TryGet(() => (object)_kb.Environment),
-                    TryGet(() => (object)_kb.UserInterface?.ActiveEnvironment),
-                    TryGet(() => (object)_kb.DesignModel?.Environment),
-                    TryGet(() => (object)_kb.DesignModel?.Environment?.TargetModel),
-                    TryGet(() => (object)_kb.ActiveModel),
-                    TryGet(() => (object)_kb.Environment?.TargetModel),
-                    TryGet(() => (object)_kb.Environment?.DesignModel)
+                    SdkReflection.Safe(() => (object)_kb.Environment),
+                    SdkReflection.Safe(() => (object)_kb.UserInterface?.ActiveEnvironment),
+                    SdkReflection.Safe(() => (object)_kb.DesignModel?.Environment),
+                    SdkReflection.Safe(() => (object)_kb.DesignModel?.Environment?.TargetModel),
+                    SdkReflection.Safe(() => (object)_kb.ActiveModel),
+                    SdkReflection.Safe(() => (object)_kb.Environment?.TargetModel),
+                    SdkReflection.Safe(() => (object)_kb.Environment?.DesignModel)
                 };
                 string activeName = GetActiveEnvironment();
                 List<string> environmentRoots;
@@ -1923,11 +1923,11 @@ namespace GxMcp.Worker.Services
             lock (_kbLock)
             {
                 if (_kb == null) return null;
-                var targetModel = TryGet(() => (object)_kb.DesignModel?.Environment?.TargetModel) as KBModel;
+                var targetModel = SdkReflection.Safe(() => (object)_kb.DesignModel?.Environment?.TargetModel) as KBModel;
                 var generators = new List<object>();
                 if (targetModel != null)
                 {
-                    generators.Add(TryGet(() => (object)((dynamic)(targetModel.GetAs<GxModel>() ?? new GxModel(targetModel))).Generator));
+                    generators.Add(SdkReflection.Safe(() => (object)((dynamic)(targetModel.GetAs<GxModel>() ?? new GxModel(targetModel))).Generator));
                     try
                     {
                         foreach (var p in targetModel.Parts)
@@ -2431,7 +2431,7 @@ namespace GxMcp.Worker.Services
                 {
                     try
                     {
-                        var designEnv = TryGet(() => (object)_kb.DesignModel?.Environment);
+                        var designEnv = SdkReflection.Safe(() => (object)_kb.DesignModel?.Environment);
                         if (designEnv != null)
                         {
                             var prop = designEnv.GetType().GetProperty("TargetModel", BindingFlags.Public | BindingFlags.Instance);
@@ -2439,7 +2439,7 @@ namespace GxMcp.Worker.Services
                             try { designEnv.GetType().GetProperty("Name", BindingFlags.Public | BindingFlags.Instance)?.SetValue(designEnv, TryGetEnvironmentName(targetModel), null); } catch { }
                         }
 
-                        var kbEnv = TryGet(() => (object)_kb.Environment);
+                        var kbEnv = SdkReflection.Safe(() => (object)_kb.Environment);
                         if (kbEnv != null)
                         {
                             var prop = kbEnv.GetType().GetProperty("TargetModel", BindingFlags.Public | BindingFlags.Instance);
@@ -2453,7 +2453,7 @@ namespace GxMcp.Worker.Services
                             if (user != null)
                             {
                                 dynamic dynTarget = targetModel;
-                                dynamic dynDesign = TryGet(() => dynTarget.GetDesignModel()) ?? _kb.DesignModel;
+                                dynamic dynDesign = SdkReflection.Safe<object>(() => dynTarget.GetDesignModel()) ?? _kb.DesignModel;
                                 user.SetTargetModel(dynDesign, targetModel);
                                 user.Save();
                             }
@@ -2547,11 +2547,6 @@ namespace GxMcp.Worker.Services
             if (property == null || !property.CanWrite)
                 throw new MissingMemberException(task.GetType().FullName, name);
             property.SetValue(task, value, null);
-        }
-
-        private static object TryGet(Func<object> getter)
-        {
-            try { return getter(); } catch { return null; }
         }
 
         private static string TryGetEnvironmentName(object candidate)

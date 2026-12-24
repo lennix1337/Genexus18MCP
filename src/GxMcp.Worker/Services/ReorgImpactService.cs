@@ -356,8 +356,8 @@ namespace GxMcp.Worker.Services
 
             var entry = new JObject
             {
-                ["tableName"] = table != null ? table.Name : (SafeString(() => (string)level.Name) ?? "?"),
-                ["level"] = SafeString(() => (string)level.Name) ?? "",
+                ["tableName"] = table != null ? table.Name : (SdkReflection.Safe(() => (string)level.Name) ?? "?"),
+                ["level"] = SdkReflection.Safe(() => (string)level.Name) ?? "",
                 ["columns"] = after,
                 ["changes"] = DiffColumns(before, after),
                 ["indexes"] = table != null ? ReadIndexes(table) : new JArray()
@@ -427,7 +427,7 @@ namespace GxMcp.Worker.Services
                 foreach (dynamic attr in level.Attributes)
                 {
                     var col = new JObject();
-                    col["name"] = SafeString(() => (string)attr.Name) ?? "";
+                    col["name"] = SdkReflection.Safe(() => (string)attr.Name) ?? "";
                     try { col["isKey"] = (bool)attr.IsKey; } catch { col["isKey"] = false; }
 
                     string typeName = null;
@@ -522,7 +522,7 @@ namespace GxMcp.Worker.Services
                                 attrs.Add(new JObject
                                 {
                                     ["name"] = m.Attribute != null ? m.Attribute.Name : m.Name,
-                                    ["isAscending"] = SafeBool(() => m.Order.ToString().Contains("Ascending"), true)
+                                    ["isAscending"] = SdkReflection.Safe<bool>(() => m.Order.ToString().Contains("Ascending"), true)
                                 });
                             }
                         }
@@ -859,7 +859,5 @@ namespace GxMcp.Worker.Services
             catch { return default; }
         }
         private static JToken Iso(DateTime d) => d == default ? (JToken)JValue.CreateNull() : d.ToUniversalTime().ToString("o");
-        private static string SafeString(Func<string> f) { try { return f(); } catch { return null; } }
-        private static bool SafeBool(Func<bool> f, bool fallback) { try { return f(); } catch { return fallback; } }
     }
 }

@@ -6,6 +6,7 @@ using System.Reflection;
 using Artech.Architecture.Common.Helpers;
 using Artech.Architecture.Common.Objects;
 using Artech.Architecture.Common.Services;
+using GxMcp.Worker.Helpers;
 using GxMcp.Worker.Models;
 using Newtonsoft.Json.Linq;
 
@@ -228,7 +229,7 @@ namespace GxMcp.Worker.Services
             {
                 frozen = KBVersion.GetAll(kbase)
                     .Where(IsFrozen)
-                    .OrderByDescending(v => SafeDate(() => v.LastUpdate))
+                    .OrderByDescending(v => SdkReflection.Safe(() => v.LastUpdate))
                     .ThenBy(v => v.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
                     .FirstOrDefault();
             }
@@ -284,7 +285,7 @@ namespace GxMcp.Worker.Services
             KBVersion parent;
             string err = ResolveOrActive(kbase, args?["parentVersion"]?.ToString(), out parent);
             if (err != null) return err;
-            string parentError = BranchParentError(SafeString(() => parent.Name), TryIsFrozen(parent));
+            string parentError = BranchParentError(SdkReflection.Safe(() => parent.Name), TryIsFrozen(parent));
             if (parentError != null) return parentError;
 
             try
@@ -478,8 +479,8 @@ namespace GxMcp.Worker.Services
             {
                 ["changeType"] = changeType,
                 ["name"] = obj.Name,
-                ["type"] = SafeString(() => obj.TypeDescriptor?.Name),
-                ["lastUpdate"] = SafeDate(() => obj.LastUpdate).ToUniversalTime().ToString("o"),
+                ["type"] = SdkReflection.Safe(() => obj.TypeDescriptor?.Name),
+                ["lastUpdate"] = SdkReflection.Safe(() => obj.LastUpdate).ToUniversalTime().ToString("o"),
                 ["identitySource"] = identity.StartsWith("guid:", StringComparison.OrdinalIgnoreCase) ? "guid" : "entityKey"
             };
             if (identity.StartsWith("guid:", StringComparison.OrdinalIgnoreCase))
@@ -524,7 +525,7 @@ namespace GxMcp.Worker.Services
             out bool changed)
         {
             changed = false;
-            if (!IsContentCandidate(SafeDate(() => baseline.LastUpdate), SafeDate(() => current.LastUpdate)))
+            if (!IsContentCandidate(SdkReflection.Safe(() => baseline.LastUpdate), SdkReflection.Safe(() => current.LastUpdate)))
                 return true;
 
             comparer = comparer ?? GxMcp.Worker.Helpers.SdkServiceResolver.Resolve<IComparerService>();
@@ -573,16 +574,6 @@ namespace GxMcp.Worker.Services
         private static bool IsFrozen(KBVersion version)
         {
             try { return version != null && version.IsFrozen; } catch { return false; }
-        }
-
-        private static DateTime SafeDate(Func<DateTime> getter)
-        {
-            try { return getter(); } catch { return DateTime.MinValue; }
-        }
-
-        private static string SafeString(Func<string> getter)
-        {
-            try { return getter(); } catch { return null; }
         }
 
         // ----- shared helpers -----
@@ -650,15 +641,15 @@ namespace GxMcp.Worker.Services
             var result = new JObject
             {
                 ["name"] = v.Name,
-                ["description"] = SafeStr(() => v.Description),
-                ["isFrozen"] = SafeBool(() => v.IsFrozen),
-                ["isBranch"] = SafeBool(() => v.IsBranch),
-                ["isTrunk"] = SafeBool(() => v.IsTrunk),
+                ["description"] = SdkReflection.Safe(() => v.Description),
+                ["isFrozen"] = SdkReflection.Safe(() => v.IsFrozen),
+                ["isBranch"] = SdkReflection.Safe(() => v.IsBranch),
+                ["isTrunk"] = SdkReflection.Safe(() => v.IsTrunk),
                 ["isActive"] = SafeSameVersion(v, active),
-                ["parent"] = SafeStr(() => v.Parent?.Name),
-                ["lastUpdate"] = SafeStr(() => v.LastUpdate.ToUniversalTime().ToString("o")),
+                ["parent"] = SdkReflection.Safe(() => v.Parent?.Name),
+                ["lastUpdate"] = SdkReflection.Safe(() => v.LastUpdate.ToUniversalTime().ToString("o")),
                 ["lastUpdateSource"] = "sdk:KBVersion.LastUpdate",
-                ["userName"] = SafeStr(() => v.UserName)
+                ["userName"] = SdkReflection.Safe(() => v.UserName)
             };
             AddCreationTimestampMetadata(result);
             return result;
@@ -672,16 +663,6 @@ namespace GxMcp.Worker.Services
             result["createdAtAvailable"] = false;
             result["createdAtSource"] = "unavailable:sdk-KBVersion";
             result["createdAtNote"] = "The GeneXus SDK does not expose a reliable creation timestamp for KB versions.";
-        }
-
-        private static string SafeStr(Func<string> f)
-        {
-            try { return f(); } catch { return null; }
-        }
-
-        private static bool SafeBool(Func<bool> f)
-        {
-            try { return f(); } catch { return false; }
         }
 
         private const string WorkerLogHint = "Check the worker log for details.";
