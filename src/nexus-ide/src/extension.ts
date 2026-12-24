@@ -20,7 +20,7 @@ import { CommandManager } from "./managers/CommandManager";
 import { ProviderManager } from "./managers/ProviderManager";
 import { McpDiscoveryManager } from "./managers/McpDiscoveryManager";
 import { SyncManager } from "./managers/SyncManager";
-import { GxUriParser } from "./utils/GxUriParser";
+import { GxUriParser, MirrorIndexEntry } from "./utils/GxUriParser";
 import { resolveGatewayHttpPort, tryReadGatewayConfig } from "./utils/GatewayConfig";
 import { Logger } from "./utils/Logger";
 import { 
@@ -69,22 +69,29 @@ function appendLifecycleLog(message: string): void {
   }
 }
 
-function isMirrorReadyForMount(shadowRoot: string): boolean {
-  if (!fs.existsSync(shadowRoot)) {
+export async function isMirrorReadyForMountAsync(
+  shadowRoot: string,
+  mirrorIndex?: readonly MirrorIndexEntry[],
+): Promise<boolean> {
+  if (mirrorIndex !== undefined) {
+    return mirrorIndex.length > 0;
+  }
+
+  try {
+    await fs.promises.access(shadowRoot);
+  } catch {
     return false;
   }
 
   const indexPath = path.join(shadowRoot, ".gx_index.json");
-  if (!fs.existsSync(indexPath)) {
-    return false;
-  }
-
   try {
-    const raw = fs.readFileSync(indexPath, "utf8");
+    const raw = await fs.promises.readFile(indexPath, "utf8");
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) && parsed.length > 0;
   } catch (e) {
-    Logger.warn(`[Nexus IDE] Mirror index at ${indexPath} is unreadable or corrupt: ${e}`);
+    if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      Logger.warn(`[Nexus IDE] Mirror index at ${indexPath} is unreadable or corrupt: ${e}`);
+    }
     return false;
   }
 }
@@ -290,9 +297,10 @@ async function mountMaterializedMirror(
   context: vscode.ExtensionContext,
   provider: GxFileSystemProvider,
   shadowRoot: string,
+  mirrorIndex?: readonly MirrorIndexEntry[],
 ): Promise<void> {
   if (!pendingMountPromise) {
-    pendingMountPromise = addKbFolder(context, 5, 2000, provider, shadowRoot)
+    pendingMountPromise = addKbFolder(context, 5, 2000, provider, shadowRoot, mirrorIndex)
       .finally(() => {
         pendingMountPromise = undefined;
       });
@@ -341,24 +349,21 @@ async function bootstrapKbExplorer(
             }
 
             await provider.initKb();
-            shadowService.consolidateLegacyMirrorFiles();
-
-            const shadowDirExists = fs.existsSync(shadowService.shadowRoot);
-            const mirrorReady =
-              shadowDirExists && shadowService.hasMaterializedWorkspace();
+            const mirrorIndex = await shadowService.consolidateLegacyMirrorFilesAsync();
+            const mirrorReady = await shadowService.hasMaterializedWorkspaceAsync(mirrorIndex);
 
             if (!forceRematerialize && mirrorReady) {
               reportBootstrapStatus("Existing mirror is valid. Refreshing Explorer views.", report);
               treeProvider.refresh();
               provider.clearDirCache();
-              await mountMaterializedMirror(context, provider, shadowService.shadowRoot);
+              await mountMaterializedMirror(context, provider, shadowService.shadowRoot, mirrorIndex);
               provider.warmMetadataAfterBootstrap();
               return;
             }
 
             provider.isWorkspaceHydrating = true;
             try {
-              shadowService.resetMirrorWorkspace();
+              await shadowService.resetMirrorWorkspaceAsync();
               reportBootstrapStatus("Mirror reset complete. Ensuring search index is ready...", report);
               await ensureSearchIndexReady(provider, report);
               reportBootstrapStatus("Materializing workspace mirror...", report);
@@ -375,7 +380,12 @@ async function bootstrapKbExplorer(
 
             treeProvider.refresh();
             provider.clearDirCache();
-            await mountMaterializedMirror(context, provider, shadowService.shadowRoot);
+            await mountMaterializedMirror(
+              context,
+              provider,
+              shadowService.shadowRoot,
+              GxUriParser.getMirrorIndexSnapshot(),
+            );
             provider.warmMetadataAfterBootstrap();
             vscode.window.setStatusBarMessage(
               "$(check) GeneXus: Mirror workspace ready",
@@ -537,10 +547,11 @@ export async function addKbFolder(
   delayMs = 2000,
   provider?: any,
   shadowRoot?: string,
+  mirrorIndex?: readonly MirrorIndexEntry[],
 ) {
   const folders = vscode.workspace.workspaceFolders || [];
   const targetShadowRoot = shadowRoot || activeShadowRoot || resolveShadowRootPath(context);
-  const mirrorReady = isMirrorReadyForMount(targetShadowRoot);
+  const mirrorReady = await isMirrorReadyForMountAsync(targetShadowRoot, mirrorIndex);
 
   if (!mirrorReady) {
     reportBootstrapStatus("Mirror is not ready for mount yet. Skipping workspace add.");
@@ -581,9 +592,7 @@ export async function addKbFolder(
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
-        if (!fs.existsSync(targetShadowRoot)) {
-          fs.mkdirSync(targetShadowRoot, { recursive: true });
-        }
+        await fs.promises.mkdir(targetShadowRoot, { recursive: true });
 
         reportBootstrapStatus(`Adding workspace folder: ${targetShadowRoot} on attempt ${attempt}`);
         vscode.workspace.updateWorkspaceFolders(folders.length, 0, {
@@ -758,7 +767,7 @@ function initializeExtension(
     }
     try {
       await provider.initKb();
-      if (!shadowService.hasMaterializedWorkspace()) {
+      if (!(await shadowService.hasMaterializedWorkspaceAsync())) {
         provider.isWorkspaceHydrating = true;
         await shadowService.materializeWorkspace(provider);
         provider.isWorkspaceHydrating = false;

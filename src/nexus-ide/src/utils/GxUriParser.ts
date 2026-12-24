@@ -116,6 +116,56 @@ export class GxUriParser {
     }
   }
 
+  static async loadMirrorIndexAsync(shadowRoot?: string): Promise<MirrorIndexEntry[]> {
+    const indexPath = this.getMirrorIndexPath(shadowRoot);
+    this.clearMirrorIndex();
+
+    if (!indexPath) {
+      return [];
+    }
+
+    let raw: string;
+    try {
+      raw = await fs.promises.readFile(indexPath, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return [];
+      }
+      Logger.warn(`[Nexus IDE] Mirror index at ${indexPath} is unreadable or corrupt: ${e}`);
+      this.clearMirrorIndex();
+      return [];
+    }
+
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+
+      const validEntries: MirrorIndexEntry[] = [];
+      for (const entry of parsed) {
+        if (
+          !entry ||
+          typeof entry.path !== "string" ||
+          typeof entry.type !== "string" ||
+          typeof entry.name !== "string" ||
+          typeof entry.part !== "string"
+        ) {
+          continue;
+        }
+
+        validEntries.push(entry);
+      }
+
+      this.replaceMirrorIndex(validEntries);
+      return validEntries;
+    } catch (e) {
+      Logger.warn(`[Nexus IDE] Mirror index at ${indexPath} is unreadable or corrupt: ${e}`);
+      this.clearMirrorIndex();
+      return [];
+    }
+  }
+
   static registerMirrorEntry(entry: MirrorIndexEntry) {
     const normalizedPath = this.normalizeRelativePath(entry.path);
     const normalizedPathKey = normalizedPath.toLowerCase();
