@@ -1,6 +1,8 @@
 //! Set-wise prefetch of a model parts, and the coverage that lets later reads answer from memory.
 
-use super::live_rows::{parse_live_int, parse_live_rows, part_payload_columns};
+use super::live_rows::{
+    parse_live_int, parse_live_rows, part_payload_columns, part_properties_columns,
+};
 use super::*;
 
 /// The identity a part row leads with: its entity type, entity and version.
@@ -252,6 +254,85 @@ impl UdmClient {
         bulk.compositions.extend(compounds);
         bulk.entity_versions.extend(version_keys);
         Ok(())
+    }
+
+    /// Reads `EntityVersionProperties` for the requested `(EntityTypeId, EntityId, EntityVersionId)`
+    /// keys without transferring `EntityVersionData` blobs.
+    ///
+    /// Keys already present in `storage.entity_versions` are answered directly from memory (zero SQL),
+    /// and keys covered as absent by `bulk.entity_versions` are skipped. Remaining live keys are
+    /// fetched in chunked `VALUES (t, i, v)` batches of at most 500 keys. Partial records are never
+    /// inserted into `storage.entity_versions` or `bulk.entity_versions`, so subsequent
+    /// `get_entity_version` callers still receive full `EntityVersionData`.
+    pub fn get_entity_version_properties_batch(
+        &self,
+        keys: &[EntityVersionKey],
+    ) -> Result<BTreeMap<EntityVersionKey, Option<String>>, String> {
+        let distinct = Self::distinct_keys(keys);
+        if distinct.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+
+        let mut results: BTreeMap<EntityVersionKey, Option<String>> = BTreeMap::new();
+        let mut missing: Vec<EntityVersionKey> = Vec::new();
+        {
+            let store = self
+                .storage
+                .read()
+                .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+            for key in distinct {
+                if let Some(rec) = store.entity_versions.get(&key) {
+                    results.insert(key, rec.properties.clone());
+                } else {
+                    missing.push(key);
+                }
+            }
+        }
+
+        if missing.is_empty() || self.connection_info.is_none() {
+            return Ok(results);
+        }
+
+        let uncached: Vec<(i32, i32, i32)> = {
+            let bulk = self
+                .bulk
+                .read()
+                .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+            missing
+                .into_iter()
+                .filter(|key| !bulk.entity_versions.contains(key))
+                .collect()
+        };
+        if uncached.is_empty() {
+            return Ok(results);
+        }
+
+        // A `VALUES` list takes at most 1000 rows; a chunk stays well below that.
+        const KEYS_PER_QUERY: usize = 500;
+        for chunk in uncached.chunks(KEYS_PER_QUERY) {
+            let values = Self::values_list(chunk);
+            let rows = self.read_part_properties(
+                false,
+                3,
+                |binary| {
+                    format!(
+                        "SET NOCOUNT ON; SELECT e.EntityTypeId, e.EntityId, e.EntityVersionId, {} FROM EntityVersion e JOIN (VALUES {values}) AS k(t, i, v) ON e.EntityTypeId = k.t AND e.EntityId = k.i AND e.EntityVersionId = k.v",
+                        part_properties_columns("e.", binary)
+                    )
+                },
+                part_key,
+            )?;
+            for (key, properties) in rows {
+                if results.insert(key, properties).is_some() {
+                    return Err(format!(
+                        "EntityVersion ({}, {}, {}) matched more than one row",
+                        key.0, key.1, key.2
+                    ));
+                }
+            }
+        }
+
+        Ok(results)
     }
 
     /// Merges fetched `ModelCrossReference` rows into in-memory storage in O(R) time,

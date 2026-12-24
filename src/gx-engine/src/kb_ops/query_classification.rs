@@ -1,20 +1,20 @@
 //! Query descriptors distinguish the SDK's WebPanel subtypes without changing catalog/codegen kinds.
 
-use super::{ObjectKind, ObjectRow, UdmClient, type_name};
+use std::collections::BTreeMap;
 
-pub(super) fn query_object_type(
-    client: &UdmClient,
+use super::{ObjectKind, ObjectRow, type_name};
+
+pub(super) fn query_object_type_from_properties(
     row: &ObjectRow,
+    properties_by_key: &BTreeMap<(i32, i32, i32), Option<String>>,
 ) -> Result<&'static str, String> {
     if row.kind != ObjectKind::WebPanel {
         return Ok(type_name(row.kind));
     }
-    let result = client
-        .get_entity_version(row.entity_type_id, row.entity_id, row.entity_version_id)
-        .and_then(|version| {
-            let version = version.ok_or("the active version record is missing")?;
-            webpanel_type(version.properties.as_deref())
-        });
+    let result = properties_by_key
+        .get(&(row.entity_type_id, row.entity_id, row.entity_version_id))
+        .ok_or_else(|| "the active version record is missing".to_string())
+        .and_then(|properties| webpanel_type(properties.as_deref()));
     result.map_err(|error| {
         format!(
             "cannot classify WebPanel '{}' ({}/{}/{}): {error}",

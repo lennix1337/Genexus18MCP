@@ -862,3 +862,386 @@ fn autonomous_metadata_and_version_token_resolution() {
     assert_eq!(token_page.source, source_text);
     assert!(!token_page.version_token.is_empty());
 }
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0F) as usize] as char);
+    }
+    out
+}
+
+fn webpanel_properties_xml(id: i32) -> String {
+    let flag = match id % 10 {
+        0 => "<Property><Name>WEB_COMP</Name><Value>Master</Value></Property>",
+        1 => "<Property><Name>WEB_COMP</Name><Value>Yes</Value></Property>",
+        _ => "",
+    };
+    format!(
+        "<Properties><Property><Name>Name</Name><Value>Wp{id:04}</Value></Property>{flag}</Properties>"
+    )
+}
+
+#[derive(Default)]
+struct CapturedSqlStats {
+    queries: Vec<String>,
+    response_bytes: usize,
+}
+
+fn hooked_webpanel_live_client(
+    webpanel_count: i32,
+    blob_bytes_per_webpanel: usize,
+) -> (UdmClient, Arc<std::sync::Mutex<CapturedSqlStats>>) {
+    use crate::udm::client::InMemoryDatabase;
+    use crate::udm::connection::{AuthMode, KbConnectionInfo};
+
+    let stats = Arc::new(std::sync::Mutex::new(CapturedSqlStats::default()));
+    let stats_hook = Arc::clone(&stats);
+
+    let mut active_rows = String::new();
+    active_rows.push_str("12\t1\t1\tRootModule\r\n");
+    for id in 1..=20 {
+        active_rows.push_str(&format!("38\t{id}\t1\tProc{id:03}\r\n"));
+    }
+    for id in 1..=webpanel_count {
+        active_rows.push_str(&format!("47\t{id}\t1\tWp{id:04}\r\n"));
+    }
+
+    let data_blob = vec![0xABu8; blob_bytes_per_webpanel];
+    let data_hex = hex_encode(&data_blob);
+    let props_by_id: std::collections::HashMap<i32, (usize, String)> = (1..=webpanel_count)
+        .map(|id| {
+            let xml = webpanel_properties_xml(id);
+            let len = xml.len();
+            let hex = hex_encode(xml.as_bytes());
+            (id, (len, hex))
+        })
+        .collect();
+
+    let entity_type_rows: String = InMemoryDatabase::new()
+        .entity_types
+        .into_iter()
+        .map(|et| format!("{}\t{}\t{}\r\n", et.entity_type_id, et.name, et.namespace))
+        .collect();
+
+    let client = UdmClient::from_connection_info(KbConnectionInfo {
+        server_instance: "(LocalDB)\\GxEngineHookedTest".to_string(),
+        db_name: "gx_engine_hooked_test".to_string(),
+        auth_mode: AuthMode::Integrated,
+        create_db_in_kb_folder: None,
+        directory: None,
+        data_file: None,
+        log_file: None,
+        host_name: None,
+        detach_on_close: None,
+    })
+    .with_live_sql_hook(move |sql| {
+        let response = if sql.contains("FROM EntityType") {
+            entity_type_rows.clone()
+        } else if sql.contains("FROM ModelEntityVersion") {
+            active_rows.clone()
+        } else if sql.contains("FROM EntityVersion") {
+            let selects_data = sql.contains("EntityVersionData");
+            if let Some(values_start) = sql.find("VALUES ") {
+                let rest = &sql[values_start + "VALUES ".len()..];
+                let values_end = rest.find(") AS k").unwrap_or(rest.len());
+                let tuples = &rest[..values_end];
+                let mut out = String::new();
+                for tuple in tuples.split("), (") {
+                    let clean = tuple.trim_matches(|c| c == '(' || c == ')' || c == ' ');
+                    let parts: Vec<&str> = clean.split(',').map(str::trim).collect();
+                    if parts.len() == 3 {
+                        let entity_type: i32 = parts[0].parse().unwrap_or(0);
+                        let entity_id: i32 = parts[1].parse().unwrap_or(0);
+                        let version_id: i32 = parts[2].parse().unwrap_or(0);
+                        if entity_type == 47 && version_id == 1 {
+                            if let Some((props_len, props_hex)) = props_by_id.get(&entity_id) {
+                                if selects_data {
+                                    out.push_str(&format!(
+                                        "47\t{entity_id}\t1\t{}\t{data_hex}\t{props_len}\t{props_hex}\r\n",
+                                        data_blob.len()
+                                    ));
+                                } else {
+                                    out.push_str(&format!(
+                                        "47\t{entity_id}\t1\t{props_len}\t{props_hex}\r\n"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                out
+            } else {
+                // Single-row fallback path: WHERE EntityTypeId = 47 AND EntityId = <id> AND EntityVersionId = 1
+                let entity_id: i32 = sql
+                    .split("EntityId = ")
+                    .nth(1)
+                    .and_then(|s| s.split_whitespace().next())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                if let Some((props_len, props_hex)) = props_by_id.get(&entity_id) {
+                    format!(
+                        "PRESENT\t{}\t{data_hex}\t{props_len}\t{props_hex}\r\n",
+                        data_blob.len()
+                    )
+                } else {
+                    String::new()
+                }
+            }
+        } else {
+            return Err(format!("unexpected SQL in hook: {sql}"));
+        };
+        let mut guard = stats_hook.lock().expect("stats lock");
+        guard.queries.push(sql.to_string());
+        guard.response_bytes += response.len();
+        Ok(response)
+    });
+
+    client
+        .storage_for_test()
+        .write()
+        .expect("store")
+        .entity_types = InMemoryDatabase::new().entity_types;
+
+    (client, stats)
+}
+
+#[test]
+#[ignore = "synthetic benchmark; run by name with --ignored --nocapture"]
+fn benchmark_query_objects_600_webpanels() {
+    const WEBPANELS: i32 = 600;
+    const BLOB_BYTES: usize = 4096;
+    const ITERATIONS: usize = 10;
+
+    let mut samples_ms = Vec::with_capacity(ITERATIONS);
+    let mut total_queries = 0usize;
+    let mut ev_queries = 0usize;
+    let mut response_bytes = 0usize;
+    let mut selects_data_count = 0usize;
+
+    for _ in 0..ITERATIONS {
+        let (client, stats) = hooked_webpanel_live_client(WEBPANELS, BLOB_BYTES);
+        let started = std::time::Instant::now();
+        let result = query_objects(&client, None, Some("WebPanel"), None, 50).expect("query");
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(result.total, 480);
+        assert!(result.truncated);
+        assert_eq!(result.objects.len(), 50);
+        samples_ms.push(elapsed_ms);
+
+        let guard = stats.lock().expect("stats");
+        total_queries = guard.queries.len();
+        ev_queries = guard
+            .queries
+            .iter()
+            .filter(|q| q.contains("FROM EntityVersion"))
+            .count();
+        selects_data_count = guard
+            .queries
+            .iter()
+            .filter(|q| q.contains("EntityVersionData"))
+            .count();
+        response_bytes = guard.response_bytes;
+    }
+
+    samples_ms.sort_by(f64::total_cmp);
+    let median_ms = samples_ms[samples_ms.len() / 2];
+    let min_ms = samples_ms[0];
+    println!(
+        "query_objects benchmark (W={WEBPANELS}, blob={BLOB_BYTES}B, {ITERATIONS} iters): total_sql={total_queries}, entity_version_sql={ev_queries}, selects_data={selects_data_count}, response_bytes={response_bytes}, median={median_ms:.3} ms, min={min_ms:.3} ms"
+    );
+}
+
+#[test]
+fn query_objects_batches_webpanel_properties_without_entity_version_data() {
+    // 600 matched WebPanels (480 WebPanel, 60 MasterPage, 60 WebComponent) plus 1 Module + 20 Procedures.
+    let (client, stats) = hooked_webpanel_live_client(600, 4096);
+    let filtered =
+        query_objects(&client, None, Some("WebPanel"), None, 50).expect("WebPanel query");
+    assert_eq!(filtered.total, 480);
+    assert!(filtered.truncated);
+    assert_eq!(filtered.objects.len(), 50);
+    assert!(
+        filtered
+            .objects
+            .iter()
+            .all(|obj| obj.object_type == "WebPanel")
+    );
+    assert_eq!(filtered.objects[0].name, "Wp0002");
+    assert_eq!(filtered.objects[1].name, "Wp0003");
+
+    {
+        let guard = stats.lock().expect("stats");
+        let mev_queries = guard
+            .queries
+            .iter()
+            .filter(|q| q.contains("FROM ModelEntityVersion"))
+            .count();
+        let ev_queries: Vec<&String> = guard
+            .queries
+            .iter()
+            .filter(|q| q.contains("FROM EntityVersion"))
+            .collect();
+        assert_eq!(
+            mev_queries, 1,
+            "expected exactly 1 ModelEntityVersion query"
+        );
+        assert_eq!(
+            ev_queries.len(),
+            2,
+            "600 WebPanels must batch into ceil(600 / 500) = 2 EntityVersion queries, got {}",
+            ev_queries.len()
+        );
+        for sql in &ev_queries {
+            assert!(
+                !sql.contains("EntityVersionData"),
+                "kb-query must not select EntityVersionData: {sql}"
+            );
+            assert!(
+                sql.contains("EntityVersionProperties"),
+                "kb-query must select EntityVersionProperties: {sql}"
+            );
+            assert!(
+                sql.contains("JOIN (VALUES "),
+                "kb-query must use chunked VALUES join: {sql}"
+            );
+        }
+    }
+
+    // Unscoped query on a fresh live client: Module-first ordinal order, all subtypes classified in 2 batches.
+    let (unscoped_client, unscoped_stats) = hooked_webpanel_live_client(600, 4096);
+    let unscoped = query_objects(&unscoped_client, None, None, None, 200).expect("unscoped query");
+    assert_eq!(unscoped.total, 621);
+    assert!(unscoped.truncated);
+    assert_eq!(unscoped.objects.len(), 200);
+    assert_eq!(unscoped.objects[0].name, "RootModule");
+    assert_eq!(unscoped.objects[0].object_type, "Module");
+    assert_eq!(unscoped.objects[1].name, "Proc001");
+    assert_eq!(unscoped.objects[1].object_type, "Procedure");
+    // Wp0001 -> WebComponent (1 % 10 == 1), Wp0002 -> WebPanel, Wp0010 -> MasterPage (10 % 10 == 0).
+    let find_type = |name: &str| {
+        unscoped
+            .objects
+            .iter()
+            .find(|obj| obj.name == name)
+            .map(|obj| obj.object_type.as_str())
+    };
+    assert_eq!(find_type("Wp0001"), Some("WebComponent"));
+    assert_eq!(find_type("Wp0002"), Some("WebPanel"));
+    assert_eq!(find_type("Wp0010"), Some("MasterPage"));
+
+    {
+        let guard = unscoped_stats.lock().expect("stats");
+        let ev_queries: Vec<&String> = guard
+            .queries
+            .iter()
+            .filter(|q| q.contains("FROM EntityVersion"))
+            .collect();
+        assert_eq!(ev_queries.len(), 2);
+        assert!(ev_queries.iter().all(|q| !q.contains("EntityVersionData")));
+    }
+
+    // Non-WebPanel filtered query must issue zero EntityVersion queries.
+    let (proc_client, proc_stats) = hooked_webpanel_live_client(600, 4096);
+    let procs = query_objects(&proc_client, None, Some("Procedure"), None, 50).expect("proc query");
+    assert_eq!(procs.total, 20);
+    assert_eq!(
+        proc_stats
+            .lock()
+            .expect("stats")
+            .queries
+            .iter()
+            .filter(|q| q.contains("FROM EntityVersion"))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn query_objects_preserves_fail_closed_webpanel_errors_on_live_batch_reads() {
+    use crate::udm::client::InMemoryDatabase;
+    use crate::udm::connection::{AuthMode, KbConnectionInfo};
+
+    let entity_type_rows: String = InMemoryDatabase::new()
+        .entity_types
+        .into_iter()
+        .map(|et| format!("{}\t{}\t{}\r\n", et.entity_type_id, et.name, et.namespace))
+        .collect();
+
+    let make_client = |ev_response: String| {
+        let et_rows = entity_type_rows.clone();
+        UdmClient::from_connection_info(KbConnectionInfo {
+            server_instance: "(LocalDB)\\GxEngineHookedErr".to_string(),
+            db_name: "gx_engine_hooked_err".to_string(),
+            auth_mode: AuthMode::Integrated,
+            create_db_in_kb_folder: None,
+            directory: None,
+            data_file: None,
+            log_file: None,
+            host_name: None,
+            detach_on_close: None,
+        })
+        .with_live_sql_hook(move |sql| {
+            if sql.contains("FROM EntityType") {
+                Ok(et_rows.clone())
+            } else if sql.contains("FROM ModelEntityVersion") {
+                Ok("47\t42\t3\tBrokenPanel\r\n".to_string())
+            } else if sql.contains("FROM EntityVersion") {
+                assert!(!sql.contains("EntityVersionData"), "{sql}");
+                Ok(ev_response.clone())
+            } else {
+                Err(format!("unexpected SQL: {sql}"))
+            }
+        })
+    };
+
+    // Missing EntityVersion row
+    let err = query_objects(
+        &make_client(String::new()),
+        None,
+        Some("WebPanel"),
+        None,
+        10,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "cannot classify WebPanel 'BrokenPanel' (47/42/3): the active version record is missing"
+    );
+
+    // NULL EntityVersionProperties
+    let err = query_objects(
+        &make_client("47\t42\t3\t0\tNULL\r\n".to_string()),
+        None,
+        Some("WebPanel"),
+        None,
+        10,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "cannot classify WebPanel 'BrokenPanel' (47/42/3): stored properties are missing"
+    );
+
+    // Unsupported WEB_COMP value
+    let bad_xml =
+        "<Properties><Property><Name>WEB_COMP</Name><Value>No</Value></Property></Properties>";
+    let err = query_objects(
+        &make_client(format!(
+            "47\t42\t3\t{}\t{}\r\n",
+            bad_xml.len(),
+            hex_encode(bad_xml.as_bytes())
+        )),
+        None,
+        Some("WebPanel"),
+        None,
+        10,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "cannot classify WebPanel 'BrokenPanel' (47/42/3): unsupported WEB_COMP value"
+    );
+}

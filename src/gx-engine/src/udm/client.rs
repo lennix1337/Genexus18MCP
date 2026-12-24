@@ -35,6 +35,9 @@ mod writes;
 
 pub use kb_facts::AttributeFacts;
 
+/// Composite primary key of an `EntityVersion` row: `(EntityTypeId, EntityId, EntityVersionId)`.
+pub type EntityVersionKey = (i32, i32, i32);
+
 /// GUID GeneXus gives the Knowledge Base root module (`Entity.EntityGuid` of the Module
 /// with `EntityId` 1). It is the same in the GeneXus 16, 17 and 18 KBs checked.
 pub const SYSTEM_ROOT_MODULE_GUID: &str = "afa47377-41d5-4ae8-9755-6f53150aa361";
