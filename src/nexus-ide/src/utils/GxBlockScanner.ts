@@ -29,7 +29,7 @@ export const CLOSE_PATTERNS: ReadonlyArray<BlockPattern> = [
   { kind: "for", regex: /^endfor\b/i },
   { kind: "if", regex: /^endif\b/i },
   { kind: "docase", regex: /^endcase\b/i },
-  { kind: "dowhile", regex: /^endwhile\b/i },
+  { kind: "dowhile", regex: /^(?:enddo|endwhile)\b/i },
   { kind: "new", regex: /^endnew\b/i },
 ];
 
