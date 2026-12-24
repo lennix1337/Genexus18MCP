@@ -67,10 +67,7 @@ namespace GxMcp.Worker.Helpers
 
         private static string Hash(string value)
         {
-            if (value == null) return null;
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-                return "sha256:" + System.BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(value)))
-                    .Replace("-", "").ToLowerInvariant();
+            return value == null ? null : "sha256:" + SdkReflection.Sha256Hex(value);
         }
     }
 }

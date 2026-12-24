@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -864,9 +863,7 @@ namespace GxMcp.Worker.Services
             string canonical = string.Join("|", (entries ?? Array.Empty<SearchIndex.IndexEntry>())
                 .Select(EntryIdentity)
                 .OrderBy(value => value, StringComparer.OrdinalIgnoreCase));
-            using (var sha = SHA256.Create())
-                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(canonical)))
-                    .Replace("-", string.Empty).ToLowerInvariant();
+            return SdkReflection.Sha256Hex(canonical);
         }
 
         private SourceStoreBackfillState LoadState()

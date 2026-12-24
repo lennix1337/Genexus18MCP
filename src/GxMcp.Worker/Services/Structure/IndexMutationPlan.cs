@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using GxMcp.Worker.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -160,9 +160,7 @@ namespace GxMcp.Worker.Services.Structure
                 ["indexes"] = ToJson((indexes ?? Enumerable.Empty<TableIndexState>())
                     .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
             }.ToString(Formatting.None);
-            using (var sha = SHA256.Create())
-                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(canonical)))
-                    .Replace("-", string.Empty).ToLowerInvariant();
+            return SdkReflection.Sha256Hex(canonical);
         }
 
         public static JArray ToJson(IEnumerable<TableIndexState> indexes) => new JArray(

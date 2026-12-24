@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Artech.Genexus.Common.Parts;
@@ -178,8 +177,7 @@ namespace GxMcp.Worker.Helpers
 
         internal static string Version(JObject contract)
         {
-            using (var hash = SHA256.Create())
-                return "exo:" + BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(contract.ToString(Formatting.None)))).Replace("-", "").ToLowerInvariant();
+            return "exo:" + SdkReflection.Sha256Hex(contract.ToString(Formatting.None));
         }
 
         internal static bool SameSignature(JObject left, JObject right)

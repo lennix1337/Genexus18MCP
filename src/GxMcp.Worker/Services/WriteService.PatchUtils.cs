@@ -134,11 +134,7 @@ namespace GxMcp.Worker.Services
 
         internal static string ComputeSha256(string content)
         {
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-            {
-                var bytes = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(content ?? ""));
-                return "sha256:" + BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
-            }
+            return "sha256:" + SdkReflection.Sha256OrEmpty(content);
         }
 
         internal static string ExtractSnippet(string source, int lineHint, int contextLines = 10)

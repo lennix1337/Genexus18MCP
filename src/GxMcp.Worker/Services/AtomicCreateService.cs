@@ -1,6 +1,5 @@
 using System;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using GxMcp.Worker.Helpers;
@@ -279,14 +278,8 @@ namespace GxMcp.Worker.Services
         // pass it back as expectedVersion and get optimistic concurrency control.
         internal static string ComputeVersion(string source, string rules, string variables)
         {
-            using (var sha = SHA256.Create())
-            {
-                string joined = (source ?? "") + "\n" + (rules ?? "") + "\n" + (variables ?? "");
-                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(joined));
-                var sb = new StringBuilder(hash.Length * 2);
-                foreach (byte b in hash) sb.Append(b.ToString("x2"));
-                return sb.ToString();
-            }
+            string joined = (source ?? "") + "\n" + (rules ?? "") + "\n" + (variables ?? "");
+            return SdkReflection.Sha256Hex(joined);
         }
 
         private string ReadFingerprint(string name, string type)
