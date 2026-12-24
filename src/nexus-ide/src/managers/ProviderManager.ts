@@ -16,6 +16,7 @@ import { GxReferenceProvider } from "../referenceProvider";
 import { GxCallHierarchyProvider } from "../callHierarchyProvider";
 import { GxInlayHintsProvider } from "../inlayHintsProvider";
 import { GxFoldingRangeProvider } from "../foldingRangeProvider";
+import { NavigationErrorNotifier } from "../utils/NavigationErrorNotifier";
 import {
   AUTO_FIX_PREVIEW_SCHEME,
   AiAutoFixPreviewProvider,
@@ -32,10 +33,18 @@ export class ProviderManager {
     private readonly context: vscode.ExtensionContext,
     private readonly provider: GxFileSystemProvider,
     private readonly shadowService?: GxShadowService,
+    private readonly navigationErrorNotifier: NavigationErrorNotifier = new NavigationErrorNotifier(),
   ) {
     this.autoFixPreviewProvider = new AiAutoFixPreviewProvider();
-    this.referenceProvider = new GxReferenceProvider(this.provider);
-    this.callHierarchyProvider = new GxCallHierarchyProvider(this.provider);
+    this.referenceProvider = new GxReferenceProvider(
+      this.provider,
+      this.navigationErrorNotifier,
+    );
+    this.callHierarchyProvider = new GxCallHierarchyProvider(
+      this.provider,
+      undefined,
+      this.navigationErrorNotifier,
+    );
     this.inlayHintsProvider = new GxInlayHintsProvider(this.provider);
   }
 

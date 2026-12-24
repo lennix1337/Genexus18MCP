@@ -5,12 +5,19 @@ import { Logger } from "./utils/Logger";
 import { isVariableToken, stripVariablePrefix } from "./utils/GxVariableToken";
 import { isAbortError, linkCancellationToken } from "./utils/cancellation";
 import {
+  inspectNavigationPayload,
+  NavigationErrorNotifier,
+} from "./utils/NavigationErrorNotifier";
+import {
   escapeRegExp,
   scanGxObjectSourcesInBatches,
 } from "./utils/GxSourceBatchScanner";
 
 export class GxReferenceProvider implements vscode.ReferenceProvider {
-  constructor(private readonly provider: GxFileSystemProvider) {}
+  constructor(
+    private readonly provider: GxFileSystemProvider,
+    private readonly errorNotifier: NavigationErrorNotifier = new NavigationErrorNotifier(),
+  ) {}
 
   async provideReferences(
     document: vscode.TextDocument,
@@ -53,7 +60,16 @@ export class GxReferenceProvider implements vscode.ReferenceProvider {
       // concurrent queries in _pendingQueryRequests, so aborting it would cancel other callers.
       const results = await this.provider.queryObjects(`usedby:${targetName}`, 100, 15000);
       if (token?.isCancellationRequested) return [];
-      if (!results || !results.results) return [];
+      const payloadFailure = inspectNavigationPayload(results, "results");
+      if (payloadFailure) {
+        this.errorNotifier.notifyPayloadFailure(
+          "find-references",
+          targetName,
+          payloadFailure,
+          token,
+        );
+        return [];
+      }
 
       const objects: any[] = results.results;
       const { signal, dispose } = linkCancellationToken(token);
@@ -96,7 +112,7 @@ export class GxReferenceProvider implements vscode.ReferenceProvider {
       if (isAbortError(e) || token?.isCancellationRequested) {
         return [];
       }
-      Logger.error(`[Nexus IDE] Reference Provider error for '${targetName}': ${e}`);
+      this.errorNotifier.notifyException("find-references", targetName, e, token);
     }
 
     return [];

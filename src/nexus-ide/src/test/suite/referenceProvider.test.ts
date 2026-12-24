@@ -7,6 +7,11 @@ import { GxReferenceProvider } from "../../referenceProvider";
 import { GxFileSystemProvider } from "../../gxFileSystem";
 import { GxUriParser } from "../../utils/GxUriParser";
 import { Logger } from "../../utils/Logger";
+import {
+  ACTION_OPEN_OUTPUT_LOG,
+  ACTION_REBUILD_KB_INDEX,
+  NavigationErrorNotifier,
+} from "../../utils/NavigationErrorNotifier";
 
 const NO_TOKEN = {} as vscode.CancellationToken;
 const NO_CONTEXT = {} as vscode.ReferenceContext;
@@ -494,5 +499,94 @@ suite("GxReferenceProvider - real reference locations", () => {
       (Logger as any).error = origError;
       tokenSource.dispose();
     }
+  });
+
+  test("logs and notifies user when queryObjects throws, returns an MCP error payload, signals IndexNotReady, or omits results", async () => {
+    const fsProvider = new GxFileSystemProvider();
+    const shownWarnings: Array<{ message: string; actions: string[] }> = [];
+    const loggedErrors: string[] = [];
+    const loggedWarns: string[] = [];
+
+    const notifier = new NavigationErrorNotifier(
+      {
+        showWarningMessage: (message, ...actions) => {
+          shownWarnings.push({ message, actions });
+          // Never resolves to confirm findReferencesByName does not block on toast interaction.
+          return new Promise<string | undefined>(() => {});
+        },
+        logError: (msg) => loggedErrors.push(msg),
+        logWarn: (msg) => loggedWarns.push(msg),
+      },
+      { cooldownMs: 0 },
+    );
+
+    const provider = new GxReferenceProvider(fsProvider, notifier);
+
+    // 1. Non-abort exception
+    (fsProvider as any).queryObjects = async () => {
+      throw new Error("Gateway connection refused");
+    };
+    assert.deepStrictEqual(await provider.findReferencesByName("CustomerId", NO_TOKEN), []);
+
+    // 2. MCP error payload
+    (fsProvider as any).queryObjects = async () => ({
+      status: "error",
+      error: "Query worker unavailable",
+    });
+    assert.deepStrictEqual(await provider.findReferencesByName("CustomerId", NO_TOKEN), []);
+
+    // 3. IndexNotReady payload
+    (fsProvider as any).queryObjects = async () => ({
+      status: "Indexing",
+      code: "IndexNotReady",
+      message: "KB search index is still warming up",
+    });
+    assert.deepStrictEqual(await provider.findReferencesByName("CustomerId", NO_TOKEN), []);
+
+    // 4. Malformed response missing results array
+    (fsProvider as any).queryObjects = async () => ({ status: "ok" });
+    assert.deepStrictEqual(await provider.findReferencesByName("CustomerId", NO_TOKEN), []);
+
+    assert.strictEqual(loggedErrors.length, 1);
+    assert.strictEqual(loggedWarns.length, 3);
+    assert.strictEqual(shownWarnings.length, 4);
+    assert.ok(shownWarnings[0].message.includes("Gateway connection refused"));
+    assert.deepStrictEqual(shownWarnings[0].actions, [ACTION_OPEN_OUTPUT_LOG]);
+    assert.ok(shownWarnings[1].message.includes("Query worker unavailable"));
+    assert.deepStrictEqual(shownWarnings[2].actions, [
+      ACTION_OPEN_OUTPUT_LOG,
+      ACTION_REBUILD_KB_INDEX,
+    ]);
+    assert.ok(shownWarnings[3].message.includes("'results'"));
+  });
+
+  test("stays silent with zero warnings and zero logs when queryObjects rejects with AbortError", async () => {
+    const fsProvider = new GxFileSystemProvider();
+    const shownWarnings: string[] = [];
+    const loggedErrors: string[] = [];
+    const loggedWarns: string[] = [];
+
+    const notifier = new NavigationErrorNotifier({
+      showWarningMessage: async (message) => {
+        shownWarnings.push(message);
+        return undefined;
+      },
+      logError: (msg) => loggedErrors.push(msg),
+      logWarn: (msg) => loggedWarns.push(msg),
+    });
+
+    (fsProvider as any).queryObjects = async () => {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      throw err;
+    };
+
+    const provider = new GxReferenceProvider(fsProvider, notifier);
+    const locations = await provider.findReferencesByName("CustomerId", NO_TOKEN);
+
+    assert.deepStrictEqual(locations, []);
+    assert.deepStrictEqual(shownWarnings, []);
+    assert.deepStrictEqual(loggedErrors, []);
+    assert.deepStrictEqual(loggedWarns, []);
   });
 });
