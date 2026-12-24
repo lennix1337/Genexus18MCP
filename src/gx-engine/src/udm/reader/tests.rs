@@ -1045,7 +1045,8 @@ fn live_sdt_sql_capture_fixture(
     let mut active_objects: Vec<(i32, i32, i32, String)> = Vec::new();
     let mut comp_rows: Vec<(i32, i32, i32, i32, i32, i32)> = Vec::new();
     // (entity_type, entity_id, version_id, data_blob, properties_opt)
-    let mut ev_rows: Vec<(i32, i32, i32, Vec<u8>, Option<String>)> = Vec::new();
+    type EvRow = (i32, i32, i32, Vec<u8>, Option<String>);
+    let mut ev_rows: Vec<EvRow> = Vec::new();
     let mut cross_refs: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
 
     // KB root entity (EntityType 9, EntityId 1, Version 1) for knowledge_base_name fallback.
