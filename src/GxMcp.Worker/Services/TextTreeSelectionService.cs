@@ -20,7 +20,15 @@ namespace GxMcp.Worker.Services
         internal bool TrySelectEntries(string target, JObject args, bool allowAll,
             out List<SearchIndex.IndexEntry> selected, out string error, bool includeChildren = false, bool allowIdentity = false)
         {
+            return TrySelectEntries(target, args, allowAll, out selected, out error, includeChildren, allowIdentity, out _);
+        }
+
+        internal bool TrySelectEntries(string target, JObject args, bool allowAll,
+            out List<SearchIndex.IndexEntry> selected, out string error, bool includeChildren, bool allowIdentity,
+            out List<TextSelector> unmatchedExplicitTargets)
+        {
             selected = new List<SearchIndex.IndexEntry>();
+            unmatchedExplicitTargets = new List<TextSelector>();
             error = null;
             SearchIndex index;
             try { index = _indexCacheService?.TryGetLoadedIndex() ?? _indexCacheService?.GetIndex(); }
@@ -33,6 +41,9 @@ namespace GxMcp.Worker.Services
 
             List<TextSelector> selectors = ReadSelectors(target, args);
             bool allSelector = selectors.Any(TextSelectorParser.IsAll);
+            List<TextSelector> explicitWithAll = allSelector
+                ? selectors.Where(IsExplicitTarget).ToList()
+                : null;
             if (allSelector) selectors.Clear();
             bool explicitSelection = HasExplicitSelector(args, target);
             if (selectors.Count == 0 && (!allowAll || (explicitSelection && !allSelector)))
@@ -44,35 +55,74 @@ namespace GxMcp.Worker.Services
             }
 
             TextTreeFilters filters = TextTreeFilters.Read(args);
-            IEnumerable<SearchIndex.IndexEntry> baseEntries = index.Objects.Values;
-            IEnumerable<SearchIndex.IndexEntry> query = baseEntries
-                .Where(entry => entry != null && !string.IsNullOrWhiteSpace(entry.Name))
-                .Where(entry => !IsContainerEntry(entry));
-            if (selectors.Count > 0) query = query.Where(entry => selectors.Any(selector => TextSelectorParser.Matches(selector, entry, allowIdentity)));
-            query = query.Where(filters.Accepts);
-
-            if (includeChildren && selectors.Count > 0)
+            if (selectors.Count == 0)
             {
-                List<SearchIndex.IndexEntry> containers = baseEntries
-                    .Where(IsContainerEntry)
-                    .Where(entry => selectors.Any(selector => TextSelectorParser.Matches(selector, entry, allowIdentity)))
-                    .ToList();
-                if (containers.Count > 0)
+                if (explicitWithAll != null && explicitWithAll.Count > 0)
+                    unmatchedExplicitTargets = FindUnmatchedExplicitTargets(index, explicitWithAll, allowIdentity);
+                if (filters.IgnoresAll)
                 {
-                    // A container named with its qualifier brings the objects under its path; a bare name brings them by name.
-                    List<SearchIndex.IndexEntry> byName = containers
-                        .Where(container => selectors.Any(selector => !TextSelectorParser.IsQualified(selector) && TextSelectorParser.Matches(selector, container, allowIdentity)))
-                        .ToList();
-                    List<SearchIndex.IndexEntry> byPath = containers
-                        .Where(container => selectors.Any(selector => TextSelectorParser.IsQualified(selector) && TextSelectorParser.Matches(selector, container, allowIdentity)))
-                        .ToList();
-                    IEnumerable<SearchIndex.IndexEntry> descendants = baseEntries
-                        .Where(entry => entry != null && !IsContainerEntry(entry))
-                        .Where(entry => byName.Any(container => IsDescendantOf(entry, container))
-                            || byPath.Any(container => IsChildByPath(entry, container)))
-                        .Where(filters.Accepts);
-                    query = query.Concat(descendants);
+                    selected = new List<SearchIndex.IndexEntry>();
+                    return true;
                 }
+                IEnumerable<SearchIndex.IndexEntry> fullSource = !string.IsNullOrWhiteSpace(filters.Type) && index.TypeIndex != null
+                    ? (IEnumerable<SearchIndex.IndexEntry>)index.FindByType(filters.Type)
+                    : index.Objects.Values;
+                IEnumerable<SearchIndex.IndexEntry> fullQuery = fullSource
+                    .Where(entry => entry != null && !string.IsNullOrWhiteSpace(entry.Name))
+                    .Where(entry => !IsContainerEntry(entry))
+                    .Where(filters.Accepts);
+                selected = Finish(fullQuery, filters.Limit);
+                return true;
+            }
+
+            bool hasDerivedIndexes = index.ByNameIndex != null && index.GuidToKey != null && index.TypeIndex != null;
+            bool hasUntypedWildcard = false;
+            for (int i = 0; i < selectors.Count; i++)
+            {
+                ParsedTextSelector parsed = selectors[i].GetParsed();
+                if (!parsed.HasType && parsed.IsWildcardName)
+                {
+                    hasUntypedWildcard = true;
+                    break;
+                }
+            }
+
+            bool[] selectorMatchedInIndex = new bool[selectors.Count];
+            var matchedEntries = new List<SearchIndex.IndexEntry>();
+            List<SearchIndex.IndexEntry> byNameContainers = includeChildren ? new List<SearchIndex.IndexEntry>() : null;
+            List<SearchIndex.IndexEntry> byPathContainers = includeChildren ? new List<SearchIndex.IndexEntry>() : null;
+
+            if (hasDerivedIndexes && !hasUntypedWildcard)
+            {
+                ResolveWithDerivedIndexes(
+                    index,
+                    selectors,
+                    allowIdentity,
+                    includeChildren,
+                    filters,
+                    selectorMatchedInIndex,
+                    matchedEntries,
+                    byNameContainers,
+                    byPathContainers);
+            }
+            else
+            {
+                ResolveWithLinearScan(
+                    index,
+                    selectors,
+                    allowIdentity,
+                    includeChildren,
+                    filters,
+                    selectorMatchedInIndex,
+                    matchedEntries,
+                    byNameContainers,
+                    byPathContainers);
+            }
+
+            for (int i = 0; i < selectors.Count; i++)
+            {
+                if (!selectorMatchedInIndex[i] && IsExplicitTarget(selectors[i]))
+                    unmatchedExplicitTargets.Add(selectors[i]);
             }
 
             if (filters.IgnoresAll)
@@ -80,8 +130,289 @@ namespace GxMcp.Worker.Services
                 selected = new List<SearchIndex.IndexEntry>();
                 return true;
             }
-            selected = Finish(query, filters.Limit);
+
+            if (includeChildren && (byNameContainers.Count > 0 || byPathContainers.Count > 0))
+            {
+                AppendContainerDescendants(index, byNameContainers, byPathContainers, filters, matchedEntries);
+            }
+
+            selected = Finish(matchedEntries, filters.Limit);
             return true;
+        }
+
+        internal static bool IsExplicitTarget(TextSelector selector)
+        {
+            if (selector == null) return false;
+            ParsedTextSelector parsed = selector.GetParsed();
+            return !parsed.IsAll && !parsed.IsEmptyName && !parsed.HasWildcardChar;
+        }
+
+        private static void ResolveWithDerivedIndexes(
+            SearchIndex index,
+            List<TextSelector> selectors,
+            bool allowIdentity,
+            bool includeChildren,
+            TextTreeFilters filters,
+            bool[] selectorMatchedInIndex,
+            List<SearchIndex.IndexEntry> matchedEntries,
+            List<SearchIndex.IndexEntry> byNameContainers,
+            List<SearchIndex.IndexEntry> byPathContainers)
+        {
+            Dictionary<(Guid, int), List<int>> entityKeySelectors = null;
+
+            for (int i = 0; i < selectors.Count; i++)
+            {
+                TextSelector selector = selectors[i];
+                ParsedTextSelector parsed = selector.GetParsed();
+
+                if (parsed.HasType && parsed.IsWildcardName)
+                {
+                    List<SearchIndex.IndexEntry> byType = index.FindByType(parsed.Type);
+                    for (int j = 0; j < byType.Count; j++)
+                    {
+                        AcceptCandidate(selector, parsed, i, byType[j], allowIdentity, includeChildren, filters,
+                            selectorMatchedInIndex, matchedEntries, byNameContainers, byPathContainers);
+                    }
+                    continue;
+                }
+
+                if (allowIdentity && parsed.HasEntityKey)
+                {
+                    if (entityKeySelectors == null) entityKeySelectors = new Dictionary<(Guid, int), List<int>>();
+                    var key = (parsed.EntityTypeGuid, parsed.EntityId);
+                    if (!entityKeySelectors.TryGetValue(key, out List<int> indices))
+                        entityKeySelectors[key] = indices = new List<int>(1);
+                    indices.Add(i);
+
+                    List<SearchIndex.IndexEntry> exactName = index.FindByName(parsed.BareName);
+                    for (int j = 0; j < exactName.Count; j++)
+                    {
+                        AcceptCandidate(selector, parsed, i, exactName[j], allowIdentity, includeChildren, filters,
+                            selectorMatchedInIndex, matchedEntries, byNameContainers, byPathContainers);
+                    }
+                    continue;
+                }
+
+                if (allowIdentity && parsed.HasGuid)
+                {
+                    SearchIndex.IndexEntry byGuid = index.FindByGuid(parsed.RawName);
+                    if (byGuid != null)
+                    {
+                        AcceptCandidate(selector, parsed, i, byGuid, allowIdentity, includeChildren, filters,
+                            selectorMatchedInIndex, matchedEntries, byNameContainers, byPathContainers);
+                    }
+                    List<SearchIndex.IndexEntry> byGuidName = index.FindByName(parsed.RawName);
+                    for (int j = 0; j < byGuidName.Count; j++)
+                    {
+                        AcceptCandidate(selector, parsed, i, byGuidName[j], allowIdentity, includeChildren, filters,
+                            selectorMatchedInIndex, matchedEntries, byNameContainers, byPathContainers);
+                    }
+                    continue;
+                }
+
+                List<SearchIndex.IndexEntry> byBareName = index.FindByName(parsed.BareName);
+                for (int j = 0; j < byBareName.Count; j++)
+                {
+                    AcceptCandidate(selector, parsed, i, byBareName[j], allowIdentity, includeChildren, filters,
+                        selectorMatchedInIndex, matchedEntries, byNameContainers, byPathContainers);
+                }
+
+                if (parsed.HasDot && !string.Equals(parsed.RawName, parsed.BareName, StringComparison.OrdinalIgnoreCase))
+                {
+                    List<SearchIndex.IndexEntry> byFullName = index.FindByName(parsed.RawName);
+                    for (int j = 0; j < byFullName.Count; j++)
+                    {
+                        AcceptCandidate(selector, parsed, i, byFullName[j], allowIdentity, includeChildren, filters,
+                            selectorMatchedInIndex, matchedEntries, byNameContainers, byPathContainers);
+                    }
+                }
+
+                if (parsed.HasColon && !parsed.HasEntityKey && !string.IsNullOrWhiteSpace(parsed.ColonName))
+                {
+                    List<SearchIndex.IndexEntry> byColonName = index.FindByName(parsed.ColonName);
+                    for (int j = 0; j < byColonName.Count; j++)
+                    {
+                        AcceptCandidate(selector, parsed, i, byColonName[j], allowIdentity, includeChildren, filters,
+                            selectorMatchedInIndex, matchedEntries, byNameContainers, byPathContainers);
+                    }
+                }
+            }
+
+            if (entityKeySelectors != null && entityKeySelectors.Count > 0)
+            {
+                foreach (SearchIndex.IndexEntry entry in index.Objects.Values)
+                {
+                    if (entry == null || IsContainerEntry(entry) || string.IsNullOrWhiteSpace(entry.EntityKey)) continue;
+                    if (!ObjectService.TryParseEntityKey(entry.EntityKey, out Guid entryType, out int entryId)) continue;
+                    if (!entityKeySelectors.TryGetValue((entryType, entryId), out List<int> indices)) continue;
+
+                    for (int k = 0; k < indices.Count; k++)
+                    {
+                        int selectorIndex = indices[k];
+                        ParsedTextSelector parsed = selectors[selectorIndex].GetParsed();
+                        if (parsed.HasType && !string.Equals(parsed.Type, entry.Type, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        selectorMatchedInIndex[selectorIndex] = true;
+                        if (!filters.IgnoresAll && !string.IsNullOrWhiteSpace(entry.Name) && filters.Accepts(entry))
+                            matchedEntries.Add(entry);
+                    }
+                }
+            }
+        }
+
+        private static void ResolveWithLinearScan(
+            SearchIndex index,
+            List<TextSelector> selectors,
+            bool allowIdentity,
+            bool includeChildren,
+            TextTreeFilters filters,
+            bool[] selectorMatchedInIndex,
+            List<SearchIndex.IndexEntry> matchedEntries,
+            List<SearchIndex.IndexEntry> byNameContainers,
+            List<SearchIndex.IndexEntry> byPathContainers)
+        {
+            foreach (SearchIndex.IndexEntry entry in index.Objects.Values)
+            {
+                if (entry == null) continue;
+                bool isContainer = IsContainerEntry(entry);
+                bool matchedNonContainer = false;
+                bool matchedByNameContainer = false;
+                bool matchedByPathContainer = false;
+
+                for (int i = 0; i < selectors.Count; i++)
+                {
+                    TextSelector selector = selectors[i];
+                    if (!TextSelectorParser.Matches(selector, entry, allowIdentity)) continue;
+                    selectorMatchedInIndex[i] = true;
+                    if (isContainer)
+                    {
+                        if (includeChildren)
+                        {
+                            if (selector.GetParsed().IsQualified) matchedByPathContainer = true;
+                            else matchedByNameContainer = true;
+                        }
+                    }
+                    else
+                    {
+                        matchedNonContainer = true;
+                    }
+                }
+
+                if (isContainer)
+                {
+                    if (includeChildren)
+                    {
+                        if (matchedByNameContainer) byNameContainers.Add(entry);
+                        if (matchedByPathContainer) byPathContainers.Add(entry);
+                    }
+                }
+                else if (matchedNonContainer && !filters.IgnoresAll && !string.IsNullOrWhiteSpace(entry.Name) && filters.Accepts(entry))
+                {
+                    matchedEntries.Add(entry);
+                }
+            }
+        }
+
+        private static void AcceptCandidate(
+            TextSelector selector,
+            ParsedTextSelector parsed,
+            int selectorIndex,
+            SearchIndex.IndexEntry entry,
+            bool allowIdentity,
+            bool includeChildren,
+            TextTreeFilters filters,
+            bool[] selectorMatchedInIndex,
+            List<SearchIndex.IndexEntry> matchedEntries,
+            List<SearchIndex.IndexEntry> byNameContainers,
+            List<SearchIndex.IndexEntry> byPathContainers)
+        {
+            if (entry == null) return;
+            if (!TextSelectorParser.Matches(selector, entry, allowIdentity)) return;
+            selectorMatchedInIndex[selectorIndex] = true;
+            if (IsContainerEntry(entry))
+            {
+                if (includeChildren)
+                {
+                    if (parsed.IsQualified) byPathContainers.Add(entry);
+                    else byNameContainers.Add(entry);
+                }
+                return;
+            }
+            if (!filters.IgnoresAll && !string.IsNullOrWhiteSpace(entry.Name) && filters.Accepts(entry))
+                matchedEntries.Add(entry);
+        }
+
+        private static void AppendContainerDescendants(
+            SearchIndex index,
+            List<SearchIndex.IndexEntry> byNameContainers,
+            List<SearchIndex.IndexEntry> byPathContainers,
+            TextTreeFilters filters,
+            List<SearchIndex.IndexEntry> matchedEntries)
+        {
+            List<SearchIndex.IndexEntry> dedupByName = DeduplicateContainers(byNameContainers);
+            List<SearchIndex.IndexEntry> dedupByPath = DeduplicateContainers(byPathContainers);
+
+            foreach (SearchIndex.IndexEntry entry in index.Objects.Values)
+            {
+                if (entry == null || IsContainerEntry(entry)) continue;
+                bool isDescendant = false;
+                for (int i = 0; i < dedupByName.Count; i++)
+                {
+                    if (IsDescendantOf(entry, dedupByName[i]))
+                    {
+                        isDescendant = true;
+                        break;
+                    }
+                }
+                if (!isDescendant)
+                {
+                    for (int i = 0; i < dedupByPath.Count; i++)
+                    {
+                        if (IsChildByPath(entry, dedupByPath[i]))
+                        {
+                            isDescendant = true;
+                            break;
+                        }
+                    }
+                }
+                if (isDescendant && filters.Accepts(entry))
+                    matchedEntries.Add(entry);
+            }
+        }
+
+        private static List<SearchIndex.IndexEntry> DeduplicateContainers(List<SearchIndex.IndexEntry> containers)
+        {
+            if (containers.Count <= 1) return containers;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var unique = new List<SearchIndex.IndexEntry>(containers.Count);
+            for (int i = 0; i < containers.Count; i++)
+            {
+                if (seen.Add(ObjectKey(containers[i])))
+                    unique.Add(containers[i]);
+            }
+            return unique;
+        }
+
+        private static List<TextSelector> FindUnmatchedExplicitTargets(SearchIndex index, List<TextSelector> explicitTargets, bool allowIdentity)
+        {
+            bool[] matched = new bool[explicitTargets.Count];
+            bool hasDerivedIndexes = index.ByNameIndex != null && index.GuidToKey != null && index.TypeIndex != null;
+            TextTreeFilters noopFilters = TextTreeFilters.Read(null);
+            var sink = new List<SearchIndex.IndexEntry>();
+            if (hasDerivedIndexes)
+            {
+                ResolveWithDerivedIndexes(index, explicitTargets, allowIdentity, includeChildren: false, noopFilters, matched, sink, null, null);
+            }
+            else
+            {
+                ResolveWithLinearScan(index, explicitTargets, allowIdentity, includeChildren: false, noopFilters, matched, sink, null, null);
+            }
+            var unmatched = new List<TextSelector>();
+            for (int i = 0; i < explicitTargets.Count; i++)
+            {
+                if (!matched[i]) unmatched.Add(explicitTargets[i]);
+            }
+            return unmatched;
         }
 
         // The entries the SDK found for explicit targets that the index does not hold. They take the request's filters
@@ -137,6 +468,8 @@ namespace GxMcp.Worker.Services
                 _ignored = TextSelectorParser.ParseMany(args?["ignore"]);
                 Limit = args?["limit"]?.ToObject<int?>() ?? 0;
             }
+
+            internal string Type => _type;
 
             internal int Limit { get; }
 

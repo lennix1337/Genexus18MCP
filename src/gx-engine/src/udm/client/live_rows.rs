@@ -18,11 +18,44 @@ pub(super) fn entity_version_from_fields(
     let declared = usize::try_from(declared)
         .map_err(|_| format!("EntityVersion DATALENGTH {declared} is negative"))?;
     let data = decode_hex_value(data_hex, declared)?;
+    let properties = properties_from_fields(entity_type, entity_id, props_len, props_hex)?;
+    Ok(EntityVersionRecord {
+        entity_type_id: entity_type,
+        entity_id,
+        entity_version_id: version_id,
+        data,
+        properties,
+    })
+}
+
+/// Decodes one `EntityVersionProperties` value from its declared byte length and hex digits.
+fn properties_from_fields(
+    entity_type: i32,
+    entity_id: i32,
+    props_len: &str,
+    props_hex: &str,
+) -> Result<Option<String>, String> {
     let declared_props = parse_live_int(props_len, "DATALENGTH(EntityVersionProperties)")?;
     let declared_props = usize::try_from(declared_props)
         .map_err(|_| format!("EntityVersionProperties DATALENGTH {declared_props} is negative"))?;
     let props_bytes = decode_hex_value(props_hex, declared_props)?;
-    entity_version_from_payloads(entity_type, entity_id, version_id, data, props_bytes)
+    properties_from_bytes(entity_type, entity_id, props_bytes)
+}
+
+/// Converts raw `EntityVersionProperties` bytes into `Option<String>`, treating empty/NULL as `None`.
+fn properties_from_bytes(
+    entity_type: i32,
+    entity_id: i32,
+    props_bytes: Vec<u8>,
+) -> Result<Option<String>, String> {
+    // A NULL column and an empty one both store no properties.
+    if props_bytes.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(String::from_utf8(props_bytes).map_err(|e| {
+            format!("EntityVersionProperties of ({entity_type}, {entity_id}) is not UTF-8: {e}")
+        })?))
+    }
 }
 
 /// Builds one `EntityVersion` record from its payload bytes, whichever transport carried them.
@@ -33,14 +66,7 @@ fn entity_version_from_payloads(
     data: Vec<u8>,
     props_bytes: Vec<u8>,
 ) -> Result<EntityVersionRecord, String> {
-    // A NULL column and an empty one both store no properties.
-    let properties = if props_bytes.is_empty() {
-        None
-    } else {
-        Some(String::from_utf8(props_bytes).map_err(|e| {
-            format!("EntityVersionProperties of ({entity_type}, {entity_id}) is not UTF-8: {e}")
-        })?)
-    };
+    let properties = properties_from_bytes(entity_type, entity_id, props_bytes)?;
     Ok(EntityVersionRecord {
         entity_type_id: entity_type,
         entity_id,
@@ -50,17 +76,33 @@ fn entity_version_from_payloads(
     })
 }
 
+/// The two select-list columns that carry `EntityVersionProperties` without `EntityVersionData`:
+/// declared byte length and the payload in either binary (TDS) or hex (`sqlcmd`) form.
+pub(super) fn part_properties_columns(prefix: &str, binary: bool) -> String {
+    if binary {
+        format!(
+            "ISNULL(DATALENGTH({prefix}EntityVersionProperties), 0), CAST({prefix}EntityVersionProperties AS VARBINARY(MAX))"
+        )
+    } else {
+        format!(
+            "ISNULL(DATALENGTH({prefix}EntityVersionProperties), 0), CONVERT(VARCHAR(MAX), CAST({prefix}EntityVersionProperties AS VARBINARY(MAX)), 2)"
+        )
+    }
+}
+
 /// The four select-list columns that carry one part: each payload's declared byte length and the
 /// payload. `sqlcmd` prints a payload as hex text; a session with binary payloads reads the same
 /// bytes as they are stored, so `prefix` is the only thing a caller chooses (`e.` or nothing).
 pub(super) fn part_payload_columns(prefix: &str, binary: bool) -> String {
     if binary {
         format!(
-            "ISNULL(DATALENGTH({prefix}EntityVersionData), 0), {prefix}EntityVersionData, ISNULL(DATALENGTH({prefix}EntityVersionProperties), 0), CAST({prefix}EntityVersionProperties AS VARBINARY(MAX))"
+            "ISNULL(DATALENGTH({prefix}EntityVersionData), 0), {prefix}EntityVersionData, {}",
+            part_properties_columns(prefix, true)
         )
     } else {
         format!(
-            "ISNULL(DATALENGTH({prefix}EntityVersionData), 0), CONVERT(VARCHAR(MAX), {prefix}EntityVersionData, 2), ISNULL(DATALENGTH({prefix}EntityVersionProperties), 0), CONVERT(VARCHAR(MAX), CAST({prefix}EntityVersionProperties AS VARBINARY(MAX)), 2)"
+            "ISNULL(DATALENGTH({prefix}EntityVersionData), 0), CONVERT(VARCHAR(MAX), {prefix}EntityVersionData, 2), {}",
+            part_properties_columns(prefix, false)
         )
     }
 }
@@ -110,18 +152,11 @@ enum PartRows {
 }
 
 impl UdmClient {
-    /// Reads `EntityVersion` part rows: `leading` columns of the caller, then the four columns of
-    /// [`part_payload_columns`]. `sql` builds the statement for the payload form the session
-    /// carries, and `key` reads a part's identity from a row's leading fields. Both forms end in
-    /// the same records. `own_session` reads on a session of its own instead of the one this
-    /// client's reads share, for a shard that is read in parallel.
-    pub(super) fn read_part_records(
+    fn fetch_part_rows(
         &self,
         own_session: bool,
-        leading: usize,
         sql: impl Fn(bool) -> String,
-        key: impl Fn(&[&str]) -> Result<(i32, i32, i32), String>,
-    ) -> Result<Vec<EntityVersionRecord>, String> {
+    ) -> Result<PartRows, String> {
         let info = self
             .connection_info
             .as_ref()
@@ -141,14 +176,41 @@ impl UdmClient {
             }
         };
         // A read view cannot fan out into independently committed SQL sessions.
-        let rows = if let Some(rows) = hook_rows {
-            rows
+        if let Some(rows) = hook_rows {
+            Ok(rows)
         } else if own_session && !self.consistent_read && self.read_session.is_some() {
-            fetch(&mut live::ReadSession::start(info)?)?
+            fetch(&mut live::ReadSession::start(info)?)
         } else {
-            self.on_read_session(info, fetch)?
-        };
-        rows.decode(leading, key)
+            self.on_read_session(info, fetch)
+        }
+    }
+
+    /// Reads `EntityVersion` part rows: `leading` columns of the caller, then the four columns of
+    /// [`part_payload_columns`]. `sql` builds the statement for the payload form the session
+    /// carries, and `key` reads a part's identity from a row's leading fields. Both forms end in
+    /// the same records. `own_session` reads on a session of its own instead of the one this
+    /// client's reads share, for a shard that is read in parallel.
+    pub(super) fn read_part_records(
+        &self,
+        own_session: bool,
+        leading: usize,
+        sql: impl Fn(bool) -> String,
+        key: impl Fn(&[&str]) -> Result<(i32, i32, i32), String>,
+    ) -> Result<Vec<EntityVersionRecord>, String> {
+        self.fetch_part_rows(own_session, sql)?.decode(leading, key)
+    }
+
+    /// Reads `EntityVersionProperties` rows without `EntityVersionData`: `leading` identity
+    /// columns followed by the two columns of [`part_properties_columns`].
+    pub(super) fn read_part_properties(
+        &self,
+        own_session: bool,
+        leading: usize,
+        sql: impl Fn(bool) -> String,
+        key: impl Fn(&[&str]) -> Result<EntityVersionKey, String>,
+    ) -> Result<Vec<(EntityVersionKey, Option<String>)>, String> {
+        self.fetch_part_rows(own_session, sql)?
+            .decode_properties(leading, key)
     }
 }
 
@@ -205,6 +267,53 @@ impl PartRows {
                         data,
                         props_bytes,
                     )
+                })
+                .collect(),
+        }
+    }
+
+    /// The `(key, properties)` pairs of properties-only rows, identical across hex and binary forms.
+    fn decode_properties(
+        self,
+        leading: usize,
+        key: impl Fn(&[&str]) -> Result<EntityVersionKey, String>,
+    ) -> Result<Vec<(EntityVersionKey, Option<String>)>, String> {
+        match self {
+            PartRows::Hex(raw) => parse_live_rows(&raw, leading + 2)?
+                .into_iter()
+                .map(|row| {
+                    let (entity_type, entity_id, version_id) = key(&row[..leading])?;
+                    let properties = properties_from_fields(
+                        entity_type,
+                        entity_id,
+                        row[leading],
+                        row[leading + 1],
+                    )?;
+                    Ok(((entity_type, entity_id, version_id), properties))
+                })
+                .collect(),
+            PartRows::Binary(rows) => rows
+                .into_iter()
+                .map(|mut row| {
+                    if row.len() != leading + 2 {
+                        return Err(format!(
+                            "the database returned a row with {} columns; expected {}",
+                            row.len(),
+                            leading + 2
+                        ));
+                    }
+                    let props = row.pop().expect("length checked above");
+                    let props_len = row.pop().expect("length checked above");
+                    let fields = row
+                        .iter()
+                        .map(leading_text)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let fields: Vec<&str> = fields.iter().map(|field| field.trim()).collect();
+                    let (entity_type, entity_id, version_id) = key(&fields)?;
+                    let props_bytes =
+                        binary_payload(&props_len, props, "EntityVersionProperties DATALENGTH")?;
+                    let properties = properties_from_bytes(entity_type, entity_id, props_bytes)?;
+                    Ok(((entity_type, entity_id, version_id), properties))
                 })
                 .collect(),
         }
@@ -651,5 +760,104 @@ mod tests {
         // Mutation check: a negative length read as zero would decode the empty hex as an empty part.
         assert!(entity_version_from_fields(7, 8, 9, "-1", "", "0", "").is_err());
         assert!(entity_version_from_fields(7, 8, 9, "0", "", "-1", "").is_err());
+    }
+
+    #[test]
+    fn part_properties_columns_omit_entity_version_data_in_both_transports() {
+        let hex = part_properties_columns("e.", false);
+        assert_eq!(
+            hex,
+            "ISNULL(DATALENGTH(e.EntityVersionProperties), 0), CONVERT(VARCHAR(MAX), CAST(e.EntityVersionProperties AS VARBINARY(MAX)), 2)"
+        );
+        assert!(!hex.contains("EntityVersionData"), "{hex}");
+
+        let binary = part_properties_columns("e.", true);
+        assert_eq!(
+            binary,
+            "ISNULL(DATALENGTH(e.EntityVersionProperties), 0), CAST(e.EntityVersionProperties AS VARBINARY(MAX))"
+        );
+        assert!(!binary.contains("EntityVersionData"), "{binary}");
+    }
+
+    #[test]
+    fn hex_text_and_binary_properties_rows_decode_identically_and_enforce_lengths() {
+        let hex = |payload: Option<&[u8]>| match payload {
+            None => "NULL".to_string(),
+            Some(bytes) => bytes.iter().map(|byte| format!("{byte:02X}")).collect(),
+        };
+        let length = |payload: Option<&[u8]>| payload.map_or(0, <[u8]>::len) as i64;
+        let bytes = |payload: Option<&[u8]>| {
+            payload.map_or(live::Value::Null, |bytes| {
+                live::Value::Bytes(bytes.to_vec())
+            })
+        };
+        let stored: [Option<&[u8]>; 4] = [
+            Some(b"<Properties><Property><Name>WEB_COMP</Name><Value>Master</Value></Property></Properties>"),
+            None,
+            Some(b""),
+            Some(b"a\tb\r\nc"),
+        ];
+        let (mut text, mut rows) = (String::new(), Vec::new());
+        for (id, properties) in stored.into_iter().enumerate() {
+            text.push_str(&format!(
+                "47\t{id}\t1\t{}\t{}\r\n",
+                length(properties),
+                hex(properties)
+            ));
+            rows.push(vec![
+                live::Value::Int(47),
+                live::Value::Int(id as i64),
+                live::Value::Int(1),
+                live::Value::Int(length(properties)),
+                bytes(properties),
+            ]);
+        }
+        let from_hex = PartRows::Hex(text)
+            .decode_properties(3, key)
+            .expect("hex properties");
+        let from_binary = PartRows::Binary(rows)
+            .decode_properties(3, key)
+            .expect("binary properties");
+        assert_eq!(from_hex, from_binary);
+        assert_eq!(
+            from_binary,
+            vec![
+                (
+                    (47, 0, 1),
+                    Some("<Properties><Property><Name>WEB_COMP</Name><Value>Master</Value></Property></Properties>".to_string())
+                ),
+                ((47, 1, 1), None),
+                ((47, 2, 1), None),
+                ((47, 3, 1), Some("a\tb\r\nc".to_string())),
+            ]
+        );
+
+        // Truncated hex, negative length, wrong column count, and binary length mismatch are refused.
+        assert!(
+            PartRows::Hex("47\t1\t1\t5\t4142\r\n".into())
+                .decode_properties(3, key)
+                .is_err()
+        );
+        assert!(
+            PartRows::Hex("47\t1\t1\t-1\t\r\n".into())
+                .decode_properties(3, key)
+                .is_err()
+        );
+        assert!(
+            PartRows::Binary(vec![vec![
+                live::Value::Int(47),
+                live::Value::Int(1),
+                live::Value::Int(1),
+                live::Value::Int(4),
+                live::Value::Bytes(b"AB".to_vec()),
+            ]])
+            .decode_properties(3, key)
+            .is_err()
+        );
+        assert!(
+            PartRows::Binary(vec![vec![live::Value::Int(47); 4]])
+                .decode_properties(3, key)
+                .is_err()
+        );
     }
 }
