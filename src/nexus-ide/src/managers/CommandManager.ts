@@ -21,6 +21,11 @@ import {
 } from "../constants";
 
 import { resolveGatewayHttpPort } from "../utils/GatewayConfig";
+import {
+  buildExtractSubroutineEdit,
+  collectSubroutineNames,
+  validateSubroutineName,
+} from "../utils/GxExtractRefactor";
 import { GxUriParser } from "../utils/GxUriParser";
 import { Logger } from "../utils/Logger";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
@@ -1206,26 +1211,69 @@ export class CommandManager {
 
       vscode.commands.registerCommand(
         "nexus-ide.extractProcedure",
-        async () => {
+        async (targetUri?: vscode.Uri, targetRange?: vscode.Range) => {
           const activeEditor = vscode.window.activeTextEditor;
-          const targetEditor =
-            activeEditor && GxUriParser.isGeneXusUri(activeEditor.document.uri)
-              ? activeEditor
-              : vscode.window.visibleTextEditors.find((e) =>
-                  GxUriParser.isGeneXusUri(e.document.uri),
-                );
+          let activeDoc: vscode.TextDocument | undefined;
+          let selection: vscode.Range | undefined =
+            targetRange instanceof vscode.Range ? targetRange : undefined;
 
-          if (!targetEditor) {
-            vscode.window.showWarningMessage(
-              "Open a GeneXus object editor to extract code to a Procedure.",
-            );
-            return;
+          if (targetUri instanceof vscode.Uri) {
+            const targetKey = targetUri.toString();
+            const matchingEditor =
+              activeEditor?.document.uri.toString() === targetKey
+                ? activeEditor
+                : vscode.window.visibleTextEditors.find(
+                    (e) => e.document.uri.toString() === targetKey,
+                  );
+
+            if (matchingEditor) {
+              activeDoc = matchingEditor.document;
+              if (!selection) {
+                selection = matchingEditor.selection;
+              }
+            } else {
+              activeDoc = vscode.workspace.textDocuments.find(
+                (doc) => doc.uri.toString() === targetKey,
+              );
+              if (!activeDoc) {
+                try {
+                  activeDoc = await vscode.workspace.openTextDocument(targetUri);
+                } catch (e) {
+                  Logger.warn(
+                    `[Nexus IDE] Failed to open target URI '${targetUri.toString()}' for extractProcedure: ${e}`,
+                  );
+                }
+              }
+            }
+
+            if (activeDoc && !GxUriParser.isGeneXusUri(activeDoc.uri)) {
+              activeDoc = undefined;
+            }
           }
 
-          const activeDoc = targetEditor.document;
-          const selection = targetEditor.selection;
-          const code = activeDoc.getText(selection);
-          if (!code) {
+          if (!activeDoc) {
+            const targetEditor =
+              activeEditor && GxUriParser.isGeneXusUri(activeEditor.document.uri)
+                ? activeEditor
+                : vscode.window.visibleTextEditors.find((e) =>
+                    GxUriParser.isGeneXusUri(e.document.uri),
+                  );
+
+            if (!targetEditor) {
+              vscode.window.showWarningMessage(
+                "Open a GeneXus object editor to extract code to a Procedure.",
+              );
+              return;
+            }
+
+            activeDoc = targetEditor.document;
+            if (!selection) {
+              selection = targetEditor.selection;
+            }
+          }
+
+          const code = selection ? activeDoc.getText(selection) : "";
+          if (!code || code.trim().length === 0) {
             vscode.window.showErrorMessage(
               "Select a block of code to extract.",
             );
@@ -1281,6 +1329,120 @@ export class CommandManager {
               }
             },
           );
+        },
+      ),
+
+      vscode.commands.registerCommand(
+        "nexus-ide.extractSubroutine",
+        async (targetUri?: vscode.Uri, targetRange?: vscode.Range) => {
+          const activeEditor = vscode.window.activeTextEditor;
+          let targetEditor: vscode.TextEditor | undefined;
+          let targetDoc: vscode.TextDocument | undefined;
+          let selection: vscode.Range | undefined =
+            targetRange instanceof vscode.Range ? targetRange : undefined;
+
+          if (targetUri instanceof vscode.Uri) {
+            const targetKey = targetUri.toString();
+            targetEditor =
+              activeEditor?.document.uri.toString() === targetKey
+                ? activeEditor
+                : vscode.window.visibleTextEditors.find(
+                    (e) => e.document.uri.toString() === targetKey,
+                  );
+
+            if (targetEditor) {
+              targetDoc = targetEditor.document;
+              if (!selection) {
+                selection = targetEditor.selection;
+              }
+            } else {
+              targetDoc = vscode.workspace.textDocuments.find(
+                (doc) => doc.uri.toString() === targetKey,
+              );
+              if (!targetDoc) {
+                try {
+                  targetDoc = await vscode.workspace.openTextDocument(targetUri);
+                } catch (e) {
+                  Logger.warn(
+                    `[Nexus IDE] Failed to open target URI '${targetUri.toString()}' for extractSubroutine: ${e}`,
+                  );
+                }
+              }
+            }
+          }
+
+          if (!targetDoc) {
+            targetEditor =
+              activeEditor &&
+              (GxUriParser.isGeneXusUri(activeEditor.document.uri) ||
+                activeEditor.document.languageId === "genexus")
+                ? activeEditor
+                : vscode.window.visibleTextEditors.find(
+                    (e) =>
+                      GxUriParser.isGeneXusUri(e.document.uri) ||
+                      e.document.languageId === "genexus",
+                  );
+
+            if (!targetEditor) {
+              vscode.window.showWarningMessage(
+                "Open a GeneXus editor to extract code to a Subroutine.",
+              );
+              return;
+            }
+
+            targetDoc = targetEditor.document;
+            if (!selection) {
+              selection = targetEditor.selection;
+            }
+          }
+
+          if (
+            !selection ||
+            selection.isEmpty ||
+            targetDoc.getText(selection).trim().length === 0
+          ) {
+            vscode.window.showErrorMessage(
+              "Select a block of code to extract.",
+            );
+            return;
+          }
+
+          const existingSubs = collectSubroutineNames(targetDoc);
+          const rawSubName = await vscode.window.showInputBox({
+            prompt: "New Subroutine name:",
+            placeHolder: "e.g. CalculateTotals",
+            validateInput: (value) => validateSubroutineName(value, existingSubs),
+          });
+          if (rawSubName === undefined) return;
+
+          const validationError = validateSubroutineName(rawSubName, existingSubs);
+          if (validationError) {
+            vscode.window.showErrorMessage(validationError);
+            return;
+          }
+
+          const subName = rawSubName.trim();
+          const indentUnit =
+            targetEditor?.options.insertSpaces === false
+              ? "\t"
+              : " ".repeat(
+                  typeof targetEditor?.options.tabSize === "number"
+                    ? targetEditor.options.tabSize
+                    : 4,
+                );
+
+          const edit = buildExtractSubroutineEdit(
+            targetDoc,
+            selection,
+            subName,
+            indentUnit,
+          );
+          const applied = await vscode.workspace.applyEdit(edit);
+          if (!applied) {
+            vscode.window.showErrorMessage(
+              `Failed to extract subroutine '${subName}'.`,
+            );
+          }
         },
       ),
 

@@ -315,6 +315,12 @@
         "icon": "$(symbol-method)"
       },
       {
+        "command": "nexus-ide.extractSubroutine",
+        "title": "Extract to Subroutine",
+        "category": "GeneXus",
+        "icon": "$(symbol-function)"
+      },
+      {
         "command": "nexus-ide.viewHistory",
         "title": "View Object History",
         "category": "GeneXus",

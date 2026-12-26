@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { isValidExtractSelection } from './utils/GxExtractRefactor';
 
 /**
  * Diagnostic codes emitted by GxDiagnosticProvider (via genexus_analyze mode=linter,
@@ -18,9 +19,17 @@ import * as vscode from 'vscode';
 const UNUSED_VARIABLE_CODE = 'GX008';
 const UNUSED_VARIABLE_MESSAGE = /^Variable '(&\w+)' is never used\.$/;
 const AUTO_FIX_COMMAND = 'nexus-ide.autoFix';
+const EXTRACT_SUBROUTINE_COMMAND = 'nexus-ide.extractSubroutine';
+const EXTRACT_PROCEDURE_COMMAND = 'nexus-ide.extractProcedure';
 
 export class GxCodeActionProvider implements vscode.CodeActionProvider {
     public static readonly kind = vscode.CodeActionKind.QuickFix;
+    public static readonly providedCodeActionKinds = [
+        vscode.CodeActionKind.QuickFix,
+        vscode.CodeActionKind.RefactorExtract,
+    ];
+
+    constructor(private readonly getPart?: (uri: vscode.Uri) => string) {}
 
     public async provideCodeActions(
         document: vscode.TextDocument,
@@ -30,16 +39,66 @@ export class GxCodeActionProvider implements vscode.CodeActionProvider {
     ): Promise<vscode.CodeAction[]> {
         const actions: vscode.CodeAction[] = [];
 
-        for (const diagnostic of context.diagnostics) {
-            if (!diagnostic.range.intersection(range) && !diagnostic.range.contains(range)) {
-                continue;
-            }
+        const wantsQuickFix =
+            !context.only || context.only.intersects(vscode.CodeActionKind.QuickFix);
+        const wantsRefactorExtract =
+            !context.only || context.only.intersects(vscode.CodeActionKind.RefactorExtract);
 
-            const action = this.buildActionFor(document, diagnostic);
-            if (action) actions.push(action);
+        if (wantsQuickFix) {
+            for (const diagnostic of context.diagnostics) {
+                if (!diagnostic.range.intersection(range) && !diagnostic.range.contains(range)) {
+                    continue;
+                }
+
+                const action = this.buildActionFor(document, diagnostic);
+                if (action) actions.push(action);
+            }
+        }
+
+        const isSelectionOrExplicitRefactor =
+            range instanceof vscode.Selection ||
+            (context.only !== undefined && wantsRefactorExtract);
+
+        if (
+            wantsRefactorExtract &&
+            isSelectionOrExplicitRefactor &&
+            isValidExtractSelection(document, range, this.getPart)
+        ) {
+            actions.push(
+                this.buildExtractSubroutineAction(document, range),
+                this.buildExtractProcedureAction(document, range),
+            );
         }
 
         return actions;
+    }
+
+    private buildExtractSubroutineAction(
+        document: vscode.TextDocument,
+        range: vscode.Range,
+    ): vscode.CodeAction {
+        const title = 'Extract to Subroutine';
+        const action = new vscode.CodeAction(title, vscode.CodeActionKind.RefactorExtract);
+        action.command = {
+            command: EXTRACT_SUBROUTINE_COMMAND,
+            title,
+            arguments: [document.uri, range],
+        };
+        return action;
+    }
+
+    private buildExtractProcedureAction(
+        document: vscode.TextDocument,
+        range: vscode.Range,
+    ): vscode.CodeAction {
+        const title = 'Extract to Procedure...';
+        const action = new vscode.CodeAction(title, vscode.CodeActionKind.RefactorExtract);
+        action.command = {
+            command: EXTRACT_PROCEDURE_COMMAND,
+            title,
+            arguments: [document.uri, range],
+        };
+        return action;
     }
 
     private buildActionFor(document: vscode.TextDocument, diagnostic: vscode.Diagnostic): vscode.CodeAction | undefined {

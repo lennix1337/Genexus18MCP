@@ -7,6 +7,8 @@
 
 ### Added
 
+- **Nexus IDE `RefactorExtract` code actions with instant local subroutine extraction and lightbulb procedure extraction.** Extended `GxCodeActionProvider` (`src/nexus-ide/src/codeActionProvider.ts`) and `ProviderManager.register()` (`src/nexus-ide/src/managers/ProviderManager.ts`) to register both `vscode.CodeActionKind.QuickFix` and `vscode.CodeActionKind.RefactorExtract` with `context.only` filtering. Valid non-empty, non-whitespace, non-comment, block-balanced selections in executable GeneXus `Source` and `Events` parts (validated locally with `GxBlockScanner` without MCP calls) now surface `Extract to Subroutine` and `Extract to Procedure...` in `Ctrl+.` and `Ctrl+Shift+R`. Added `nexus-ide.extractSubroutine` in `CommandManager` and `src/nexus-ide/package.json` to validate against empty and duplicate `Sub` names and apply a single atomic `vscode.WorkspaceEdit` (supporting unsaved buffers and single-step `Ctrl+Z` undo) that replaces the selection with `Do '<SubName>'` and appends `Sub '<SubName>' ... EndSub`, and updated `nexus-ide.extractProcedure` to accept optional `targetUri` and `targetRange` arguments while preserving Command Palette and Action Center sidebar execution.
+
 ### Changed
 
 ### Fixed
