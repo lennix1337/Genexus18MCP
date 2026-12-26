@@ -278,7 +278,9 @@ impl UdmReader {
     /// parts and KB-tree nodes as entities of their own.
     pub fn list_objects(&self) -> Result<Vec<ObjectRow>, String> {
         let resolver = self.client.entity_type_resolver()?;
-        let records = self.client.get_active_objects(self.model_id)?;
+        let records = self
+            .client
+            .get_active_objects_by_types(self.model_id, &resolver.served_object_type_ids())?;
         Ok(records
             .iter()
             .filter_map(|record| {
@@ -311,7 +313,9 @@ impl UdmReader {
         requested: Option<&[String]>,
     ) -> Result<Option<LoadedObject>, String> {
         let resolver = self.client.entity_type_resolver()?;
-        let records = self.client.get_active_objects(self.model_id)?;
+        let records = self
+            .client
+            .get_active_objects_by_types(self.model_id, &resolver.served_object_type_ids())?;
         let Some((record, kind)) = find_object(&records, &resolver, name)? else {
             return Ok(None);
         };
@@ -436,16 +440,18 @@ impl UdmReader {
                 "Entity type {entity_type_id} is not a served object type in this Knowledge Base (see docs/udm_storage_notes.md)"
             )
         })?;
-        let active_records = self.client.get_active_objects(self.model_id)?;
-        let record = active_records
-            .iter()
-            .find(|r| r.entity_type_id == entity_type_id && r.entity_id == entity_id)
+        let record = self
+            .client
+            .get_active_object_by_id(self.model_id, entity_type_id, entity_id)?
             .ok_or_else(|| {
                 format!(
                     "Active object not found for ModelId {}, EntityTypeId {entity_type_id}, EntityId {entity_id}",
                     self.model_id
                 )
             })?;
+        let active_records = self
+            .client
+            .get_active_objects_by_types(self.model_id, &resolver.served_object_type_ids())?;
 
         self.client.prefetch_cross_references_for_entities(
             self.model_id,
@@ -453,8 +459,8 @@ impl UdmReader {
         )?;
         let system_root = self.system_root(&resolver)?;
         let targets = object_targets(&active_records, &resolver, system_root);
-        let is_root = is_system_root(record, system_root);
-        self.hydrate_object(record, kind, is_root, &resolver, &targets)
+        let is_root = is_system_root(&record, system_root);
+        self.hydrate_object(&record, kind, is_root, &resolver, &targets)
     }
 
     /// Reads an active object by its name (case-insensitive). Names that resolve
@@ -462,7 +468,9 @@ impl UdmReader {
     /// objects and are reported as not found.
     pub fn read_object_by_name(&self, name: &str) -> Result<Option<KbObject>, String> {
         let resolver = self.client.entity_type_resolver()?;
-        let active_records = self.client.get_active_objects(self.model_id)?;
+        let active_records = self
+            .client
+            .get_active_objects_by_types(self.model_id, &resolver.served_object_type_ids())?;
         let Some((record, kind)) = find_object(&active_records, &resolver, name)? else {
             return Ok(None);
         };
@@ -486,7 +494,9 @@ impl UdmReader {
         name: &str,
     ) -> Result<Option<(ObjectId, Vec<KbObject>)>, String> {
         let resolver = self.client.entity_type_resolver()?;
-        let active_records = self.client.get_active_objects(self.model_id)?;
+        let active_records = self
+            .client
+            .get_active_objects_by_types(self.model_id, &resolver.served_object_type_ids())?;
         let Some((record, _)) = find_object(&active_records, &resolver, name)? else {
             return Ok(None);
         };

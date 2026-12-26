@@ -733,17 +733,26 @@ pub fn query_objects(
     };
 
     let reader = UdmReader::new(shared_client(client));
-    let rows = reader.list_objects()?;
+    let model_id = client.design_model_id();
+    let resolver = client.entity_type_resolver()?;
 
-    // `usedby:` resolves the named target once, then keeps the objects whose
-    // cross-references point at it.
+    // `usedby:` resolves the named target once via a name-scoped lookup, then keeps only objects
+    // whose cross-references point at it.
     let referencing: Option<HashSet<(i32, i32)>> = match used_by_filter {
         None => None,
         Some(target) => {
-            let Some(target_row) = rows
-                .iter()
-                .find(|row| row.name.eq_ignore_ascii_case(target))
-            else {
+            let candidates = client.get_active_objects_by_name(model_id, target)?;
+            let Some(target_row) = candidates.into_iter().find_map(|record| {
+                resolver
+                    .object_kind(record.entity_type_id)
+                    .map(|kind| ObjectRow {
+                        name: record.name,
+                        kind,
+                        entity_type_id: record.entity_type_id,
+                        entity_id: record.entity_id,
+                        entity_version_id: record.entity_version_id,
+                    })
+            }) else {
                 return Ok(QueryResult {
                     objects: Vec::new(),
                     total: 0,
@@ -751,18 +760,44 @@ pub fn query_objects(
                 });
             };
             let references = reader.references_for_model()?;
-            Some(
-                references
-                    .iter()
-                    .filter(|reference| {
-                        reference.to_entity_type_id == target_row.entity_type_id
-                            && reference.to_entity_id == target_row.entity_id
-                    })
-                    .map(|reference| (reference.from_entity_type_id, reference.from_entity_id))
-                    .collect(),
-            )
+            let refs: HashSet<(i32, i32)> = references
+                .iter()
+                .filter(|reference| {
+                    reference.to_entity_type_id == target_row.entity_type_id
+                        && reference.to_entity_id == target_row.entity_id
+                })
+                .map(|reference| (reference.from_entity_type_id, reference.from_entity_id))
+                .collect();
+            if refs.is_empty() {
+                return Ok(QueryResult {
+                    objects: Vec::new(),
+                    total: 0,
+                    truncated: false,
+                });
+            }
+            Some(refs)
         }
     };
+
+    let type_ids: Vec<i32> = match kind_filter {
+        Some(kind) => resolver.object_type_id(kind).ok().into_iter().collect(),
+        None => resolver.served_object_type_ids(),
+    };
+    let rows: Vec<ObjectRow> = client
+        .get_active_objects_by_types(model_id, &type_ids)?
+        .into_iter()
+        .filter_map(|record| {
+            resolver
+                .object_kind(record.entity_type_id)
+                .map(|kind| ObjectRow {
+                    name: record.name,
+                    kind,
+                    entity_type_id: record.entity_type_id,
+                    entity_id: record.entity_id,
+                    entity_version_id: record.entity_version_id,
+                })
+        })
+        .collect();
 
     let filtered: Vec<&ObjectRow> = rows
         .iter()

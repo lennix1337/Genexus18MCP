@@ -114,17 +114,7 @@ impl UdmClient {
             // cache here reported "no objects" for a database the client could
             // not read.
             let raw = self.execute_live_sql(&sql)?;
-            let rows = parse_live_rows(&raw, 4)?;
-            let mut fetched = Vec::with_capacity(rows.len());
-            for row in rows {
-                fetched.push(ModelEntityVersionRecord {
-                    model_id,
-                    entity_type_id: parse_live_int(row[0], "EntityTypeId")?,
-                    entity_id: parse_live_int(row[1], "EntityId")?,
-                    entity_version_id: parse_live_int(row[2], "EntityVersionId")?,
-                    name: row[3].to_string(),
-                });
-            }
+            let fetched = parse_model_entity_version_rows(model_id, &raw)?;
             let mut store = self
                 .storage
                 .write()
@@ -148,6 +138,122 @@ impl UdmClient {
             .model_entity_versions_for_model(model_id)
             .cloned()
             .collect())
+    }
+
+    /// Retrieves active `ModelEntityVersion` rows in `model_id` whose `EntityTypeId` is in
+    /// `entity_type_ids`.
+    ///
+    /// On a live connection this pushes `EntityTypeId IN (...)` into SQL and does not insert the
+    /// partial subset into `self.storage`, so a subsequent [`Self::get_active_objects`] call will
+    /// not treat partial rows as a complete model.
+    pub fn get_active_objects_by_types(
+        &self,
+        model_id: i32,
+        entity_type_ids: &[i32],
+    ) -> Result<Vec<ModelEntityVersionRecord>, String> {
+        if entity_type_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut type_ids = entity_type_ids.to_vec();
+        type_ids.sort_unstable();
+        type_ids.dedup();
+
+        if self.connection_info.is_some() {
+            let ids = type_ids
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SET NOCOUNT ON; SELECT EntityTypeId, EntityId, EntityVersionId, ModelEntityVersionName FROM ModelEntityVersion WHERE ModelId = {model_id} AND EntityTypeId IN ({ids})"
+            );
+            let raw = self.execute_live_sql(&sql)?;
+            let mut fetched = parse_model_entity_version_rows(model_id, &raw)?;
+            fetched.retain(|rec| type_ids.binary_search(&rec.entity_type_id).is_ok());
+            return Ok(fetched);
+        }
+
+        let store = self
+            .storage
+            .read()
+            .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+        Ok(store
+            .model_entity_versions_for_model(model_id)
+            .filter(|rec| type_ids.binary_search(&rec.entity_type_id).is_ok())
+            .cloned()
+            .collect())
+    }
+
+    /// Retrieves active `ModelEntityVersion` rows in `model_id` matching `name` case-insensitively
+    /// across all entity types (so callers can still detect cross-type name collisions).
+    ///
+    /// On a live connection this validates ASCII/control-character safety, escapes single quotes,
+    /// pushes the name predicate into SQL, and does not insert partial rows into `self.storage`.
+    pub fn get_active_objects_by_name(
+        &self,
+        model_id: i32,
+        name: &str,
+    ) -> Result<Vec<ModelEntityVersionRecord>, String> {
+        if self.connection_info.is_some() {
+            let escaped = validate_and_escape_ascii_sql_name(name)?;
+            let sql = format!(
+                "SET NOCOUNT ON; SELECT EntityTypeId, EntityId, EntityVersionId, ModelEntityVersionName FROM ModelEntityVersion WHERE ModelId = {model_id} AND LOWER(ModelEntityVersionName) = N'{escaped}'"
+            );
+            let raw = self.execute_live_sql(&sql)?;
+            let mut fetched = parse_model_entity_version_rows(model_id, &raw)?;
+            fetched.retain(|rec| rec.name.eq_ignore_ascii_case(name));
+            return Ok(fetched);
+        }
+
+        let store = self
+            .storage
+            .read()
+            .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+        Ok(store
+            .model_entity_versions_for_model(model_id)
+            .filter(|rec| rec.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .collect())
+    }
+
+    /// Retrieves the single active `ModelEntityVersion` row matching
+    /// `(model_id, entity_type_id, entity_id)`, or `None` when absent.
+    ///
+    /// On a live connection this pushes `EntityTypeId` and `EntityId` into SQL and does not insert
+    /// partial rows into `self.storage`. Multiple active rows for the same entity are refused.
+    pub fn get_active_object_by_id(
+        &self,
+        model_id: i32,
+        entity_type_id: i32,
+        entity_id: i32,
+    ) -> Result<Option<ModelEntityVersionRecord>, String> {
+        let matches = if self.connection_info.is_some() {
+            let sql = format!(
+                "SET NOCOUNT ON; SELECT EntityTypeId, EntityId, EntityVersionId, ModelEntityVersionName FROM ModelEntityVersion WHERE ModelId = {model_id} AND EntityTypeId = {entity_type_id} AND EntityId = {entity_id}"
+            );
+            let raw = self.execute_live_sql(&sql)?;
+            let mut fetched = parse_model_entity_version_rows(model_id, &raw)?;
+            fetched
+                .retain(|rec| rec.entity_type_id == entity_type_id && rec.entity_id == entity_id);
+            fetched
+        } else {
+            let store = self
+                .storage
+                .read()
+                .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+            store
+                .model_entity_versions_for_entity(model_id, entity_type_id, entity_id)
+                .cloned()
+                .collect()
+        };
+
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(matches.into_iter().next()),
+            count => Err(format!(
+                "ModelEntityVersion ({model_id}, {entity_type_id}, {entity_id}) matched {count} active rows; expected at most one"
+            )),
+        }
     }
 
     /// The holder (module or folder) of every row of the model, read from the live database. A row without a
@@ -728,6 +834,36 @@ impl UdmClient {
 }
 
 const SYSTEM_ROOT_MODULE_COLUMNS: usize = 3;
+
+/// Parses the 4-column `ModelEntityVersion` select list used by active-object reads.
+fn parse_model_entity_version_rows(
+    model_id: i32,
+    raw: &str,
+) -> Result<Vec<ModelEntityVersionRecord>, String> {
+    let rows = parse_live_rows(raw, 4)?;
+    let mut fetched = Vec::with_capacity(rows.len());
+    for row in rows {
+        fetched.push(ModelEntityVersionRecord {
+            model_id,
+            entity_type_id: parse_live_int(row[0], "EntityTypeId")?,
+            entity_id: parse_live_int(row[1], "EntityId")?,
+            entity_version_id: parse_live_int(row[2], "EntityVersionId")?,
+            name: row[3].to_string(),
+        });
+    }
+    Ok(fetched)
+}
+
+/// Validates that an object name is nonempty ASCII without control characters and escapes single
+/// quotes for safe interpolation into a T-SQL `N'...'` lowercase literal.
+fn validate_and_escape_ascii_sql_name(name: &str) -> Result<String, String> {
+    if name.is_empty() || !name.is_ascii() || name.chars().any(char::is_control) {
+        return Err(
+            "SQL name filter requires a nonempty ASCII name without control characters".into(),
+        );
+    }
+    Ok(name.to_ascii_lowercase().replace('\'', "''"))
+}
 
 /// The candidate-row query behind [`UdmClient::system_root_module`]: the model's parent-less
 /// `EntityId` 1 row of the Module type, with its owner GUID.

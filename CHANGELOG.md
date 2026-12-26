@@ -9,6 +9,8 @@
 
 ### Changed
 
+- **`gx-engine` now pushes entity type, entity ID, and case-insensitive name filters into targeted `ModelEntityVersion` SQL queries.** Added `EntityTypeResolver::served_object_type_ids` (`src/gx-engine/src/udm/entity_types.rs`) and targeted `UdmClient` reads (`get_active_objects_by_types`, `get_active_objects_by_name` with ASCII/control-character validation and SQL quote escaping, and `get_active_object_by_id` in `src/gx-engine/src/udm/client/model_reads.rs`) that never pollute `self.storage` full-model cache detection. Updated `UdmClient::object_inspect_minimal`, `UdmClient::object_list_page`, `kb_ops::query_objects`, and `UdmReader` (`list_objects`, `load_object_by_name`, `read_object`, `read_object_by_name`, `read_closure_by_name`) to query only matching rows instead of scanning all `ModelEntityVersion` rows (parts and IDE metadata), eliminating duplicate full-model clones in inspection while preserving cross-type name-collision refusals, `.NET OrdinalIgnoreCase` listing order, `usedby:` resolution, and suffixed `ObjectId` assignment.
+
 ### Fixed
 
 - **`genexus_structure action=update_visual` reported a removal as saved and left the member in the Transaction.** An attribute or sub-level left out of the payload is now removed, and only with `payload.allowRemoval=true`: without it the write is refused (`RemovalRequiresConfirmation`, the same as for SDTs) and `dryRun` lists what would go. The Nexus IDE Structure panel sends it when you delete a row. When the SDK refuses a removal, the answer carries its error and `persisted: false`.
