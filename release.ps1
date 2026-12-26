@@ -1532,9 +1532,7 @@ $extDir = Join-Path $root 'src\nexus-ide'
 $vsixPath = Join-Path $root "nexus-ide-$Version.vsix"
 if (-not $SkipBuild) {
     Step "Building Nexus IDE VSIX"
-    if (-not (Test-Path (Join-Path $extDir 'node_modules'))) {
-        Invoke-Cmd 'npm' @('--prefix', $extDir, 'install')
-    }
+    Invoke-Cmd 'npm' @('--prefix', $extDir, 'ci')
     Invoke-Cmd 'npm' @('--prefix', $extDir, 'run', 'compile')
     if (-not $DryRun) {
         Push-Location $extDir
