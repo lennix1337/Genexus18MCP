@@ -54,6 +54,90 @@ pub fn is_native_level(xml: &str) -> bool {
     }
 }
 
+/// A parsed native `<Level>` `STRUCTURE` document, ready to inspect attribute IDs before decoding
+/// without re-parsing the XML.
+pub(crate) struct ParsedNativeLevel<'a> {
+    document: Document<'a>,
+}
+
+/// Result of parsing a stored Transaction `STRUCTURE` text once.
+pub(crate) enum ParsedStructure<'a> {
+    /// A well-formed XML document whose root is not `<Level>`; held unchanged by the reader.
+    NonNative,
+    /// A native `<Level>` document parsed once and ready for attribute prefetch and decoding.
+    Native(ParsedNativeLevel<'a>),
+    /// Over-sized or malformed XML that must be refused with the same message as [`decode`].
+    Invalid(String),
+}
+
+impl ParsedNativeLevel<'_> {
+    /// Extracts valid numeric `<Attribute Id>` values from direct children of the root `<Level>`,
+    /// stopping after [`MAX_ATTRIBUTES`] `<Attribute>` elements.
+    pub(crate) fn attribute_ids(&self) -> Vec<i32> {
+        let root = self.document.root_element();
+        if root.attribute("Id") != Some("1") {
+            return Vec::new();
+        }
+        let mut ids = Vec::new();
+        let mut seen_attributes = 0usize;
+        for child in root.children().filter(|n| n.is_element()) {
+            if child.tag_name().name() == "Attribute" {
+                if seen_attributes == MAX_ATTRIBUTES {
+                    break;
+                }
+                seen_attributes += 1;
+                if let Some(id) = child
+                    .attribute("Id")
+                    .and_then(|raw| raw.parse::<i32>().ok())
+                {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// Decodes this already-parsed native `<Level>` document into a portable [`TransactionStructure`].
+    pub(crate) fn decode(
+        &self,
+        transaction: &str,
+        lookup: &Lookup<'_>,
+    ) -> Result<TransactionStructure, String> {
+        decode_document(&self.document, transaction, lookup)
+    }
+}
+
+/// Parses a stored Transaction `STRUCTURE` text once with DTDs disabled, distinguishing non-native
+/// well-formed XML (held unchanged) from native `<Level>` documents and over-sized/malformed XML.
+pub(crate) fn parse_structure<'a>(xml: &'a str, transaction: &str) -> ParsedStructure<'a> {
+    if xml.len() > MAX_XML_BYTES {
+        return ParsedStructure::Invalid(format!(
+            "STRUCTURE of '{transaction}' is {} bytes, above the {MAX_XML_BYTES}-byte limit",
+            xml.len()
+        ));
+    }
+    // The declaration says `encoding="utf-16"`, but the stored text is ASCII and roxmltree reads a
+    // `&str` whatever the declared encoding is, so the text is parsed as it is stored.
+    let document = match Document::parse_with_options(
+        xml,
+        ParsingOptions {
+            allow_dtd: false,
+            ..ParsingOptions::default()
+        },
+    ) {
+        Ok(document) => document,
+        Err(e) => {
+            return ParsedStructure::Invalid(format!(
+                "STRUCTURE of '{transaction}' is not well formed XML: {e}"
+            ));
+        }
+    };
+    if document.root_element().tag_name().name() != "Level" {
+        return ParsedStructure::NonNative;
+    }
+    ParsedStructure::Native(ParsedNativeLevel { document })
+}
+
 /// Decodes one Transaction's served `STRUCTURE` part. `transaction` is the Transaction's name: the root
 /// level takes it, and every error names it.
 pub fn decode(
@@ -77,6 +161,14 @@ pub fn decode(
         },
     )
     .map_err(|e| format!("STRUCTURE of '{transaction}' is not well formed XML: {e}"))?;
+    decode_document(&document, transaction, lookup)
+}
+
+fn decode_document(
+    document: &Document<'_>,
+    transaction: &str,
+    lookup: &Lookup<'_>,
+) -> Result<TransactionStructure, String> {
     let root = document.root_element();
     if root.tag_name().name() != "Level" {
         return Err(format!(
@@ -481,5 +573,75 @@ mod tests {
                 && error.contains("must have at least one key attribute"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn parse_structure_classifies_documents_extracts_ids_and_matches_decode() {
+        assert!(matches!(
+            parse_structure(
+                r#"<Structure><Level Name="Customer"><Attribute Name="CustomerId" Key="True"/></Level></Structure>"#,
+                "Customer"
+            ),
+            ParsedStructure::NonNative
+        ));
+
+        match parse_structure("<Level Id=\"1\">", "Broken") {
+            ParsedStructure::Invalid(err) => {
+                assert!(err.contains("is not well formed XML"), "{err}");
+            }
+            _ => panic!("expected Invalid for malformed XML"),
+        }
+
+        let oversized = " ".repeat(MAX_XML_BYTES + 1);
+        match parse_structure(&oversized, "Huge") {
+            ParsedStructure::Invalid(err) => {
+                assert!(err.contains("above the"), "{err}");
+            }
+            _ => panic!("expected Invalid for oversized XML"),
+        }
+
+        let lookup = Lookup {
+            attribute_name: &names,
+            attribute_type: &types,
+            attribute_super_key: &no_super_keys,
+        };
+        let parsed = match parse_structure(LIVE_MOVE_ATTRIBUTE, "LiveMoveAttribute") {
+            ParsedStructure::Native(parsed) => parsed,
+            _ => panic!("expected Native"),
+        };
+        assert_eq!(parsed.attribute_ids(), vec![27, 28, 29]);
+        let via_parsed = parsed
+            .decode("LiveMoveAttribute", &lookup)
+            .expect("decodes via parsed");
+        let via_decode = decode(LIVE_MOVE_ATTRIBUTE, "LiveMoveAttribute", &lookup).expect("decode");
+        assert_eq!(
+            serde_json::to_string(&via_parsed).unwrap(),
+            serde_json::to_string(&via_decode).unwrap()
+        );
+
+        let wrong_root_id = match parse_structure(
+            r#"<Level Id="2"><Attribute Id="27" IsKey="True"/></Level>"#,
+            "WrongRoot",
+        ) {
+            ParsedStructure::Native(parsed) => parsed,
+            _ => panic!("expected Native"),
+        };
+        assert!(wrong_root_id.attribute_ids().is_empty());
+
+        let mut many_xml = String::from(r#"<Level Id="1"><Properties />"#);
+        many_xml.push_str(r#"<Attribute Id="bad" IsKey="True"/>"#);
+        for i in 1..=(MAX_ATTRIBUTES as i32 + 5) {
+            many_xml.push_str(&format!(r#"<Attribute Id="{i}" IsKey="False"/>"#));
+        }
+        many_xml.push_str("</Level>");
+        let many = match parse_structure(&many_xml, "Many") {
+            ParsedStructure::Native(parsed) => parsed,
+            _ => panic!("expected Native"),
+        };
+        // The first `<Attribute>` has non-numeric Id="bad" and still counts toward MAX_ATTRIBUTES.
+        let ids = many.attribute_ids();
+        assert_eq!(ids.len(), MAX_ATTRIBUTES - 1);
+        assert_eq!(ids.first(), Some(&1));
+        assert_eq!(ids.last(), Some(&((MAX_ATTRIBUTES - 1) as i32)));
     }
 }
