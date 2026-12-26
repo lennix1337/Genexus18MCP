@@ -275,7 +275,17 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
       const retry2 = handle.emitMessage({ command: "retry" });
       assert.strictEqual(getCalls, 2, "duplicate retry message during in-flight load must be ignored");
 
-      retryDeferred.resolve({ children: [{ name: "CustomerId", type: "Numeric(4.0)" }] });
+      // Envelope of a real Transaction get_visual response.
+      retryDeferred.resolve({
+        status: "ok",
+        code: "StructureRead",
+        target: "Transaction:Customer",
+        result: {
+          name: "Customer",
+          type: "Transaction",
+          children: [{ name: "CustomerId", isKey: true, isLevel: false, type: "NUMERIC(4)", nullable: "No" }],
+        },
+      });
       await Promise.all([retry1, retry2]);
 
       assert.ok(handle.panel.webview.html.includes('id="save-error-banner"'), "expected structure view after retry");
@@ -283,6 +293,8 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
         handle.postedMessages.some((m: any) => m.type === "update"),
         "expected update message after retry succeeds",
       );
+      const loaded = handle.postedMessages.find((m: any) => m.type === "update") as any;
+      assert.strictEqual(loaded.structure.children[0].name, "CustomerId");
 
       // Trigger save failure and verify formatted MCP error is posted to the webview.
       await handle.emitMessage({ command: "save", structure: { children: [{ name: "CustomerId" }] } });
@@ -322,7 +334,13 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
       const retry2 = handle.emitMessage({ command: "retry" });
       assert.strictEqual(calls, 2, "overlapping retry in IndexView must be ignored");
 
-      retryDeferred.resolve({ indexes: [{ name: "ICustomer", isPrimary: true, isUnique: true, attributes: [] }] });
+      // Envelope of a real get_indexes response.
+      retryDeferred.resolve({
+        status: "ok",
+        code: "IndexesRead",
+        target: "Table:Customer",
+        result: { name: "Customer", indexes: [{ name: "ICustomer", isPrimary: true, isUnique: true, attributes: [] }] },
+      });
       await Promise.all([retry1, retry2]);
 
       assert.ok(

@@ -109,8 +109,11 @@ namespace GxMcp.Gateway.Tests
             foreach (string a in args) start.ArgumentList.Add(a);
             start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             using var p = Process.Start(start)!;
+            var errorTask = p.StandardError.ReadToEndAsync();
             string output = p.StandardOutput.ReadToEnd();
             p.WaitForExit();
+            string error = errorTask.GetAwaiter().GetResult();
+            Assert.True(p.ExitCode == 0, $"git exited with code {p.ExitCode}: {error}");
             return output.TrimEnd('\n');
         }
 

@@ -300,6 +300,8 @@ export class GxGatewayClient {
       {
         name,
         arguments: args ?? {},
+        // Without a progress token the Gateway stops waiting after 50 s, and a GXtest run builds first.
+        ...(name === "genexus_test" ? { _meta: { progressToken: `genexus_test-${Date.now()}` } } : {}),
       },
       customTimeout,
       signal,

@@ -77,7 +77,8 @@ function extractPayloadError(payload: unknown, fallbackMessage: string): string 
     record.error !== null &&
     record.error !== false
   ) {
-    return String(record.error);
+    const nested = record.error as { message?: unknown; code?: unknown };
+    return String(nested.message || nested.code || record.error);
   }
 
   const statusText = typeof record.status === "string" ? record.status.trim() : "";

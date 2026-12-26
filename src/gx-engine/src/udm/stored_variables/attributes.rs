@@ -37,6 +37,7 @@ const NO_STORED_TYPE: &str = "the row stores no ATTCUSTOMTYPE, so its type is no
 
 /// A stored Attribute row: its own type, if the row stores one; the attribute id its `SuperTypeKey` names, if it
 /// names one; and whether the row is a primary key (`Class=PRIMARY`).
+#[derive(Clone)]
 pub(crate) struct AttributeRow {
     pub data_type: Option<DataType>,
     pub super_type_key: Option<i32>,

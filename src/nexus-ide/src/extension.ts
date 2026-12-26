@@ -6,6 +6,7 @@ import { GxTreeProvider } from "./gxTreeProvider";
 import { GxActionsProvider } from "./gxActionsProvider";
 import { GxDiagnosticProvider } from "./diagnosticProvider";
 import { GxShadowService } from "./gxShadowService";
+import { GxTestController } from "./gxTestController";
 
 import { BackendManager } from "./managers/BackendManager";
 import {
@@ -44,6 +45,7 @@ let lifecycleLogPath: string | undefined;
 let activeProvider: GxFileSystemProvider | undefined;
 let activeTreeProvider: GxTreeProvider | undefined;
 let activeShadowService: GxShadowService | undefined;
+let activeTestController: GxTestController | undefined;
 let initializationPromise: Promise<void> | undefined;
 
 type BootstrapReporter = (message: string) => void;
@@ -367,6 +369,7 @@ async function bootstrapKbExplorer(
               "$(check) GeneXus: Mirror workspace ready",
               DEFAULT_STATUS_BAR_TIMEOUT,
             );
+            void activeTestController?.refresh();
           },
         );
       } finally {
@@ -679,7 +682,13 @@ function initializeExtension(
   const providerManager = new ProviderManager(context, provider, shadowService);
   providerManager.register();
 
-  const syncManager = new SyncManager(context, provider, shadowService);
+  const testController = new GxTestController(provider);
+  activeTestController = testController;
+  context.subscriptions.push(testController);
+
+  const syncManager = new SyncManager(context, provider, shadowService, () => {
+    void testController.refresh();
+  });
   syncManager.register();
   context.subscriptions.push({ dispose: () => syncManager.dispose() });
 
@@ -693,6 +702,9 @@ function initializeExtension(
     providerManager.autoFixPreviewProvider,
     providerManager.referenceProvider,
     (options) => discoveryManager.refreshDiscoverySnapshot(options),
+    shadowService,
+    undefined,
+    testController,
   );
   commandManager.register();
 
@@ -750,6 +762,7 @@ function initializeExtension(
       }
       treeProvider.refresh();
       provider.clearDirCache();
+      void testController.refresh();
       vscode.window.setStatusBarMessage(
         "$(check) GeneXus: Workspace recovered",
         DEFAULT_STATUS_BAR_TIMEOUT,
@@ -974,6 +987,7 @@ function initializeExtension(
 export async function deactivate(): Promise<void> {
   appendLifecycleLog("[Nexus IDE] deactivate()");
   isActivated = false;
+  activeTestController = undefined;
   if (activeShadowService) {
     try {
       await activeShadowService.flushMirrorIndex();
