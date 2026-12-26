@@ -151,28 +151,9 @@ namespace GxMcp.Worker.Services
 
         private static string Err(string m) => McpResponse.Err(code: "TimeTravelFailed", message: m);
 
-        private const int GitTimeoutMs = 30000;
-
-        /// <summary>
-        /// GIT_TERMINAL_PROMPT stops a credential prompt blocking on the inherited
-        /// stdio pipe; GIT_PAGER stops a configured paginator holding the
-        /// terminal-detect probe open until the timeout.
-        /// </summary>
-        private static readonly Dictionary<string, string> NonInteractiveGitEnv = new Dictionary<string, string>
-        {
-            { "GIT_TERMINAL_PROMPT", "0" },
-            { "GIT_PAGER", "cat" },
-        };
-
         private static int RunGit(string cwd, string[] args, out string stdout, out string stderr)
         {
-            var outcome = ProcessLauncher.Run(
-                "git",
-                "--no-pager -c color.ui=false " + Argv.Join(args),
-                cwd,
-                GitTimeoutMs,
-                Encoding.UTF8,
-                NonInteractiveGitEnv);
+            var outcome = ProcessLauncher.RunGit(Argv.Join(args), cwd, Encoding.UTF8);
 
             if (outcome.StartFailed)
             {
