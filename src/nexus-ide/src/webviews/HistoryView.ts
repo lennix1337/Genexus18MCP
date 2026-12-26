@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
+import { unwrapMcpResponsePayload } from "../utils/McpResponseEnvelope";
 import { GxUriParser } from "../utils/GxUriParser";
 import { escapeHtml } from "../utils/htmlEscape";
 import {
@@ -88,8 +89,9 @@ export class HistoryView {
         });
         if (disposed) return;
 
-        if (result && result.history) {
-          const rows = Array.isArray(result.history) ? this.renderRows(result.history) : "";
+        const payload = unwrapMcpResponsePayload(result);
+        if (payload && Array.isArray(payload.history)) {
+          const rows = this.renderRows(payload.history);
           panel.webview.html = this.getHtml(objName, rows, panel.webview.cspSource);
         } else {
           panel.webview.html = retryableErrorPage({
@@ -132,9 +134,10 @@ export class HistoryView {
             versionId,
           });
 
-          if (codeResult && codeResult.source) {
+          const codePayload = unwrapMcpResponsePayload(codeResult);
+          if (codePayload && typeof codePayload.source === "string" && codePayload.source.length > 0) {
             const historicalContent = Buffer.from(
-              codeResult.source,
+              codePayload.source,
               "base64",
             ).toString("utf8");
             const historyUri = vscode.Uri.parse(

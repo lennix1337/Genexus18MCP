@@ -11,6 +11,7 @@
 
 ### Fixed
 
+- **Nexus IDE Entity Diagram, Object History, and Properties panels now unwrap canonical MCP response envelopes.** Added a shared `unwrapMcpResponsePayload` utility (`src/nexus-ide/src/utils/McpResponseEnvelope.ts`, reused by `StructureResponse.ts`) that unwraps `{ status: "ok", result: {...} }` envelopes via `isMcpSuccessResponse`, preserves legacy bare payloads without `status`, and rejects error or truncated payloads. Updated `DiagramView`, `HistoryView` (both revision listing and `get_source` diffs), and `PropertiesView` (both property loading and `isMcpSuccessResponse` save checks) to read unwrapped payloads while preserving raw-envelope `formatMcpErrorMessage` retryable error screens.
 - **`genexus_structure action=update_visual` reported a removal as saved and left the member in the Transaction.** An attribute or sub-level left out of the payload is now removed, and only with `payload.allowRemoval=true`: without it the write is refused (`RemovalRequiresConfirmation`, the same as for SDTs) and `dryRun` lists what would go. The Nexus IDE Structure panel sends it when you delete a row. When the SDK refuses a removal, the answer carries its error and `persisted: false`.
 
 ### Internal

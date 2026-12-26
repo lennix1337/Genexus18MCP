@@ -3,6 +3,7 @@ import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxTreeItem } from "../gxTreeProvider";
 import { GxUriParser } from "../utils/GxUriParser";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
+import { unwrapMcpResponsePayload } from "../utils/McpResponseEnvelope";
 import { escapeHtml } from "../utils/htmlEscape";
 import {
   accessibleButton,
@@ -440,8 +441,13 @@ export class DiagramView {
         });
         if (disposed) return;
 
-        if (result && result.mermaid) {
-          panel.webview.html = DiagramView.buildHtml(panel.webview, extensionUri, result.mermaid, objName);
+        const payload = unwrapMcpResponsePayload(result);
+        const mermaid =
+          typeof payload?.mermaid === "string" && payload.mermaid.trim().length > 0
+            ? payload.mermaid
+            : undefined;
+        if (mermaid) {
+          panel.webview.html = DiagramView.buildHtml(panel.webview, extensionUri, mermaid, objName);
         } else {
           panel.webview.html = retryableErrorPage({
             lang: "en",
