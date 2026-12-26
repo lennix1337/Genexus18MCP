@@ -7,6 +7,8 @@
 
 ### Added
 
+- **Nexus IDE local lexical `DocumentHighlightProvider` for GeneXus.** Added `GxDocumentHighlightProvider` (`src/nexus-ide/src/documentHighlightProvider.ts`) and registered it for `"genexus"` documents in `ProviderManager.register()` with automatic disposal via `context.subscriptions`. Reuses `scanGxLine`, `OPEN_PATTERNS`, and `CLOSE_PATTERNS` (`GxBlockScanner.ts`), `isVariableToken` and `stripVariablePrefix` (`GxVariableToken.ts`), and `parseNamedBlock` (`symbolProvider.ts`) to highlight `&Variable` and bare attribute occurrences case-insensitively with `DocumentHighlightKind.Write` (assignments `=`, `+=`, `-=`, `*=`, `/=`, `For &Var =` loop counters, and `parm(out:)`/`parm(inout:)` declarations) and `DocumentHighlightKind.Read` (expressions, comparison `=` inside `If`/`ElseIf`/`Where`/`When`/`Case`/`Do While`, and external call-site arguments), `Sub`/`Do` subroutine references without matching plain strings, and paired control-flow block keywords (`If`/`ElseIf`/`Else`/`EndIf`, `For Each`/`When None`/`EndFor`, `Do Case`/`Case`/`Otherwise`/`EndCase`, `Do While`/`EndDo`/`EndWhile`, `New`/`When Duplicate`/`EndNew`, `Sub`/`EndSub`, `Event`/`EndEvent`) with `DocumentHighlightKind.Text`. Runs synchronously with zero MCP network calls, honors `vscode.CancellationToken`, and returns `[]` in comments, non-subroutine strings, and punctuation.
+
 ### Changed
 
 ### Fixed
