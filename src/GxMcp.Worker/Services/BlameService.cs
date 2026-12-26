@@ -255,39 +255,28 @@ namespace GxMcp.Worker.Services
         {
             stdout = string.Empty;
             stderr = string.Empty;
-            // Prepend safety flags so a configured pager or interactive prompt
-            // can't wedge the worker (mirrors PrDescriptionService.RunGit).
-            var prefixed = new System.Collections.Generic.List<string> { "--no-pager", "-c", "color.ui=false" };
-            prefixed.AddRange(args);
 
             // net48 has no ArgumentList, so the arguments are joined into one
             // CommandLineToArgv-compatible string. Argv.Quote handles trailing
             // backslashes correctly so a malicious filename ending in '\' can't
             // break out of its quoted token.
-            string joined = Argv.Join(prefixed);
+            string joined = Argv.Join(args);
 
             try
             {
                 // No encoding passed: this caller has always read git's output in
                 // the console codepage, and forcing UTF-8 would change what it sees.
-                var outcome = ProcessLauncher.Run(
-                    "git",
-                    joined,
-                    workingDir,
-                    GitTimeoutMs,
-                    null,
-                    new Dictionary<string, string>
-                    {
-                        { "GIT_TERMINAL_PROMPT", "0" },
-                        { "GIT_PAGER", "cat" },
-                    });
+                var outcome = ProcessLauncher.RunGit(joined, workingDir, outputEncoding: null);
 
                 if (outcome.StartFailed) { stderr = "Failed to start git process."; return -1; }
 
                 if (outcome.TimedOut)
                 {
                     // stdout is deliberately left alone here, as it was before.
-                    stderr = "git " + joined + " exceeded 30s in " + workingDir;
+                    string fullArgs = string.IsNullOrEmpty(joined)
+                        ? ProcessLauncher.NonInteractiveGitPrefix
+                        : ProcessLauncher.NonInteractiveGitPrefix + " " + joined;
+                    stderr = "git " + fullArgs + " exceeded 30s in " + workingDir;
                     return -1;
                 }
 
@@ -301,8 +290,6 @@ namespace GxMcp.Worker.Services
                 return -1;
             }
         }
-
-        private const int GitTimeoutMs = 30000;
 
         private sealed class BlameEntry
         {

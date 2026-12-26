@@ -5970,7 +5970,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Execute native GeneXus tests (GXtest). Full guidance: genexus://kb/tool-help/genexus_test",
+      "description": "Execute native GeneXus tests (GXtest). Requires name or targets. Full guidance: genexus://kb/tool-help/genexus_test",
       "inputSchema": {
         "properties": {
           "kb": {
@@ -5979,11 +5979,15 @@
           },
           "name": {
             "type": "string"
+          },
+          "targets": {
+            "description": "Test object names to run in batches.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
-        "required": [
-          "name"
-        ],
         "type": "object"
       },
       "name": "genexus_test"

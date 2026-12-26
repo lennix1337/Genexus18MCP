@@ -412,16 +412,21 @@ suite("Webviews - dirty tracking, guards, undo, filtering, and rollback", () => 
     assert.strictEqual(StructureView.formatPanelTitle("Customer", true), "● Customer - Structure");
   });
 
-  test("handleDirtyStructurePanelDispose offers Save Changes and Discard and saves draft on confirmation", async () => {
+  test("handleDirtyStructurePanelDispose offers Save Changes and Discard and saves draft on canonical ok and legacy Success", async () => {
     const origWarn = vscode.window.showWarningMessage;
     const origStatus = vscode.window.setStatusBarMessage;
     const origError = vscode.window.showErrorMessage;
     const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
     const errors: string[] = [];
+    let nextResponse: {
+      status?: string;
+      isError?: boolean;
+      error?: string | { code?: string; message?: string; hint?: string };
+    } | null = { status: "ok" };
     const provider = {
       callMcpTool: async (toolName: string, args: Record<string, unknown>) => {
         calls.push({ tool: toolName, args });
-        return { status: "Success" };
+        return nextResponse;
       },
     };
 
@@ -459,9 +464,10 @@ suite("Webviews - dirty tracking, guards, undo, filtering, and rollback", () => 
       assert.strictEqual(discardRes, "discarded");
       assert.strictEqual(calls.length, 0);
 
-      // Dirty state + Save Changes: saves synced draft to genexus_structure.
+      // Dirty state + Save Changes with canonical { status: "ok" }: saves synced draft.
       (vscode.window as any).showWarningMessage = async () => "Save Changes";
       const draft = { children: [{ name: "CustomerId" }, { name: "CustomerName" }] };
+      nextResponse = { status: "ok" };
       const savedRes = await handleDirtyStructurePanelDispose(
         "Customer",
         "Transaction:Customer",
@@ -477,10 +483,143 @@ suite("Webviews - dirty tracking, guards, undo, filtering, and rollback", () => 
         payload: draft,
       });
       assert.strictEqual(errors.length, 0);
+
+      // Legacy { status: "Success" } compatibility also succeeds.
+      nextResponse = { status: "Success" };
+      const legacySavedRes = await handleDirtyStructurePanelDispose(
+        "Customer",
+        "Transaction:Customer",
+        { isDirty: true, draft },
+        provider,
+      );
+      assert.strictEqual(legacySavedRes, "saved");
+      assert.strictEqual(errors.length, 0);
+
+      // Canonical error object renders readable error message without [object Object].
+      nextResponse = {
+        status: "error",
+        error: {
+          code: "ValidationFailed",
+          message: "Primary key missing.",
+          hint: "Add a key attribute.",
+        },
+      };
+      const errRes = await handleDirtyStructurePanelDispose(
+        "Customer",
+        "Transaction:Customer",
+        { isDirty: true, draft },
+        provider,
+      );
+      assert.strictEqual(errRes, "error");
+      assert.strictEqual(errors.length, 1);
+      assert.ok(errors[0].includes("Primary key missing."));
+      assert.ok(errors[0].includes("Hint: Add a key attribute."));
+      assert.ok(!errors[0].includes("[object Object]"));
     } finally {
       (vscode.window as any).showWarningMessage = origWarn;
       (vscode.window as any).setStatusBarMessage = origStatus;
       (vscode.window as any).showErrorMessage = origError;
+    }
+  });
+
+  test("StructureView.show clears dirty indicator on canonical status ok and formats canonical save errors", async () => {
+    const origCreatePanel = vscode.window.createWebviewPanel;
+    const origStatus = vscode.window.setStatusBarMessage;
+    const postedToWebview: any[] = [];
+    const statusMessages: string[] = [];
+    let receiveHandler: ((message: any) => Promise<void>) | undefined;
+    let disposeHandler: (() => void) | undefined;
+
+    const fakePanel = {
+      title: "",
+      reveal: () => {},
+      dispose: () => {
+        disposeHandler?.();
+      },
+      onDidDispose: (cb: () => void) => {
+        disposeHandler = cb;
+        return { dispose() {} };
+      },
+      webview: {
+        cspSource: CSP_SOURCE,
+        html: "",
+        postMessage: async (msg: any) => {
+          postedToWebview.push(msg);
+          return true;
+        },
+        onDidReceiveMessage: (cb: (message: any) => Promise<void>) => {
+          receiveHandler = cb;
+          return { dispose() {} };
+        },
+      },
+    };
+
+    let saveResponse: any = { status: "ok" };
+    const provider = {
+      callMcpTool: async (_toolName: string, args: Record<string, unknown>) => {
+        if (args.action === "get_visual") {
+          return { status: "ok", code: "StructureRead", result: { children: [{ name: "CustomerId" }] } };
+        }
+        return saveResponse;
+      },
+    } as any;
+
+    try {
+      (vscode.window as any).createWebviewPanel = (
+        _viewType: string,
+        title: string,
+      ) => {
+        fakePanel.title = title;
+        return fakePanel;
+      };
+      (vscode.window as any).setStatusBarMessage = (msg: string) => {
+        statusMessages.push(msg);
+        return { dispose() {} };
+      };
+
+      const uri = vscode.Uri.parse("gxkb18:/Transaction/CustomerSaveOkTest.gx");
+      await StructureView.show(uri, provider);
+      assert.ok(receiveHandler, "webview message handler must be registered");
+      assert.strictEqual(fakePanel.title, "CustomerSaveOkTest - Structure");
+
+      // Mark panel dirty via webview message.
+      const draft = { children: [{ name: "CustomerId" }, { name: "CustomerEmail" }] };
+      await receiveHandler!({ command: "dirtyState", isDirty: true, structure: draft });
+      assert.strictEqual(fakePanel.title, "● CustomerSaveOkTest - Structure");
+
+      // Save with canonical { status: "ok" } clears dirty title and posts success.
+      saveResponse = { status: "ok" };
+      await receiveHandler!({ command: "save", structure: draft });
+      assert.strictEqual(fakePanel.title, "CustomerSaveOkTest - Structure");
+      assert.ok(
+        postedToWebview.some((m) => m.type === "success"),
+        "StructureView must post success message on canonical ok",
+      );
+      assert.ok(
+        statusMessages.some((m) => m.includes("Structure saved for CustomerSaveOkTest")),
+      );
+
+      // Save failure with canonical error object posts readable error without [object Object] or double Save failed.
+      postedToWebview.length = 0;
+      saveResponse = {
+        status: "error",
+        error: {
+          code: "InvalidType",
+          message: "Unsupported attribute type.",
+          hint: "Use Numeric or VarChar.",
+        },
+      };
+      await receiveHandler!({ command: "save", structure: draft });
+      const errMsg = postedToWebview.find((m) => m.type === "error");
+      assert.ok(errMsg, "StructureView must post error message on failure");
+      assert.ok(errMsg.message.includes("Unsupported attribute type."));
+      assert.ok(errMsg.message.includes("Hint: Use Numeric or VarChar."));
+      assert.ok(!errMsg.message.includes("[object Object]"));
+      assert.ok(!errMsg.message.includes("Save failed: Save failed"));
+    } finally {
+      disposeHandler?.();
+      (vscode.window as any).createWebviewPanel = origCreatePanel;
+      (vscode.window as any).setStatusBarMessage = origStatus;
     }
   });
 

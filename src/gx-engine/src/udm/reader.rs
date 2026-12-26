@@ -73,14 +73,26 @@ pub struct LoadedObject {
     pub entity_version_id: i32,
 }
 
+/// Composite identity of one SDT `Structure` composition row:
+/// `(compound_type, compound_id, compound_ver, component_type, component_id, component_ver)`.
+type SdtStructureKey = (i32, i32, i32, i32, i32, i32);
+
+/// Decoded nested levels of one SDT structure, keyed by `SDTLevelEntity` ID.
+type DecodedSdtStructureLevels = BTreeMap<i32, stored_variables::NestedLevel>;
+
 /// Universal Data Model reader hydrating objects directly into the `gx-engine` catalog.
 #[derive(Debug, Clone)]
 pub struct UdmReader {
     client: Arc<UdmClient>,
     model_id: i32,
-    /// The nested SDT levels of this model, read on first use and kept for this reader. An SDT whose
-    /// structure cannot be read contributes no levels; a read error of the model is kept as the error.
-    nested_levels: OnceLock<Result<BTreeMap<i32, stored_variables::NestedLevel>, String>>,
+    /// Per-level memoized nested SDT level metadata, populated on demand via reverse composition.
+    /// `Some(level)` means the level resolved uniquely from a valid active SDT structure;
+    /// `None` means no active valid SDT structure in this model holds the level.
+    nested_levels: Arc<RwLock<BTreeMap<i32, Option<stored_variables::NestedLevel>>>>,
+    /// Per-structure memoized decoded SDT levels, populated on demand when a candidate SDT
+    /// structure is decoded for a nested level lookup. `None` means the structure failed to decode.
+    decoded_sdt_structures:
+        Arc<RwLock<BTreeMap<SdtStructureKey, Option<DecodedSdtStructureLevels>>>>,
     /// The stored `GenerateObject` value of each Procedure of this model, read once per reader.
     procedure_flags: OnceLock<Result<BTreeMap<i32, String>, String>>,
     main_flags: OnceLock<Result<BTreeMap<i32, bool>, String>>,
@@ -105,7 +117,8 @@ impl UdmReader {
         Self {
             client,
             model_id,
-            nested_levels: OnceLock::new(),
+            nested_levels: Arc::new(RwLock::new(BTreeMap::new())),
+            decoded_sdt_structures: Arc::new(RwLock::new(BTreeMap::new())),
             procedure_flags: OnceLock::new(),
             main_flags: OnceLock::new(),
             root_collections: Arc::new(RwLock::new(BTreeMap::new())),
@@ -118,7 +131,8 @@ impl UdmReader {
         Self {
             client,
             model_id,
-            nested_levels: OnceLock::new(),
+            nested_levels: Arc::new(RwLock::new(BTreeMap::new())),
+            decoded_sdt_structures: Arc::new(RwLock::new(BTreeMap::new())),
             procedure_flags: OnceLock::new(),
             main_flags: OnceLock::new(),
             root_collections: Arc::new(RwLock::new(BTreeMap::new())),

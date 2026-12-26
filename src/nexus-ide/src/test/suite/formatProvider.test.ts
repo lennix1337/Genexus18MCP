@@ -1,4 +1,6 @@
 import * as assert from "assert";
+import * as fs from "fs";
+import * as path from "path";
 import * as vscode from "vscode";
 import { GxFormatProvider } from "../../formatProvider";
 import { GxFileSystemProvider } from "../../gxFileSystem";
@@ -522,5 +524,564 @@ suite("GxFormatProvider", () => {
         disposable.dispose();
       }
     }
+  });
+
+  test("ProviderManager registers the shared GxFormatProvider for on-type formatting on newline", () => {
+    const origDocReg = vscode.languages.registerDocumentFormattingEditProvider;
+    const origRangeReg =
+      vscode.languages.registerDocumentRangeFormattingEditProvider;
+    const origOnTypeReg = vscode.languages.registerOnTypeFormattingEditProvider;
+    const docRegistrations: Array<{ selector: unknown; provider: unknown }> =
+      [];
+    const rangeRegistrations: Array<{ selector: unknown; provider: unknown }> =
+      [];
+    const onTypeRegistrations: Array<{
+      selector: unknown;
+      provider: unknown;
+      firstTrigger: unknown;
+      moreTriggers: unknown[];
+    }> = [];
+    const subscriptions: vscode.Disposable[] = [];
+
+    try {
+      (vscode.languages as any).registerDocumentFormattingEditProvider = (
+        selector: unknown,
+        provider: unknown,
+      ) => {
+        docRegistrations.push({ selector, provider });
+        return { dispose: () => {} };
+      };
+      (vscode.languages as any).registerDocumentRangeFormattingEditProvider = (
+        selector: unknown,
+        provider: unknown,
+      ) => {
+        rangeRegistrations.push({ selector, provider });
+        return { dispose: () => {} };
+      };
+      (vscode.languages as any).registerOnTypeFormattingEditProvider = (
+        selector: unknown,
+        provider: unknown,
+        firstTrigger: unknown,
+        ...moreTriggers: unknown[]
+      ) => {
+        onTypeRegistrations.push({
+          selector,
+          provider,
+          firstTrigger,
+          moreTriggers,
+        });
+        return { dispose: () => {} };
+      };
+
+      const manager = new ProviderManager(
+        { subscriptions } as unknown as vscode.ExtensionContext,
+        new GxFileSystemProvider(),
+      );
+      manager.register();
+
+      assert.strictEqual(onTypeRegistrations.length, 1);
+      assert.strictEqual(onTypeRegistrations[0].selector, "genexus");
+      assert.strictEqual(onTypeRegistrations[0].firstTrigger, "\n");
+      assert.deepStrictEqual(onTypeRegistrations[0].moreTriggers, []);
+      assert.ok(onTypeRegistrations[0].provider instanceof GxFormatProvider);
+      assert.strictEqual(
+        onTypeRegistrations[0].provider,
+        docRegistrations[0].provider,
+        "on-type formatting should reuse the single GxFormatProvider instance",
+      );
+      assert.strictEqual(
+        onTypeRegistrations[0].provider,
+        rangeRegistrations[0].provider,
+      );
+    } finally {
+      (vscode.languages as any).registerDocumentFormattingEditProvider =
+        origDocReg;
+      (vscode.languages as any).registerDocumentRangeFormattingEditProvider =
+        origRangeReg;
+      (vscode.languages as any).registerOnTypeFormattingEditProvider =
+        origOnTypeReg;
+      for (const disposable of subscriptions) {
+        disposable.dispose();
+      }
+    }
+  });
+
+  suite("provideOnTypeFormattingEdits", () => {
+    function createStrictLocalProvider(): GxFormatProvider {
+      return new GxFormatProvider(
+        createMockFsProvider(async () => {
+          throw new Error("on-type formatting must not call remote formatCode");
+        }),
+      );
+    }
+
+    function applyLineEdits(
+      doc: vscode.TextDocument,
+      edits: vscode.TextEdit[],
+    ): string {
+      const lines = doc.getText().split("\n");
+      for (const edit of edits) {
+        assert.strictEqual(
+          edit.range.start.line,
+          edit.range.end.line,
+          "on-type edits should only touch leading whitespace on a single line",
+        );
+        const line = lines[edit.range.start.line];
+        lines[edit.range.start.line] =
+          line.slice(0, edit.range.start.character) +
+          edit.newText +
+          line.slice(edit.range.end.character);
+      }
+      return lines.join("\n");
+    }
+
+    test("indents after nested block openers and dedents closers without calling MCP formatCode", async () => {
+      const provider = createStrictLocalProvider();
+
+      // Enter after nested If inside Event -> Sub -> For Each
+      const openDoc1 = await openDoc(
+        [
+          "Event Start",
+          "    Sub 'Load'",
+          "        For Each",
+          "            If &x = 1",
+          "",
+        ].join("\n"),
+      );
+      const openEdits = provider.provideOnTypeFormattingEdits(
+        openDoc1,
+        new vscode.Position(4, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(openEdits.length, 1);
+      assert.strictEqual(openEdits[0].range.start.line, 4);
+      assert.strictEqual(openEdits[0].newText, "                ");
+
+      // Enter after over-indented Else -> dedents Else to If level, keeps body at +1
+      const elseDoc = await openDoc(
+        [
+          "Event Start",
+          "    If &x = 1",
+          "        &y = 1",
+          "        Else",
+          "",
+        ].join("\n"),
+      );
+      const elseEdits = provider.provideOnTypeFormattingEdits(
+        elseDoc,
+        new vscode.Position(4, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(
+        applyLineEdits(elseDoc, elseEdits),
+        [
+          "Event Start",
+          "    If &x = 1",
+          "        &y = 1",
+          "    Else",
+          "        ",
+        ].join("\n"),
+      );
+
+      // Enter after over-indented EndIf -> dedents both EndIf and the new line
+      const closeDoc = await openDoc(
+        [
+          "Event Start",
+          "    If &x = 1",
+          "        &y = 1",
+          "        EndIf",
+          "        ",
+        ].join("\n"),
+      );
+      const closeEdits = provider.provideOnTypeFormattingEdits(
+        closeDoc,
+        new vscode.Position(4, 8),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(
+        applyLineEdits(closeDoc, closeEdits),
+        [
+          "Event Start",
+          "    If &x = 1",
+          "        &y = 1",
+          "    EndIf",
+          "    ",
+        ].join("\n"),
+      );
+    });
+
+    test("handles Do Case / Case / Otherwise / EndCase, Do While / EndDo / EndWhile, For, and New / When Duplicate / When None", async () => {
+      const provider = createStrictLocalProvider();
+
+      // Do Case -> Case -> Otherwise -> EndCase
+      const caseDoc = await openDoc(
+        [
+          "Sub 'Switch'",
+          "    Do Case",
+          "        Case &a = 1",
+          "            &b = 1",
+          "        Otherwise",
+          "",
+        ].join("\n"),
+      );
+      const caseEdits = provider.provideOnTypeFormattingEdits(
+        caseDoc,
+        new vscode.Position(5, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(
+        applyLineEdits(caseDoc, caseEdits),
+        [
+          "Sub 'Switch'",
+          "    Do Case",
+          "        Case &a = 1",
+          "            &b = 1",
+          "    Otherwise",
+          "        ",
+        ].join("\n"),
+      );
+
+      // EndCase dedents to Do Case level
+      const endCaseDoc = await openDoc(
+        [
+          "Sub 'Switch'",
+          "    Do Case",
+          "    Case &a = 1",
+          "        &b = 1",
+          "        EndCase",
+          "        ",
+        ].join("\n"),
+      );
+      const endCaseEdits = provider.provideOnTypeFormattingEdits(
+        endCaseDoc,
+        new vscode.Position(5, 8),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(
+        applyLineEdits(endCaseDoc, endCaseEdits),
+        [
+          "Sub 'Switch'",
+          "    Do Case",
+          "    Case &a = 1",
+          "        &b = 1",
+          "    EndCase",
+          "    ",
+        ].join("\n"),
+      );
+
+      // Do While closed by EndDo and EndWhile
+      const doWhileEndDoDoc = await openDoc(
+        ["Do While &i < 10", "    &i += 1", "    EndDo", "    "].join("\n"),
+      );
+      const endDoEdits = provider.provideOnTypeFormattingEdits(
+        doWhileEndDoDoc,
+        new vscode.Position(3, 4),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(
+        applyLineEdits(doWhileEndDoDoc, endDoEdits),
+        ["Do While &i < 10", "    &i += 1", "EndDo", ""].join("\n"),
+      );
+
+      const doWhileEndWhileDoc = await openDoc(
+        ["Do While &i < 10", "    &i += 1", "    EndWhile", "    "].join("\n"),
+      );
+      const endWhileEdits = provider.provideOnTypeFormattingEdits(
+        doWhileEndWhileDoc,
+        new vscode.Position(3, 4),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(
+        applyLineEdits(doWhileEndWhileDoc, endWhileEdits),
+        ["Do While &i < 10", "    &i += 1", "EndWhile", ""].join("\n"),
+      );
+
+      // New / When Duplicate / EndNew
+      const newDoc = await openDoc(
+        ["New", "    Attr1 = 1", "    When Duplicate", ""].join("\n"),
+      );
+      const newEdits = provider.provideOnTypeFormattingEdits(
+        newDoc,
+        new vscode.Position(3, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(
+        applyLineEdits(newDoc, newEdits),
+        ["New", "    Attr1 = 1", "When Duplicate", "    "].join("\n"),
+      );
+
+      // For Each / When None
+      const whenNoneDoc = await openDoc(
+        ["For Each", "    &x = Attr1", "    When None", ""].join("\n"),
+      );
+      const whenNoneEdits = provider.provideOnTypeFormattingEdits(
+        whenNoneDoc,
+        new vscode.Position(3, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(
+        applyLineEdits(whenNoneDoc, whenNoneEdits),
+        ["For Each", "    &x = Attr1", "When None", "    "].join("\n"),
+      );
+    });
+
+    test("respects insertSpaces and tabSize options", async () => {
+      const provider = createStrictLocalProvider();
+      const doc = await openDoc(["Sub 'Test'", "If &x = 1", ""].join("\n"));
+
+      const tabEdits = provider.provideOnTypeFormattingEdits(
+        doc,
+        new vscode.Position(2, 0),
+        "\n",
+        { insertSpaces: false, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(
+        applyLineEdits(doc, tabEdits),
+        ["Sub 'Test'", "\tIf &x = 1", "\t\t"].join("\n"),
+      );
+
+      const twoSpaceEdits = provider.provideOnTypeFormattingEdits(
+        doc,
+        new vscode.Position(2, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 2 },
+        createToken(),
+      );
+      assert.strictEqual(
+        applyLineEdits(doc, twoSpaceEdits),
+        ["Sub 'Test'", "  If &x = 1", "    "].join("\n"),
+      );
+    });
+
+    test("skips indentation inside block comments, line comments, and ignores keywords in strings", async () => {
+      const provider = createStrictLocalProvider();
+
+      // Inside multi-line block comment: no edits emitted
+      const blockCommentDoc = await openDoc(
+        ["Sub 'Test'", "    /*", "    If &fake = 1", ""].join("\n"),
+      );
+      const blockCommentEdits = provider.provideOnTypeFormattingEdits(
+        blockCommentDoc,
+        new vscode.Position(3, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.deepStrictEqual(blockCommentEdits, []);
+
+      // Line comment with fake keyword: line comment is not reindented, depth stays at Sub (1)
+      const lineCommentDoc = await openDoc(
+        ["Sub 'Test'", "// If &fake = 1", ""].join("\n"),
+      );
+      const lineCommentEdits = provider.provideOnTypeFormattingEdits(
+        lineCommentDoc,
+        new vscode.Position(2, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(lineCommentEdits.length, 1);
+      assert.strictEqual(lineCommentEdits[0].range.start.line, 2);
+      assert.strictEqual(lineCommentEdits[0].newText, "    ");
+
+      // String literal containing block keywords does not change depth
+      const stringDoc = await openDoc(
+        ["Sub 'Test'", '    &msg = "If For Each EndSub"', ""].join("\n"),
+      );
+      const stringEdits = provider.provideOnTypeFormattingEdits(
+        stringDoc,
+        new vscode.Position(2, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(stringEdits.length, 1);
+      assert.strictEqual(stringEdits[0].range.start.line, 2);
+      assert.strictEqual(stringEdits[0].newText, "    ");
+
+      // Unclosed string literal on completed line skips indenting the new line
+      const splitStringDoc = await openDoc(
+        ["Sub 'Test'", '    &msg = "hello', 'world"'].join("\n"),
+      );
+      const splitStringEdits = provider.provideOnTypeFormattingEdits(
+        splitStringDoc,
+        new vscode.Position(2, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.deepStrictEqual(splitStringEdits, []);
+    });
+
+    test("ignores for( and new( expressions and clamps unmatched closers at depth zero", async () => {
+      const provider = createStrictLocalProvider();
+
+      const exprDoc = await openDoc(
+        ["Sub 'Test'", "    for(&x)", "    new()", ""].join("\n"),
+      );
+      const exprEdits = provider.provideOnTypeFormattingEdits(
+        exprDoc,
+        new vscode.Position(3, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(exprEdits.length, 1);
+      assert.strictEqual(exprEdits[0].range.start.line, 3);
+      assert.strictEqual(
+        exprEdits[0].newText,
+        "    ",
+        "for() and new() must not increase block depth beyond Sub",
+      );
+
+      // Unmatched closers clamp at 0
+      const unmatchedDoc = await openDoc(
+        ["    EndIf", "    EndSub", "    "].join("\n"),
+      );
+      const unmatchedEdits = provider.provideOnTypeFormattingEdits(
+        unmatchedDoc,
+        new vscode.Position(2, 4),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.strictEqual(
+        applyLineEdits(unmatchedDoc, unmatchedEdits),
+        ["    EndIf", "EndSub", ""].join("\n"),
+      );
+    });
+
+    test("returns empty array when cancelled or trigger character is not newline", async () => {
+      const provider = createStrictLocalProvider();
+      const doc = await openDoc(["Sub 'Test'", ""].join("\n"));
+
+      const cancelledEdits = provider.provideOnTypeFormattingEdits(
+        doc,
+        new vscode.Position(1, 0),
+        "\n",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(true),
+      );
+      assert.deepStrictEqual(cancelledEdits, []);
+
+      const nonNewlineEdits = provider.provideOnTypeFormattingEdits(
+        doc,
+        new vscode.Position(1, 0),
+        ";",
+        { insertSpaces: true, tabSize: 4 },
+        createToken(),
+      );
+      assert.deepStrictEqual(nonNewlineEdits, []);
+    });
+
+    test("declares GeneXus indentationRules in language-configuration.json", () => {
+      const configPath = path.resolve(
+        __dirname,
+        "../../../language-configuration.json",
+      );
+      const config = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+        indentationRules?: {
+          increaseIndentPattern?: string;
+          decreaseIndentPattern?: string;
+        };
+      };
+
+      assert.ok(
+        config.indentationRules?.increaseIndentPattern,
+        "expected indentationRules.increaseIndentPattern to be defined",
+      );
+      assert.ok(
+        config.indentationRules?.decreaseIndentPattern,
+        "expected indentationRules.decreaseIndentPattern to be defined",
+      );
+
+      const incRe = new RegExp(config.indentationRules.increaseIndentPattern);
+      const decRe = new RegExp(config.indentationRules.decreaseIndentPattern);
+
+      for (const line of [
+        "Event Start",
+        "  event 'Click'",
+        "Sub 'MySub'",
+        "For Each",
+        "  FOR &i = 1 To 10",
+        "If &x = 1",
+        "  else",
+        "Do Case",
+        "  Do While &i < 5",
+        "  Case &x = 1",
+        "  Otherwise",
+        "New",
+        "  When None",
+        "  When Duplicate",
+      ]) {
+        assert.ok(
+          incRe.test(line),
+          `expected increaseIndentPattern to match: ${line}`,
+        );
+      }
+
+      for (const nonOpener of [
+        "for(&x)",
+        "  For (&x)",
+        "new()",
+        "  New ()",
+        "Do 'MySub'",
+        "// If &x = 1",
+        "&x = 1",
+      ]) {
+        assert.ok(
+          !incRe.test(nonOpener),
+          `expected increaseIndentPattern NOT to match: ${nonOpener}`,
+        );
+      }
+
+      for (const line of [
+        "EndEvent",
+        "  endevent",
+        "EndSub",
+        "EndFor",
+        "EndIf",
+        "  Else",
+        "EndCase",
+        "EndDo",
+        "EndWhile",
+        "EndNew",
+        "  Case &x = 2",
+        "  Otherwise",
+        "  When None",
+        "  When Duplicate",
+      ]) {
+        assert.ok(
+          decRe.test(line),
+          `expected decreaseIndentPattern to match: ${line}`,
+        );
+      }
+
+      for (const nonCloser of ["&x = 1", "// EndIf", "If &x = 1", "Sub 'A'"]) {
+        assert.ok(
+          !decRe.test(nonCloser),
+          `expected decreaseIndentPattern NOT to match: ${nonCloser}`,
+        );
+      }
+    });
   });
 });

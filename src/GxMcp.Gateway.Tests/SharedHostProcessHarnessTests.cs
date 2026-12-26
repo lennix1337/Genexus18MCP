@@ -496,13 +496,15 @@ namespace GxMcp.Gateway.Tests
         [Fact]
         public Task Second_cold_start_waits_for_the_first_and_reports_worker_starting() => RunAsync(async harness =>
         {
+            string[] kbs = { harness.CreateKbDirectory(), harness.CreateKbDirectory() };
+            // The first start does not finish before the held one was observed, however slow the runner is.
+            string readyGate = Path.Combine(kbs[0], "ready.gate");
             var settings = new SharedHostHarnessSettings
             {
                 ColdStartConcurrency = 1,
-                ChildScript = new JObject { ["readyDelayMs"] = ColdStartMs }
+                ChildScript = new JObject { ["readyDelayMs"] = ColdStartMs, ["readyGateFile"] = readyGate }
             };
             var clients = await harness.StartClientsAsync(2, new SharedHostClientOptions { Settings = settings });
-            string[] kbs = { harness.CreateKbDirectory(), harness.CreateKbDirectory() };
 
             // Every record change of both KBs while the opens run, with the time this process saw it.
             var timeline = new ConcurrentQueue<(DateTime SeenUtc, int Kb, SharedHostRecord Record)>();
@@ -607,6 +609,7 @@ namespace GxMcp.Gateway.Tests
             var kbEntry = Assert.Single((JArray)block["kbs"]!);
             Assert.Contains(((JArray)kbEntry["queue"]!).OfType<JObject>(), q => (string?)q["waitReason"] == "worker-starting");
 
+            File.WriteAllText(readyGate, string.Empty);
             var replies = await Task.WhenAll(opens);
             stopPolling.Cancel();
             await poller;
