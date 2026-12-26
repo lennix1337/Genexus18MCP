@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as cp from "child_process";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { Logger } from "../utils/Logger";
+import { notifyKbStartupFailure } from "./KbPreflight";
 import {
   buildGatewayIdentity,
   GATEWAY_LEASE_STALE_AFTER_MS,
@@ -264,6 +265,7 @@ export class BackendManager {
         `gateway_reused pid=${readGatewayLease(gatewayIdentity.leasePath)?.processId ?? "unknown"} key=${gatewayIdentity.instanceKey}`,
       );
       this.ownsBackendProcess = false;
+      this.healthMonitor?.stop();
       this.healthMonitor = new BackendHealthMonitor(provider, this.context, this);
       this.healthMonitor.start();
       return { ok: true, reused: true };
@@ -357,6 +359,7 @@ export class BackendManager {
       };
     }
 
+    this.healthMonitor?.stop();
     this.healthMonitor = new BackendHealthMonitor(provider, this.context, this);
     this.healthMonitor.start();
     return { ok: true, reused: false };
@@ -691,10 +694,11 @@ function effectivePortPreview(config: vscode.WorkspaceConfiguration): number {
   );
 }
 
-class BackendHealthMonitor {
+export class BackendHealthMonitor {
   private _interval: NodeJS.Timeout | undefined;
   private _consecutiveFailures = 0;
   private _isRestarting = false;
+  private _isWarningVisible = false;
 
   constructor(
     private readonly provider: GxFileSystemProvider,
@@ -708,7 +712,7 @@ class BackendHealthMonitor {
   }
 
   async check() {
-    if (this._isRestarting) return;
+    if (this._isRestarting || this._isWarningVisible) return;
 
     const isIndexing = this.provider.isBulkIndexing;
     const timeout = isIndexing ? HEALTH_CHECK_TIMEOUT_INDEXING : HEALTH_CHECK_TIMEOUT;
@@ -725,29 +729,48 @@ class BackendHealthMonitor {
 
       this._consecutiveFailures++;
       if (this._consecutiveFailures >= 3) {
-        this.showWarning();
+        void this.showWarning();
       }
     }
   }
 
   private async showWarning() {
-    const selection = await vscode.window.showWarningMessage(
-      "GeneXus MCP Server parou de responder.",
-      "Restart Services",
-      "Wait",
-    );
+    if (this._isWarningVisible) return;
+
+    this._isWarningVisible = true;
+    this._consecutiveFailures = 0;
+
+    let selection: string | undefined;
+    try {
+      selection = await vscode.window.showWarningMessage(
+        "GeneXus MCP Server stopped responding.",
+        "Restart Services",
+        "Wait",
+      );
+    } finally {
+      this._isWarningVisible = false;
+    }
 
     if (selection === "Restart Services") {
       this._isRestarting = true;
-      await this.manager.restart(this.provider);
-      this._isRestarting = false;
-      this._consecutiveFailures = 0;
-    } else {
-      this._consecutiveFailures = 0;
+      try {
+        const result = await this.manager.restart(this.provider, true);
+        if (!result.ok) {
+          await notifyKbStartupFailure("Backend Restart", result);
+        }
+      } catch (error) {
+        await notifyKbStartupFailure("Backend Restart", error);
+      } finally {
+        this._isRestarting = false;
+        this._consecutiveFailures = 0;
+      }
     }
   }
 
   stop() {
-    if (this._interval) clearInterval(this._interval);
+    if (this._interval) {
+      clearInterval(this._interval);
+      this._interval = undefined;
+    }
   }
 }

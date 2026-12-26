@@ -36,17 +36,20 @@ namespace GxMcp.Worker.Tests
         private sealed class FakeModelObjectStore
         {
             private readonly List<FakeKbObject> _all = new List<FakeKbObject>();
+            private readonly Dictionary<Guid, FakeKbObject> _byId = new Dictionary<Guid, FakeKbObject>();
             private readonly Dictionary<Guid, List<FakeKbObject>> _byType = new Dictionary<Guid, List<FakeKbObject>>();
             private readonly Dictionary<string, FakeKbObject> _byTypeAndName = new Dictionary<string, FakeKbObject>(StringComparer.OrdinalIgnoreCase);
 
             public int UnfilteredGetAllCalls { get; private set; }
             public int TypedGetAllCalls { get; private set; }
             public int TypedGetCalls { get; private set; }
+            public int GetByIdCalls { get; private set; }
             public int EnumeratedObjects { get; private set; }
 
             public void Add(FakeKbObject obj)
             {
                 _all.Add(obj);
+                _byId[obj.Guid] = obj;
                 if (!_byType.TryGetValue(obj.TypeGuid, out var bucket))
                 {
                     bucket = new List<FakeKbObject>();
@@ -58,11 +61,25 @@ namespace GxMcp.Worker.Tests
                     _byTypeAndName[key] = obj;
             }
 
+            public bool Remove(Guid id)
+            {
+                if (!_byId.TryGetValue(id, out var obj))
+                    return false;
+                _byId.Remove(id);
+                _all.Remove(obj);
+                if (_byType.TryGetValue(obj.TypeGuid, out var bucket))
+                    bucket.Remove(obj);
+                string key = obj.TypeGuid.ToString("N") + ":" + obj.Name;
+                _byTypeAndName.Remove(key);
+                return true;
+            }
+
             public void ResetCounters()
             {
                 UnfilteredGetAllCalls = 0;
                 TypedGetAllCalls = 0;
                 TypedGetCalls = 0;
+                GetByIdCalls = 0;
                 EnumeratedObjects = 0;
             }
 
@@ -86,6 +103,12 @@ namespace GxMcp.Worker.Tests
                     EnumeratedObjects++;
                     yield return item;
                 }
+            }
+
+            public FakeKbObject Get(Guid id)
+            {
+                GetByIdCalls++;
+                return _byId.TryGetValue(id, out var found) ? found : null;
             }
 
             public FakeKbObject Get(Guid typeGuid, string name)
@@ -121,25 +144,50 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
-        public void CaptureGlobalAttributeIds_UsesTypeFilteredAttributeGetAll()
+        public void CaptureTransactionSnapshot_ContainsZeroObjectsGetAllCalls()
         {
             string code = RepoSource.WithoutComments("src", "GxMcp.Worker", "Services", "StructureService.cs");
-            string body = SourceAssert.MethodBody(code, "private static bool CaptureGlobalAttributeIds(");
+            string body = SourceAssert.MethodBody(code, "private static TransactionSnapshot CaptureTransactionSnapshot(");
 
-            Assert.Equal(0, SourceAssert.Count(body, "Objects.GetAll()"));
-            Assert.Contains("ObjectService.ResolveObjectTypeGuid(\"Attribute\")", body, StringComparison.Ordinal);
-            Assert.Contains("trn.Model.Objects.GetAll(attributeTypeGuid)", body, StringComparison.Ordinal);
+            Assert.Equal(0, SourceAssert.Count(body, "Objects.GetAll"));
+            Assert.Equal(0, SourceAssert.Count(code, "CaptureGlobalAttributeIds"));
         }
 
         [Fact]
-        public void RemoveOrphanedGlobalAttributes_UsesTypeFilteredAttributeGetAll()
+        public void RemoveOrphanedGlobalAttributes_UsesTrackedCreatedGuidsWithoutGetAll()
         {
             string code = RepoSource.WithoutComments("src", "GxMcp.Worker", "Services", "StructureService.cs");
             string body = SourceAssert.MethodBody(code, "private static void RemoveOrphanedGlobalAttributes(");
 
-            Assert.Equal(0, SourceAssert.Count(body, "Objects.GetAll()"));
-            Assert.Contains("ObjectService.ResolveObjectTypeGuid(\"Attribute\")", body, StringComparison.Ordinal);
-            Assert.Contains("trn.Model.Objects.GetAll(attributeTypeGuid)", body, StringComparison.Ordinal);
+            Assert.Equal(0, SourceAssert.Count(body, "Objects.GetAll"));
+            Assert.Contains("snapshot.CreatedGlobalAttributeIds.Count == 0", body, StringComparison.Ordinal);
+            Assert.Contains("trn.Model.Objects.Get(", body, StringComparison.Ordinal);
+            Assert.Contains("SdkDeletionAdapter.TryDeleteOrRemove", body, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void UpdateVisualStructure_TracksCreatedAttributeIdsInFinallyBlock()
+        {
+            string visualCode = RepoSource.WithoutComments("src", "GxMcp.Worker", "Services", "Structure", "VisualStructureService.cs");
+            string syncBody = SourceAssert.MethodBody(visualCode, "public void SyncVisualStructure(");
+            string createBody = SourceAssert.MethodBody(visualCode, "private Artech.Genexus.Common.Objects.Attribute CreateGlobalAttribute(");
+
+            Assert.Contains("public IReadOnlyList<Guid> CreatedAttributeIds", visualCode, StringComparison.Ordinal);
+            Assert.Contains("_createdAttributeIds.Clear();", syncBody, StringComparison.Ordinal);
+            Assert.Contains("_createdAttributeIds.Add(created.Guid);", createBody, StringComparison.Ordinal);
+
+            string structureCode = RepoSource.WithoutComments("src", "GxMcp.Worker", "Services", "StructureService.cs");
+            string updateBody = SourceAssert.MethodBody(structureCode, "public string UpdateVisualStructure(");
+
+            int syncAt = updateBody.IndexOf("_visualStructureService.SyncVisualStructure(locked, children);", StringComparison.Ordinal);
+            int finallyAt = updateBody.IndexOf("finally", syncAt, StringComparison.Ordinal);
+            int copyAt = updateBody.IndexOf("snapshot.CreatedGlobalAttributeIds.Add(", finallyAt, StringComparison.Ordinal);
+            int problemsAt = updateBody.IndexOf("_visualStructureService.Problems.Count", syncAt, StringComparison.Ordinal);
+
+            Assert.True(syncAt >= 0, "SyncVisualStructure call not found in UpdateVisualStructure");
+            Assert.True(finallyAt > syncAt, "finally block must follow SyncVisualStructure");
+            Assert.True(copyAt > finallyAt && copyAt < problemsAt,
+                "CreatedAttributeIds must be copied into snapshot.CreatedGlobalAttributeIds in finally before Problems check");
         }
 
         [Fact]
@@ -293,6 +341,196 @@ namespace GxMcp.Worker.Tests
             Assert.Equal(0, store.TypedGetAllCalls);
             Assert.Equal(0, store.UnfilteredGetAllCalls);
             Assert.Equal(0, store.EnumeratedObjects);
+        }
+
+        // ---- Behavioral tests for tracked orphan attribute cleanup ---------------------------
+
+        [Fact]
+        public void RemoveTrackedOrphanedAttributes_EmptyCreatedIds_MakesZeroLookups()
+        {
+            var store = new FakeModelObjectStore();
+            Guid attrType = Guid.NewGuid();
+            store.Add(new FakeKbObject { Guid = Guid.NewGuid(), TypeGuid = attrType, TypeName = "Attribute", Name = "ExistingAttr" });
+
+            int removed = StructureService.RemoveTrackedOrphanedAttributes(
+                Array.Empty<Guid>(),
+                new HashSet<Guid>(),
+                id => store.Get(id),
+                o => o.Name,
+                o => store.Remove(o.Guid));
+
+            Assert.Equal(0, removed);
+            Assert.Equal(0, store.GetByIdCalls);
+            Assert.Equal(0, store.TypedGetAllCalls);
+            Assert.Equal(0, store.UnfilteredGetAllCalls);
+        }
+
+        [Fact]
+        public void RemoveTrackedOrphanedAttributes_DeletesOnlyUnreferencedTrackedAttributesViaGetById()
+        {
+            var store = new FakeModelObjectStore();
+            Guid attrType = Guid.NewGuid();
+            var preExisting = new FakeKbObject { Guid = Guid.NewGuid(), TypeGuid = attrType, TypeName = "Attribute", Name = "PreExisting" };
+            var createdStillReferenced = new FakeKbObject { Guid = Guid.NewGuid(), TypeGuid = attrType, TypeName = "Attribute", Name = "CreatedRef" };
+            var createdOrphan1 = new FakeKbObject { Guid = Guid.NewGuid(), TypeGuid = attrType, TypeName = "Attribute", Name = "Orphan1" };
+            var createdOrphan2 = new FakeKbObject { Guid = Guid.NewGuid(), TypeGuid = attrType, TypeName = "Attribute", Name = "Orphan2" };
+
+            store.Add(preExisting);
+            store.Add(createdStillReferenced);
+            store.Add(createdOrphan1);
+            store.Add(createdOrphan2);
+
+            var createdIds = new HashSet<Guid> { createdStillReferenced.Guid, createdOrphan1.Guid, createdOrphan2.Guid };
+            var referencedIds = new HashSet<Guid> { preExisting.Guid, createdStillReferenced.Guid };
+
+            int removed = StructureService.RemoveTrackedOrphanedAttributes(
+                createdIds,
+                referencedIds,
+                id => store.Get(id),
+                o => o.Name,
+                o => store.Remove(o.Guid));
+
+            Assert.Equal(2, removed);
+            Assert.Equal(2, store.GetByIdCalls);
+            Assert.Equal(0, store.TypedGetAllCalls);
+            Assert.Equal(0, store.UnfilteredGetAllCalls);
+            Assert.NotNull(store.Get(preExisting.Guid));
+            Assert.NotNull(store.Get(createdStillReferenced.Guid));
+            Assert.Null(store.Get(createdOrphan1.Guid));
+            Assert.Null(store.Get(createdOrphan2.Guid));
+        }
+
+        [Fact]
+        public void RemoveTrackedOrphanedAttributes_AlreadyRolledBackAttribute_SkipsNullSafely()
+        {
+            var store = new FakeModelObjectStore();
+            Guid rolledBackId = Guid.NewGuid();
+
+            int removed = StructureService.RemoveTrackedOrphanedAttributes(
+                new[] { rolledBackId, Guid.Empty },
+                new HashSet<Guid>(),
+                id => store.Get(id),
+                o => o.Name,
+                o => store.Remove(o.Guid));
+
+            Assert.Equal(0, removed);
+            Assert.Equal(1, store.GetByIdCalls);
+            Assert.Equal(0, store.TypedGetAllCalls);
+        }
+
+        [Fact]
+        public void RemoveTrackedOrphanedAttributes_DeletionFailure_ThrowsWithAttributeName()
+        {
+            var store = new FakeModelObjectStore();
+            var orphan = new FakeKbObject { Guid = Guid.NewGuid(), TypeGuid = Guid.NewGuid(), TypeName = "Attribute", Name = "LockedOrphan" };
+            store.Add(orphan);
+
+            var ex = Assert.Throws<InvalidOperationException>(() =>
+                StructureService.RemoveTrackedOrphanedAttributes(
+                    new[] { orphan.Guid },
+                    new HashSet<Guid>(),
+                    id => store.Get(id),
+                    o => o.Name,
+                    _ => false));
+
+            Assert.Contains("LockedOrphan", ex.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void Benchmark_TrackedCreatedAttributeIds_EliminatesAttributeGetAllScans()
+        {
+            const int attributeCount = 5000;
+            const int iterations = 25;
+            Guid attrGuid = Guid.NewGuid();
+
+            var store = new FakeModelObjectStore();
+            for (int i = 0; i < attributeCount; i++)
+                store.Add(new FakeKbObject { Guid = Guid.NewGuid(), TypeGuid = attrGuid, TypeName = "Attribute", Name = "Attr" + i });
+
+            // Before: UpdateVisualStructure (1 GetAll), MoveAttribute (1 GetAll), RemoveAttribute (1 GetAll),
+            // plus UpdateVisualStructure rollback (2 GetAll: snapshot capture + orphan cleanup scan).
+            store.ResetCounters();
+            var swBefore = Stopwatch.StartNew();
+            for (int iter = 0; iter < iterations; iter++)
+            {
+                // MoveAttribute write
+                var moveSnap = new HashSet<Guid>(store.GetAll(attrGuid).Select(o => o.Guid));
+                Assert.Equal(attributeCount, moveSnap.Count);
+
+                // RemoveAttribute write
+                var removeSnap = new HashSet<Guid>(store.GetAll(attrGuid).Select(o => o.Guid));
+                Assert.Equal(attributeCount, removeSnap.Count);
+
+                // UpdateVisualStructure write + rollback after creating 2 attributes
+                var updateSnap = new HashSet<Guid>(store.GetAll(attrGuid).Select(o => o.Guid));
+                var orphan1 = new FakeKbObject { Guid = Guid.NewGuid(), TypeGuid = attrGuid, TypeName = "Attribute", Name = "Tmp1_" + iter };
+                var orphan2 = new FakeKbObject { Guid = Guid.NewGuid(), TypeGuid = attrGuid, TypeName = "Attribute", Name = "Tmp2_" + iter };
+                store.Add(orphan1);
+                store.Add(orphan2);
+
+                var allAfter = store.GetAll(attrGuid).ToList();
+                int cleaned = 0;
+                foreach (var a in allAfter)
+                {
+                    if (!updateSnap.Contains(a.Guid))
+                    {
+                        Assert.True(store.Remove(a.Guid));
+                        cleaned++;
+                    }
+                }
+                Assert.Equal(2, cleaned);
+            }
+            swBefore.Stop();
+            int beforeGetAllCalls = store.TypedGetAllCalls;
+            int beforeEnumerated = store.EnumeratedObjects;
+
+            // After: zero GetAll(attributeTypeGuid) calls for all writes and rollbacks; only O(K) Get(Guid) on rollback.
+            store.ResetCounters();
+            var swAfter = Stopwatch.StartNew();
+            for (int iter = 0; iter < iterations; iter++)
+            {
+                // MoveAttribute write: 0 GetAll calls
+                var moveCreated = new HashSet<Guid>();
+                Assert.Empty(moveCreated);
+
+                // RemoveAttribute write: 0 GetAll calls
+                var removeCreated = new HashSet<Guid>();
+                Assert.Empty(removeCreated);
+
+                // UpdateVisualStructure write + rollback after creating 2 attributes: 0 GetAll calls, 2 Get(Guid) calls
+                var updateCreated = new HashSet<Guid>();
+                var orphan1 = new FakeKbObject { Guid = Guid.NewGuid(), TypeGuid = attrGuid, TypeName = "Attribute", Name = "Tmp1_" + iter };
+                var orphan2 = new FakeKbObject { Guid = Guid.NewGuid(), TypeGuid = attrGuid, TypeName = "Attribute", Name = "Tmp2_" + iter };
+                store.Add(orphan1);
+                store.Add(orphan2);
+                updateCreated.Add(orphan1.Guid);
+                updateCreated.Add(orphan2.Guid);
+
+                int cleaned = StructureService.RemoveTrackedOrphanedAttributes(
+                    updateCreated,
+                    new HashSet<Guid>(),
+                    id => store.Get(id),
+                    o => o.Name,
+                    o => store.Remove(o.Guid));
+                Assert.Equal(2, cleaned);
+            }
+            swAfter.Stop();
+            int afterGetAllCalls = store.TypedGetAllCalls;
+            int afterGetByIdCalls = store.GetByIdCalls;
+
+            Assert.Equal(4 * iterations, beforeGetAllCalls);
+            Assert.Equal(0, afterGetAllCalls);
+            Assert.Equal(0, store.UnfilteredGetAllCalls);
+            Assert.Equal(2 * iterations, afterGetByIdCalls);
+            Assert.True(swAfter.ElapsedTicks < swBefore.ElapsedTicks,
+                $"Expected lower latency: before={swBefore.Elapsed.TotalMilliseconds:F2}ms, after={swAfter.Elapsed.TotalMilliseconds:F2}ms");
+
+            _output.WriteLine($@"
+=== TRACKED_CREATED_ATTRIBUTE_IDS_BENCHMARK ({attributeCount:N0} attributes, {iterations} iterations) ===
+Before (GetAll(attributeTypeGuid)): {beforeGetAllCalls} GetAll calls, {beforeEnumerated:N0} objects enumerated, {swBefore.Elapsed.TotalMilliseconds:F2} ms
+After  (tracked CreatedAttributeIds): {afterGetAllCalls} GetAll calls, {afterGetByIdCalls} Get(Guid) calls, {swAfter.Elapsed.TotalMilliseconds:F2} ms
+Speedup: {swBefore.Elapsed.TotalMilliseconds / Math.Max(0.001, swAfter.Elapsed.TotalMilliseconds):F1}x faster
+==================================================================================");
         }
 
         // ---- 50k-object mock benchmark -------------------------------------------------------

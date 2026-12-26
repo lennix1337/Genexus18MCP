@@ -3,6 +3,7 @@ import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { isMcpSuccessResponse } from "../utils/McpResponseStatus";
+import { readStructurePayload } from "../utils/StructureResponse";
 import { escapeHtml } from "../utils/htmlEscape";
 import {
   accessibleButton,
@@ -196,12 +197,13 @@ export class StructureView {
           name: target,
         });
         if (disposed) return;
-        if (result && !result.error) {
-          panel.webview.postMessage({ type: "update", structure: result });
+        const structure = readStructurePayload(result, "children");
+        if (structure) {
+          panel.webview.postMessage({ type: "update", structure });
         } else {
           panel.webview.html = retryableErrorPage({
             title: "Structure Load Error",
-            message: formatMcpErrorMessage("Structure Error:", result || "Unknown error"),
+            message: formatMcpErrorMessage("Structure Error:", result?.error || result?.message ? result : "Unrecognized structure response"),
             cspSource: panel.webview.cspSource,
           });
         }

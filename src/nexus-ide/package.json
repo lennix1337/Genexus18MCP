@@ -141,6 +141,75 @@
         "path": "./themes/genexus-dark.json"
       }
     ],
+    "semanticTokenTypes": [
+      {
+        "id": "attribute",
+        "superType": "property",
+        "description": "GeneXus Knowledge Base database attribute"
+      },
+      {
+        "id": "kbObject",
+        "superType": "type",
+        "description": "GeneXus Knowledge Base object such as a Procedure, Web Panel, Data Provider, Transaction, or Table"
+      },
+      {
+        "id": "subroutine",
+        "superType": "function",
+        "description": "GeneXus local subroutine declared with Sub and invoked with Do"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "genexus",
+        "scopes": {
+          "attribute": [
+            "variable.other.property.gx",
+            "entity.other.attribute-name.gx"
+          ],
+          "kbObject": [
+            "entity.name.type.gx",
+            "support.class.gx"
+          ],
+          "subroutine": [
+            "entity.name.function.gx"
+          ],
+          "parameter": [
+            "variable.parameter.gx"
+          ],
+          "variable": [
+            "variable.other.gx"
+          ],
+          "property": [
+            "variable.other.property.gx"
+          ],
+          "method": [
+            "entity.name.function.member.gx",
+            "support.function.gx"
+          ],
+          "function": [
+            "entity.name.function.gx"
+          ],
+          "function.defaultLibrary": [
+            "support.function.builtin.gx",
+            "support.function.gx"
+          ],
+          "class": [
+            "entity.name.type.class.gx"
+          ],
+          "namespace": [
+            "entity.name.namespace.gx"
+          ],
+          "enumMember": [
+            "variable.other.enummember.gx"
+          ]
+        }
+      }
+    ],
+    "configurationDefaults": {
+      "[genexus]": {
+        "editor.semanticHighlighting.enabled": true
+      }
+    },
     "commands": [
       {
         "command": "nexus-ide.openKb",

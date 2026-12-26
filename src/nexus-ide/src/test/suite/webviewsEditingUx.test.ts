@@ -558,7 +558,7 @@ suite("Webviews - dirty tracking, guards, undo, filtering, and rollback", () => 
     const provider = {
       callMcpTool: async (_toolName: string, args: Record<string, unknown>) => {
         if (args.action === "get_visual") {
-          return { children: [{ name: "CustomerId" }] };
+          return { status: "ok", code: "StructureRead", result: { children: [{ name: "CustomerId" }] } };
         }
         return saveResponse;
       },

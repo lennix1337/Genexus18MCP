@@ -129,6 +129,7 @@ namespace GxMcp.SharedHost.TestHost
         {
             Interlocked.Exchange(ref _initStartedUtcTicks, DateTime.UtcNow.Ticks);
             if (_script.ReadyDelayMs > 0) Thread.Sleep(_script.ReadyDelayMs);
+            while (_script.ReadyGateFile != null && !File.Exists(_script.ReadyGateFile)) Thread.Sleep(10);
             // Taken before the write, so the broker cannot see sdk_ready before this instant.
             Interlocked.Exchange(ref _readyUtcTicks, DateTime.UtcNow.Ticks);
             WriteLine(new JObject
