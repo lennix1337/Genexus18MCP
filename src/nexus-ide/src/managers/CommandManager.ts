@@ -1184,6 +1184,10 @@ export class CommandManager {
                   true,
                 );
                 reportGxTestRunSummary(summary);
+                // A suite that ran without one test type must not read as complete.
+                if (discoveryResult?.status === "partial") {
+                  await showDiscoveryRetryError(discoveryResult);
+                }
                 return;
               }
               if (discoveryResult?.status === "partial") {
