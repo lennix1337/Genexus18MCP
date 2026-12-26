@@ -1717,3 +1717,731 @@ fn root_collection_lookup_propagates_database_errors_on_requested_sdt() {
         "failed DB lookup must not cache None in root_collections"
     );
 }
+
+struct NestedSdtSpec {
+    entity_id: i32,
+    name: String,
+    /// `(level_id, level_name, collection_item_name)` for each nested collection level.
+    nested_levels: Vec<(i32, String, String)>,
+    /// When true, emits malformed XML so `sdt_structure_source` fails to decode.
+    broken: bool,
+    /// Optional SDT entity ID referenced by an item field inside the root level.
+    referenced_sdt_field: Option<i32>,
+}
+
+struct NestedProcSpec {
+    entity_id: i32,
+    name: String,
+    /// `(var_name, level_id)` pairs declared in `VARIABLES`.
+    level_vars: Vec<(String, i32)>,
+}
+
+type SqlFaultHook = Arc<dyn Fn(&str) -> Option<Result<String, String>> + Send + Sync>;
+
+fn build_nested_level_vars_xml(level_vars: &[(String, i32)]) -> String {
+    let mut xml = String::from("<Variables>");
+    for (idx, (var_name, level_id)) in level_vars.iter().enumerate() {
+        let var_id = idx + 1;
+        xml.push_str(&format!(
+            "<Variable Id=\"{var_id}\" Name=\"{var_name}\">\
+             <Properties>\
+             <Property><Name>Name</Name><Value>{var_name}</Value></Property>\
+             <Property><Name>OBJ_TYPE</Name><Value>id_OTYPE_VAR</Value></Property>\
+             <Property><Name>ATTCUSTOMTYPE</Name><Value>&lt;AttCustomType&gt;&lt;DataType&gt;254&lt;/DataType&gt;&lt;Guid&gt;&amp;lt;StructureTypeReference&amp;gt;&amp;lt;Type&amp;gt;a76e9340-bdb9-445d-8f81-cfd4ddd0b0f3&amp;lt;/Type&amp;gt;&amp;lt;Id&amp;gt;{level_id}&amp;lt;/Id&amp;gt;&amp;lt;/StructureTypeReference&amp;gt;&lt;/Guid&gt;&lt;/AttCustomType&gt;</Value></Property>\
+             </Properties></Variable>"
+        ));
+    }
+    xml.push_str("</Variables>");
+    xml
+}
+
+type NestedEvRow = (i32, i32, i32, Vec<u8>, Option<String>);
+
+struct NestedLevelDataset {
+    active_objects: Vec<(i32, i32, i32, String)>,
+    comp_rows: Vec<(i32, i32, i32, i32, i32, i32)>,
+    ev_rows: Vec<NestedEvRow>,
+}
+
+fn build_nested_level_dataset(
+    procs: &[NestedProcSpec],
+    sdts: &[NestedSdtSpec],
+) -> NestedLevelDataset {
+    let mut active_objects = Vec::new();
+    let mut comp_rows = Vec::new();
+    let mut ev_rows = Vec::new();
+
+    for proc_spec in procs {
+        active_objects.push((38, proc_spec.entity_id, 1, proc_spec.name.clone()));
+        let source_id = proc_spec.entity_id * 100 + 1;
+        let vars_id = proc_spec.entity_id * 100 + 2;
+        let source_blob = encode_blob(&build_token_data_list("&Line = new()"), true).unwrap();
+        let vars_xml = build_nested_level_vars_xml(&proc_spec.level_vars);
+        let vars_blob = encode_blob(&vars_xml, false).unwrap();
+        comp_rows.push((38, proc_spec.entity_id, 1, 100, source_id, 1));
+        comp_rows.push((38, proc_spec.entity_id, 1, 105, vars_id, 1));
+        ev_rows.push((100, source_id, 1, source_blob, None));
+        ev_rows.push((105, vars_id, 1, vars_blob, None));
+    }
+
+    for sdt in sdts {
+        active_objects.push((40, sdt.entity_id, 1, sdt.name.clone()));
+        ev_rows.push((40, sdt.entity_id, 1, Vec::new(), None));
+        let struct_id = sdt.entity_id * 1000 + 1;
+        comp_rows.push((40, sdt.entity_id, 1, 103, struct_id, 1));
+
+        let root_level_id = sdt.entity_id * 1000 + 10;
+        let root_props = format!(
+            "<Properties><Property><Name>Name</Name><Value>{}</Value></Property></Properties>",
+            sdt.name
+        );
+        comp_rows.push((103, struct_id, 1, 151, root_level_id, 1));
+        ev_rows.push((151, root_level_id, 1, Vec::new(), Some(root_props)));
+
+        let mut structure_xml = format!("<Level Id=\"{root_level_id}\">");
+        let root_item_id = root_level_id + 1;
+        let root_item_props = if let Some(ref_sdt_id) = sdt.referenced_sdt_field {
+            format!(
+                "<Properties><Property><Name>Name</Name><Value>SubRef</Value></Property>\
+                 <Property><Name>ATTCUSTOMTYPE</Name><Value>&lt;AttCustomType&gt;&lt;DataType&gt;254&lt;/DataType&gt;&lt;Guid&gt;&amp;lt;StructureTypeReference&amp;gt;&amp;lt;Type&amp;gt;447527b5-9210-4523-898b-5dccb17be60a&amp;lt;/Type&amp;gt;&amp;lt;Id&amp;gt;{ref_sdt_id}&amp;lt;/Id&amp;gt;&amp;lt;/StructureTypeReference&amp;gt;&lt;/Guid&gt;&lt;/AttCustomType&gt;</Value></Property></Properties>"
+            )
+        } else {
+            "<Properties><Property><Name>Name</Name><Value>Code</Value></Property>\
+             <Property><Name>ATTCUSTOMTYPE</Name><Value>&lt;AttCustomType&gt;&lt;DataType&gt;5&lt;/DataType&gt;&lt;/AttCustomType&gt;</Value></Property>\
+             <Property><Name>Length</Name><Value>20</Value></Property></Properties>"
+                .to_string()
+        };
+        comp_rows.push((103, struct_id, 1, 152, root_item_id, 1));
+        ev_rows.push((152, root_item_id, 1, Vec::new(), Some(root_item_props)));
+        structure_xml.push_str(&format!("<Item Id=\"{root_item_id}\" />"));
+
+        for (idx, (level_id, level_name, item_name)) in sdt.nested_levels.iter().enumerate() {
+            let level_props = format!(
+                "<Properties>\
+                 <Property><Name>Name</Name><Value>{level_name}</Value></Property>\
+                 <Property><Name>AttCollection</Name><Value>True</Value></Property>\
+                 <Property><Name>idCollectionItemName</Name><Value>{item_name}</Value></Property>\
+                 </Properties>"
+            );
+            let child_item_id = root_level_id + 100 + (idx as i32);
+            let child_item_props = "<Properties><Property><Name>Name</Name><Value>Val</Value></Property>\
+                 <Property><Name>ATTCUSTOMTYPE</Name><Value>&lt;AttCustomType&gt;&lt;DataType&gt;5&lt;/DataType&gt;&lt;/AttCustomType&gt;</Value></Property>\
+                 <Property><Name>Length</Name><Value>10</Value></Property></Properties>"
+                .to_string();
+            comp_rows.push((103, struct_id, 1, 151, *level_id, 1));
+            ev_rows.push((151, *level_id, 1, Vec::new(), Some(level_props)));
+            comp_rows.push((103, struct_id, 1, 152, child_item_id, 1));
+            ev_rows.push((152, child_item_id, 1, Vec::new(), Some(child_item_props)));
+            structure_xml.push_str(&format!(
+                "<Level Id=\"{level_id}\"><Item Id=\"{child_item_id}\" /></Level>"
+            ));
+        }
+
+        structure_xml.push_str("</Level>");
+        let final_xml = if sdt.broken {
+            "<Level Id=\"broken\"><Unclosed>".to_string()
+        } else {
+            structure_xml
+        };
+        let structure_blob = encode_blob(&final_xml, false).unwrap();
+        ev_rows.push((103, struct_id, 1, structure_blob, None));
+    }
+
+    NestedLevelDataset {
+        active_objects,
+        comp_rows,
+        ev_rows,
+    }
+}
+
+fn live_nested_level_fixture(
+    procs: &[NestedProcSpec],
+    sdts: &[NestedSdtSpec],
+    fault: Option<SqlFaultHook>,
+) -> (Arc<UdmClient>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let captured_hook = Arc::clone(&captured);
+    let entity_types_raw = InMemoryDatabase::new()
+        .entity_types
+        .iter()
+        .map(|et| format!("{}\t{}\t{}", et.entity_type_id, et.name, et.namespace))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let NestedLevelDataset {
+        active_objects,
+        comp_rows,
+        ev_rows,
+    } = build_nested_level_dataset(procs, sdts);
+    let active_objects_raw = active_objects
+        .iter()
+        .map(|(ty, id, ver, name)| format!("{ty}\t{id}\t{ver}\t{name}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let format_payload = |blob: &[u8], props: &Option<String>| -> String {
+        let (prop_len, prop_hex) = match props {
+            Some(p) => (p.len(), hex_upper(p.as_bytes())),
+            None => (0, String::new()),
+        };
+        format!(
+            "{}\t{}\t{prop_len}\t{prop_hex}",
+            blob.len(),
+            hex_upper(blob)
+        )
+    };
+
+    let client = UdmClient::from_connection_info(live_test_connection_info()).with_live_sql_hook(
+        move |sql| {
+            captured_hook.lock().unwrap().push(sql.to_string());
+            if let Some(ref f) = fault {
+                if let Some(res) = f(sql) {
+                    return res;
+                }
+            }
+            if sql.contains("FROM EntityType") {
+                return Ok(entity_types_raw.clone());
+            }
+            if sql.contains("FROM ModelEntityVersion") && sql.contains("EntityGuid") {
+                return Ok(String::new());
+            }
+            if sql.contains("JOIN EntityVersionComposition c1")
+                && sql.contains("JOIN EntityVersionComposition c2")
+            {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut out = Vec::new();
+                for &(mt, mi, mv, _) in &active_objects {
+                    if !sql.contains(&format!("m.EntityTypeId = {mt}")) {
+                        continue;
+                    }
+                    for &(c1_ct, c1_ci, c1_cv, c1_pt, c1_pi, c1_pv) in &comp_rows {
+                        if (c1_ct, c1_ci, c1_cv) != (mt, mi, mv) {
+                            continue;
+                        }
+                        let has_level =
+                            comp_rows
+                                .iter()
+                                .any(|&(c2_ct, c2_ci, c2_cv, c2_pt, c2_pi, _)| {
+                                    (c2_ct, c2_ci, c2_cv) == (c1_pt, c1_pi, c1_pv)
+                                        && sql.contains(&format!(
+                                            "c2.ComponentEntityTypeId = {c2_pt}"
+                                        ))
+                                        && sql.contains(&format!("c2.ComponentEntityId = {c2_pi}"))
+                                });
+                        if has_level && seen.insert((mt, mi, mv, c1_pt, c1_pi, c1_pv)) {
+                            out.push(format!("{mt}\t{mi}\t{mv}\t{c1_pt}\t{c1_pi}\t{c1_pv}"));
+                        }
+                    }
+                }
+                return Ok(out.join("\n"));
+            }
+            if sql.contains("FROM ModelEntityVersion") && sql.contains("ModelEntityVersionName") {
+                return Ok(active_objects_raw.clone());
+            }
+            if sql.contains("FROM EntityVersion") && sql.contains("EntityVersionData") {
+                if sql.contains("JOIN (VALUES ") {
+                    let mut out = Vec::new();
+                    for (pt, pi, pv, blob, props) in &ev_rows {
+                        if sql.contains(&format!("({pt}, {pi}, {pv})")) {
+                            out.push(format!("{pt}\t{pi}\t{pv}\t{}", format_payload(blob, props)));
+                        }
+                    }
+                    return Ok(out.join("\n"));
+                }
+                let mut out = Vec::new();
+                for (pt, pi, pv, blob, props) in &ev_rows {
+                    if sql.contains(&format!("EntityTypeId = {pt}"))
+                        && sql.contains(&format!("EntityId = {pi}"))
+                        && sql.contains(&format!("EntityVersionId = {pv}"))
+                    {
+                        out.push(format!("PRESENT\t{}", format_payload(blob, props)));
+                    }
+                }
+                return Ok(out.join("\n"));
+            }
+            if sql.contains("FROM EntityVersionComposition") {
+                if sql.contains("JOIN (VALUES ") {
+                    let mut out = Vec::new();
+                    for &(ct, ci, cv, pt, pi, pv) in &comp_rows {
+                        if sql.contains(&format!("({ct}, {ci}, {cv})")) {
+                            out.push(format!("{ct}\t{ci}\t{cv}\t{pt}\t{pi}\t{pv}"));
+                        }
+                    }
+                    return Ok(out.join("\n"));
+                }
+                let mut out = Vec::new();
+                for &(ct, ci, cv, pt, pi, pv) in &comp_rows {
+                    if sql.contains(&format!("CompoundEntityTypeId = {ct}"))
+                        && sql.contains(&format!("CompoundEntityId = {ci}"))
+                        && sql.contains(&format!("CompoundEntityVersionId = {cv}"))
+                    {
+                        out.push(format!("{pt}\t{pi}\t{pv}"));
+                    }
+                }
+                return Ok(out.join("\n"));
+            }
+            Ok(String::new())
+        },
+    );
+
+    (Arc::new(client), captured)
+}
+
+fn in_memory_nested_level_fixture(
+    procs: &[NestedProcSpec],
+    sdts: &[NestedSdtSpec],
+) -> Arc<UdmClient> {
+    let client = UdmClient::new_in_memory();
+    let NestedLevelDataset {
+        active_objects,
+        comp_rows,
+        ev_rows,
+    } = build_nested_level_dataset(procs, sdts);
+    {
+        let mut store = client.storage_for_test().write().unwrap();
+        for (ty, id, ver, name) in active_objects {
+            store.insert_model_entity_version_record(ModelEntityVersionRecord {
+                model_id: 1,
+                entity_type_id: ty,
+                entity_id: id,
+                entity_version_id: ver,
+                name,
+            });
+        }
+        for (ct, ci, cv, pt, pi, pv) in comp_rows {
+            store.insert_composition_if_absent_by_component(EntityVersionCompositionRecord {
+                compound_entity_type_id: ct,
+                compound_entity_id: ci,
+                compound_entity_version_id: cv,
+                component_entity_type_id: pt,
+                component_entity_id: pi,
+                component_entity_version_id: pv,
+            });
+        }
+        for (ty, id, ver, data, properties) in ev_rows {
+            store.insert_entity_version_record(EntityVersionRecord {
+                entity_type_id: ty,
+                entity_id: id,
+                entity_version_id: ver,
+                data,
+                properties,
+            });
+        }
+    }
+    Arc::new(client)
+}
+
+fn make_nested_level_sdts(extra_count: usize) -> (Vec<NestedSdtSpec>, Vec<i32>) {
+    let mut sdts = Vec::with_capacity(extra_count + 1);
+    sdts.push(NestedSdtSpec {
+        entity_id: 200,
+        name: "TargetSdt".to_string(),
+        nested_levels: vec![
+            (200500, "Lines".to_string(), "LineItem".to_string()),
+            (200600, "Notes".to_string(), "NoteItem".to_string()),
+        ],
+        broken: false,
+        referenced_sdt_field: None,
+    });
+    let mut unrelated_ids = Vec::with_capacity(extra_count);
+    for idx in 0..extra_count {
+        let id = 300 + (idx as i32);
+        unrelated_ids.push(id);
+        sdts.push(NestedSdtSpec {
+            entity_id: id,
+            name: format!("UnrelatedSdt{idx}"),
+            nested_levels: vec![(id * 1000 + 500, format!("Items{idx}"), format!("Item{idx}"))],
+            broken: false,
+            referenced_sdt_field: None,
+        });
+    }
+    (sdts, unrelated_ids)
+}
+
+#[test]
+fn nested_level_scoped_read_touches_only_owning_sdt_and_zero_unrelated_sdts() {
+    let procs = vec![NestedProcSpec {
+        entity_id: 100,
+        name: "PTarget".to_string(),
+        level_vars: vec![("Line".to_string(), 200500)],
+    }];
+    let (sdts_25, unrelated_25) = make_nested_level_sdts(25);
+    let (client_25, cap_25) = live_nested_level_fixture(&procs, &sdts_25, None);
+    let reader_25 = UdmReader::new(Arc::clone(&client_25));
+
+    let loaded = reader_25
+        .load_object_by_name("PTarget", None)
+        .expect("load_object_by_name")
+        .expect("PTarget exists");
+    assert!(
+        loaded.object.refusal.is_none(),
+        "unexpected refusal: {:?}",
+        loaded.object.refusal
+    );
+    let vars_part = loaded
+        .object
+        .source_parts
+        .iter()
+        .find(|p| p.name == "VARIABLES")
+        .expect("VARIABLES part");
+    assert!(
+        vars_part.source.contains("TargetSdt_LineItem"),
+        "expected nested level schema TargetSdt_LineItem, got: {}",
+        vars_part.source
+    );
+    assert!(
+        loaded
+            .object
+            .references
+            .iter()
+            .any(|r| r.kind == ReferenceKind::Uses
+                && r.target.as_str().eq_ignore_ascii_case("TargetSdt")),
+        "expected Uses reference to owning TargetSdt, got: {:?}",
+        loaded.object.references
+    );
+
+    let sqls_25 = cap_25.lock().unwrap().clone();
+    let reverse_queries = sqls_25
+        .iter()
+        .filter(|s| {
+            s.contains("JOIN EntityVersionComposition c1")
+                && s.contains("JOIN EntityVersionComposition c2")
+        })
+        .count();
+    assert_eq!(
+        reverse_queries, 1,
+        "expected exactly one reverse-composition query for nested level 200500"
+    );
+    for unrelated_id in &unrelated_25 {
+        let unrelated_struct_id = unrelated_id * 1000 + 1;
+        for sql in &sqls_25 {
+            assert!(
+                !sql.contains(&format!("CompoundEntityId = {unrelated_id}"))
+                    && !sql.contains(&format!("CompoundEntityId = {unrelated_struct_id}"))
+                    && !sql.contains(&format!("EntityId = {unrelated_struct_id}")),
+                "unexpected SQL query touching unrelated SDT {unrelated_id}: {sql}"
+            );
+        }
+    }
+
+    // Verify O(1) SQL count scaling: 10 extra SDTs vs 100 extra SDTs must execute the exact same number of SQL queries.
+    let (sdts_10, _) = make_nested_level_sdts(10);
+    let (client_10, cap_10) = live_nested_level_fixture(&procs, &sdts_10, None);
+    let loaded_10 = UdmReader::new(client_10)
+        .load_object_by_name("PTarget", None)
+        .expect("load_10")
+        .expect("PTarget");
+    assert!(loaded_10.object.refusal.is_none());
+
+    let (sdts_100, _) = make_nested_level_sdts(100);
+    let (client_100, cap_100) = live_nested_level_fixture(&procs, &sdts_100, None);
+    let loaded_100 = UdmReader::new(client_100)
+        .load_object_by_name("PTarget", None)
+        .expect("load_100")
+        .expect("PTarget");
+    assert!(loaded_100.object.refusal.is_none());
+
+    let (sdts_500, _) = make_nested_level_sdts(500);
+    let (client_500, cap_500) = live_nested_level_fixture(&procs, &sdts_500, None);
+    let loaded_500 = UdmReader::new(client_500)
+        .load_object_by_name("PTarget", None)
+        .expect("load_500")
+        .expect("PTarget");
+    assert!(loaded_500.object.refusal.is_none());
+
+    let count_10 = cap_10.lock().unwrap().len();
+    let count_25 = sqls_25.len();
+    let count_100 = cap_100.lock().unwrap().len();
+    let count_500 = cap_500.lock().unwrap().len();
+    eprintln!(
+        "NESTED_LEVEL_SQL_COUNTS: extra_10={count_10} extra_25={count_25} extra_100={count_100} extra_500={count_500}"
+    );
+    assert_eq!(
+        count_10, count_25,
+        "SQL query count must stay constant as SDT count grows (10 vs 25)"
+    );
+    assert_eq!(
+        count_25, count_100,
+        "SQL query count must stay constant as SDT count grows (25 vs 100)"
+    );
+    assert_eq!(
+        count_100, count_500,
+        "SQL query count must stay constant as SDT count grows (100 vs 500)"
+    );
+    assert_eq!(
+        count_10, 12,
+        "expected constant 12 SQL queries for single-object load with one nested SDT level"
+    );
+}
+
+#[test]
+fn nested_level_repeated_lookups_hit_cache_and_reuse_decoded_structure() {
+    let procs = vec![
+        NestedProcSpec {
+            entity_id: 100,
+            name: "PFirst".to_string(),
+            level_vars: vec![("LineA".to_string(), 200500), ("LineB".to_string(), 200500)],
+        },
+        NestedProcSpec {
+            entity_id: 101,
+            name: "PSecond".to_string(),
+            level_vars: vec![
+                ("LineAgain".to_string(), 200500),
+                ("Note".to_string(), 200600),
+            ],
+        },
+    ];
+    let (sdts, _) = make_nested_level_sdts(5);
+    let (client, cap) = live_nested_level_fixture(&procs, &sdts, None);
+    let reader = UdmReader::new(Arc::clone(&client));
+
+    // First procedure declares two variables with the same nested level 200500.
+    let first = reader
+        .load_object_by_name("PFirst", None)
+        .expect("PFirst")
+        .expect("PFirst exists");
+    assert!(first.object.refusal.is_none());
+
+    let after_first = cap.lock().unwrap().len();
+    let reverse_after_first = cap
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.contains("JOIN EntityVersionComposition c2"))
+        .count();
+    assert_eq!(
+        reverse_after_first, 1,
+        "second variable with same level ID must hit nested_levels cache with zero extra reverse queries"
+    );
+
+    // Second procedure references 200500 (cached) and 200600 (same owning SDT structure, already decoded).
+    let second = reader
+        .load_object_by_name("PSecond", None)
+        .expect("PSecond")
+        .expect("PSecond exists");
+    assert!(second.object.refusal.is_none());
+    let second_vars = second
+        .object
+        .source_parts
+        .iter()
+        .find(|p| p.name == "VARIABLES")
+        .expect("VARIABLES");
+    assert!(second_vars.source.contains("TargetSdt_LineItem"));
+    assert!(second_vars.source.contains("TargetSdt_NoteItem"));
+
+    let new_sqls = cap.lock().unwrap()[after_first..].to_vec();
+    let new_reverse_for_200500 = new_sqls
+        .iter()
+        .filter(|s| s.contains("c2.ComponentEntityId = 200500"))
+        .count();
+    assert_eq!(
+        new_reverse_for_200500, 0,
+        "cached level 200500 must issue zero reverse-composition queries"
+    );
+    let new_reverse_for_200600 = new_sqls
+        .iter()
+        .filter(|s| s.contains("c2.ComponentEntityId = 200600"))
+        .count();
+    assert_eq!(
+        new_reverse_for_200600, 1,
+        "level 200600 runs one reverse-composition query to check collisions"
+    );
+    let target_struct_id = 200 * 1000 + 1;
+    let re_read_sdt_struct = new_sqls
+        .iter()
+        .filter(|s| {
+            s.contains(&format!("EntityId = {target_struct_id}"))
+                || s.contains(&format!("CompoundEntityId = {target_struct_id}"))
+        })
+        .count();
+    assert_eq!(
+        re_read_sdt_struct, 0,
+        "already-decoded owning SDT structure must be reused from decoded_sdt_structures cache"
+    );
+}
+
+#[test]
+fn nested_level_edge_cases_live_and_in_memory() {
+    // 1. Missing level ID -> Ok(None), refused by name, negative result cached with 0 extra queries.
+    let missing_procs = vec![
+        NestedProcSpec {
+            entity_id: 100,
+            name: "PMissing1".to_string(),
+            level_vars: vec![("Missing".to_string(), 999999)],
+        },
+        NestedProcSpec {
+            entity_id: 101,
+            name: "PMissing2".to_string(),
+            level_vars: vec![("MissingAgain".to_string(), 999999)],
+        },
+    ];
+    let (sdts, _) = make_nested_level_sdts(3);
+    let (live_missing, cap_missing) = live_nested_level_fixture(&missing_procs, &sdts, None);
+    let live_reader = UdmReader::new(live_missing);
+    let m1 = live_reader
+        .load_object_by_name("PMissing1", None)
+        .expect("PMissing1")
+        .expect("exists");
+    let refusal = m1.object.refusal.as_deref().expect("missing level refuses");
+    assert!(refusal.contains("999999"), "unexpected refusal: {refusal}");
+    let after_m1 = cap_missing.lock().unwrap().len();
+    let m2 = live_reader
+        .load_object_by_name("PMissing2", None)
+        .expect("PMissing2")
+        .expect("exists");
+    assert!(m2.object.refusal.is_some());
+    let new_reverse_missing = cap_missing.lock().unwrap()[after_m1..]
+        .iter()
+        .filter(|s| s.contains("c2.ComponentEntityId = 999999"))
+        .count();
+    assert_eq!(
+        new_reverse_missing, 0,
+        "cached Ok(None) must avoid repeat SQL queries"
+    );
+
+    let mem_missing = in_memory_nested_level_fixture(&missing_procs, &sdts);
+    let mem_m1 = UdmReader::new(mem_missing)
+        .load_object_by_name("PMissing1", None)
+        .expect("mem PMissing1")
+        .expect("exists");
+    assert!(
+        mem_m1
+            .object
+            .refusal
+            .as_deref()
+            .is_some_and(|r| r.contains("999999"))
+    );
+
+    // 2. Broken owning SDT -> unmapped (Ok(None)), refused by name.
+    let broken_procs = vec![NestedProcSpec {
+        entity_id: 100,
+        name: "PBroken".to_string(),
+        level_vars: vec![("Line".to_string(), 200500)],
+    }];
+    let broken_sdts = vec![NestedSdtSpec {
+        entity_id: 200,
+        name: "BrokenSdt".to_string(),
+        nested_levels: vec![(200500, "Lines".to_string(), "LineItem".to_string())],
+        broken: true,
+        referenced_sdt_field: None,
+    }];
+    for client in [
+        live_nested_level_fixture(&broken_procs, &broken_sdts, None).0,
+        in_memory_nested_level_fixture(&broken_procs, &broken_sdts),
+    ] {
+        let loaded = UdmReader::new(client)
+            .load_object_by_name("PBroken", None)
+            .expect("PBroken")
+            .expect("exists");
+        let refusal = loaded
+            .object
+            .refusal
+            .as_deref()
+            .expect("broken owning SDT must leave level unmapped");
+        assert!(
+            refusal.contains("200500") && refusal.contains("is not a level of an SDT"),
+            "unexpected refusal: {refusal}"
+        );
+    }
+
+    // 3. Duplicate level ID across two valid active SDTs -> collision error.
+    let dup_procs = vec![NestedProcSpec {
+        entity_id: 100,
+        name: "PDup".to_string(),
+        level_vars: vec![("Line".to_string(), 777777)],
+    }];
+    let dup_sdts = vec![
+        NestedSdtSpec {
+            entity_id: 201,
+            name: "FirstSdt".to_string(),
+            nested_levels: vec![(777777, "Lines".to_string(), "LineItem".to_string())],
+            broken: false,
+            referenced_sdt_field: None,
+        },
+        NestedSdtSpec {
+            entity_id: 202,
+            name: "SecondSdt".to_string(),
+            nested_levels: vec![(777777, "Lines".to_string(), "LineItem".to_string())],
+            broken: false,
+            referenced_sdt_field: None,
+        },
+    ];
+    for client in [
+        live_nested_level_fixture(&dup_procs, &dup_sdts, None).0,
+        in_memory_nested_level_fixture(&dup_procs, &dup_sdts),
+    ] {
+        let loaded = UdmReader::new(client)
+            .load_object_by_name("PDup", None)
+            .expect("PDup")
+            .expect("exists");
+        let refusal = loaded
+            .object
+            .refusal
+            .as_deref()
+            .expect("duplicate level ID across two SDTs must refuse");
+        assert!(
+            refusal.contains(
+                "nested SDT level 777777 is held by two structures; refusing to choose one"
+            ),
+            "unexpected collision refusal: {refusal}"
+        );
+    }
+}
+
+#[test]
+fn nested_level_propagates_root_collection_database_errors() {
+    let procs = vec![NestedProcSpec {
+        entity_id: 100,
+        name: "PTarget".to_string(),
+        level_vars: vec![("Line".to_string(), 200500)],
+    }];
+    let sdts = vec![
+        NestedSdtSpec {
+            entity_id: 200,
+            name: "TargetSdt".to_string(),
+            nested_levels: vec![(200500, "Lines".to_string(), "LineItem".to_string())],
+            broken: false,
+            referenced_sdt_field: Some(250),
+        },
+        NestedSdtSpec {
+            entity_id: 250,
+            name: "SubSdt".to_string(),
+            nested_levels: vec![],
+            broken: false,
+            referenced_sdt_field: None,
+        },
+    ];
+    let fault: SqlFaultHook = Arc::new(|sql: &str| {
+        if sql.contains("FROM EntityVersionComposition")
+            && sql.contains("CompoundEntityTypeId = 40")
+            && sql.contains("CompoundEntityId = 250")
+        {
+            return Some(Err(
+                "simulated SQL transport failure on SubSdt root_collection_of".to_string(),
+            ));
+        }
+        None
+    });
+    let (client, _) = live_nested_level_fixture(&procs, &sdts, Some(fault));
+    let reader = UdmReader::new(client);
+    let loaded = reader
+        .load_object_by_name("PTarget", None)
+        .expect("load_object_by_name")
+        .expect("PTarget exists");
+    let refusal = loaded
+        .object
+        .refusal
+        .as_deref()
+        .expect("root_collection_of DB error must refuse VARIABLES");
+    assert!(
+        refusal.contains("simulated SQL transport failure on SubSdt root_collection_of"),
+        "unexpected refusal: {refusal}"
+    );
+    assert!(
+        reader.nested_levels.read().unwrap().is_empty(),
+        "failed DB lookup must not cache None in nested_levels"
+    );
+    assert!(
+        reader.decoded_sdt_structures.read().unwrap().is_empty(),
+        "failed DB lookup must not cache None in decoded_sdt_structures"
+    );
+}

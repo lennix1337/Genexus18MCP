@@ -484,33 +484,115 @@ impl UdmReader {
         stored_sdt::decode(stored, sdt, &lookup)
     }
 
-    /// The stored SDT level with the given entity id, from this model's SDT structures. The map is read
-    /// once per reader, on the first Procedure variable that is typed by a nested level.
+    /// The stored SDT level with the given entity id, resolved on demand via reverse composition
+    /// from only the active SDT structures in this model that compose `(SDTLevelEntity, id)`.
+    /// Results and decoded candidate structures are memoized on this reader instance.
     pub(super) fn nested_level(
         &self,
         id: i32,
         targets: &BTreeMap<(i32, i32), Target>,
         resolver: &EntityTypeResolver,
     ) -> Result<Option<stored_variables::NestedLevel>, String> {
-        match self
-            .nested_levels
-            .get_or_init(|| self.compute_nested_levels(targets, resolver))
         {
-            Ok(levels) => Ok(levels.get(&id).cloned()),
-            Err(error) => Err(error.clone()),
+            let cache = self
+                .nested_levels
+                .read()
+                .map_err(|e| format!("nested_levels lock poisoned: {e}"))?;
+            if let Some(cached) = cache.get(&id) {
+                return Ok(cached.clone());
+            }
         }
+
+        let resolved = self.resolve_nested_level(id, targets, resolver)?;
+
+        {
+            let mut cache = self
+                .nested_levels
+                .write()
+                .map_err(|e| format!("nested_levels lock poisoned: {e}"))?;
+            cache.insert(id, resolved.clone());
+        }
+        Ok(resolved)
     }
 
-    pub(super) fn compute_nested_levels(
+    fn resolve_nested_level(
         &self,
+        id: i32,
         targets: &BTreeMap<(i32, i32), Target>,
         resolver: &EntityTypeResolver,
-    ) -> Result<BTreeMap<i32, stored_variables::NestedLevel>, String> {
+    ) -> Result<Option<stored_variables::NestedLevel>, String> {
+        let (Ok(sdt_type), Ok(level_type)) = (
+            resolver.object_type_id(ObjectKind::StructuredDataType),
+            resolver.node_type_id("SDTLevelEntity"),
+        ) else {
+            return Ok(None);
+        };
+
+        let candidates = self.client.find_sdt_structures_composing_level(
+            self.model_id,
+            sdt_type,
+            level_type,
+            id,
+        )?;
+        let mut matched: Option<stored_variables::NestedLevel> = None;
+
+        for comp in candidates {
+            if resolver.part_kind(comp.component_entity_type_id) != Some(UdmPartKind::Structure) {
+                continue;
+            }
+            let Some(sdt) = targets
+                .get(&(comp.compound_entity_type_id, comp.compound_entity_id))
+                .map(|target| target.name.clone())
+            else {
+                continue;
+            };
+            let Some(levels) = self.decode_sdt_structure_levels(&comp, &sdt, targets, resolver)?
+            else {
+                continue;
+            };
+            let Some(entry) = levels.get(&id) else {
+                continue;
+            };
+            if matched.replace(entry.clone()).is_some() {
+                return Err(format!(
+                    "nested SDT level {id} is held by two structures; refusing to choose one"
+                ));
+            }
+        }
+
+        Ok(matched)
+    }
+
+    fn decode_sdt_structure_levels(
+        &self,
+        comp: &EntityVersionCompositionRecord,
+        sdt: &str,
+        targets: &BTreeMap<(i32, i32), Target>,
+        resolver: &EntityTypeResolver,
+    ) -> Result<Option<DecodedSdtStructureLevels>, String> {
+        let key: SdtStructureKey = (
+            comp.compound_entity_type_id,
+            comp.compound_entity_id,
+            comp.compound_entity_version_id,
+            comp.component_entity_type_id,
+            comp.component_entity_id,
+            comp.component_entity_version_id,
+        );
+        {
+            let cache = self
+                .decoded_sdt_structures
+                .read()
+                .map_err(|e| format!("decoded_sdt_structures lock poisoned: {e}"))?;
+            if let Some(cached) = cache.get(&key) {
+                return Ok(cached.clone());
+            }
+        }
+
         let sdt_type = resolver.object_type_id(ObjectKind::StructuredDataType).ok();
         let domain_type_id = resolver.object_type_id(ObjectKind::Domain).ok();
         let lookup_error: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
-        let sdt_name = |id: i32| {
-            match self.root_collection_of(id, targets, resolver) {
+        let sdt_name = |sdt_id: i32| {
+            match self.root_collection_of(sdt_id, targets, resolver) {
                 Ok(Some(_)) => return None,
                 Ok(None) => {}
                 Err(error) => {
@@ -522,46 +604,25 @@ impl UdmReader {
                 }
             }
             sdt_type
-                .and_then(|ty| targets.get(&(ty, id)))
+                .and_then(|ty| targets.get(&(ty, sdt_id)))
                 .map(|target| target.name.clone())
         };
-        let domain_of = |id: i32| domain_type_id.and_then(|ty| self.domain_type(ty, id, targets));
-        let active = self.client.get_active_objects(self.model_id)?;
-        let mut levels = BTreeMap::new();
-        for record in &active {
-            if resolver.object_kind(record.entity_type_id) != Some(ObjectKind::StructuredDataType) {
-                continue;
-            }
-            let Some(sdt) = targets
-                .get(&(record.entity_type_id, record.entity_id))
-                .map(|target| target.name.clone())
-            else {
-                continue;
-            };
-            let compositions = self.client.get_compositions(
-                record.entity_type_id,
-                record.entity_id,
-                record.entity_version_id,
-            )?;
-            for comp in compositions {
-                if resolver.part_kind(comp.component_entity_type_id) != Some(UdmPartKind::Structure)
-                {
-                    continue;
-                }
-                let stored = self.component_text(&comp, UdmPartKind::Structure)?;
-                // An SDT whose structure does not decode is refused as an object when it is read on
-                // its own. Its levels stay unmapped here, so a variable typed by one is refused by name.
-                let decoded =
-                    self.sdt_structure_source(&comp, &stored, &sdt_name, &domain_of, &sdt);
-                if let Some(error) = lookup_error.borrow_mut().take() {
-                    return Err(error);
-                }
-                let Ok(decoded) = decoded else {
-                    continue;
-                };
+        let domain_of =
+            |domain_id: i32| domain_type_id.and_then(|ty| self.domain_type(ty, domain_id, targets));
+
+        let stored = self.component_text(comp, UdmPartKind::Structure)?;
+        // An SDT whose structure does not decode is refused as an object when it is read on
+        // its own. Its levels stay unmapped here, so a variable typed by one is refused by name.
+        let decoded = self.sdt_structure_source(comp, &stored, &sdt_name, &domain_of, sdt);
+        if let Some(error) = lookup_error.borrow_mut().take() {
+            return Err(error);
+        }
+        let result = match decoded {
+            Ok(decoded) => {
+                let mut levels = BTreeMap::new();
                 for level in decoded.levels {
                     let entry = stored_variables::NestedLevel {
-                        sdt_id: record.entity_id,
+                        sdt_id: comp.compound_entity_id,
                         schema: level.schema,
                         dotted: level.dotted,
                         collection_item: level.collection_item,
@@ -573,8 +634,18 @@ impl UdmReader {
                         ));
                     }
                 }
+                Some(levels)
             }
+            Err(_) => None,
+        };
+
+        {
+            let mut cache = self
+                .decoded_sdt_structures
+                .write()
+                .map_err(|e| format!("decoded_sdt_structures lock poisoned: {e}"))?;
+            cache.insert(key, result.clone());
         }
-        Ok(levels)
+        Ok(result)
     }
 }
