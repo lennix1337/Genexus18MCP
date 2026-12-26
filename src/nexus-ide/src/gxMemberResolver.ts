@@ -1,5 +1,6 @@
 import { GxFileSystemProvider } from "./gxFileSystem";
 import { Logger } from "./utils/Logger";
+import { readStructurePayload } from "./utils/StructureResponse";
 import { typeMethods, GxMethod } from "./gxNativeFunctions";
 
 export interface GxResolvedField {
@@ -18,7 +19,7 @@ export interface GxResolvedMembers {
  * `genexus_structure` into a flat, provider-agnostic shape.
  */
 export function extractStructureFields(structure: any): GxResolvedField[] {
-  const children = Array.isArray(structure?.children) ? structure.children : [];
+  const children = (readStructurePayload(structure, "children")?.children ?? []) as any[];
   return children
     .filter((child: any) => child && typeof child.name === "string")
     .map((child: any) => ({

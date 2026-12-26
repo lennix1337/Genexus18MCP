@@ -53,6 +53,7 @@ stderr and exits with code 2.
 | Key | Type | Default | Range | Meaning |
 |---|---|---|---|---|
 | `readyDelayMs` | integer | `0` | 0 to 600000 | Delay before `notifications/worker/sdk_ready` is written |
+| `readyGateFile` | string | none | a file path | After the delay, `sdk_ready` waits until this file exists, so a test holds a Cold_Start open as long as it needs |
 | `handshake` | boolean | `true` | | Write the two `WORKER_HANDSHAKE_*` lines first |
 | `workingSetMb` | integer | `0` | 0 to 1024 | MiB of touched memory held from start, so the broker's `WorkingSet64` reading of the child reflects it |
 | `defaultDurationMs` | integer | `0` | 0 to 3600000 | Duration of a request with no other duration |

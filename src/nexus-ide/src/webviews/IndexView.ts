@@ -3,6 +3,7 @@ import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { escapeHtml } from "../utils/htmlEscape";
+import { readStructurePayload } from "../utils/StructureResponse";
 import {
   createNonce,
   flexShellCss,
@@ -58,12 +59,13 @@ export class IndexView {
           name: target,
         });
         if (disposed) return;
-        if (result && !result.error) {
-          panel.webview.postMessage({ type: "update", data: result });
+        const data = readStructurePayload(result, "indexes");
+        if (data) {
+          panel.webview.postMessage({ type: "update", data });
         } else {
           panel.webview.html = retryableErrorPage({
             title: "Indexes Load Error",
-            message: formatMcpErrorMessage("Indexes Error:", result || "Unknown error"),
+            message: formatMcpErrorMessage("Indexes Error:", result?.error || result?.message ? result : "Unrecognized indexes response"),
             cspSource: panel.webview.cspSource,
           });
         }

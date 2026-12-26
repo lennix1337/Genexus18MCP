@@ -2771,7 +2771,12 @@ namespace GxMcp.Worker.Services
 
         private string Handle_Test(JObject request, string method, string action, string target, string payload, JObject args)
         {
-            return _testService.RunTest(target);
+            var targetsArray = request?["targets"] as JArray ?? args?["targets"] as JArray;
+            var targets = targetsArray?
+                .Select(t => t?.ToString())
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .ToList();
+            return _testService.RunTests(target, targets);
         }
 
         private string Handle_Wiki(JObject request, string method, string action, string target, string payload, JObject args)

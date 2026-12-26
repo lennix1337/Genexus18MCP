@@ -12,7 +12,8 @@ export class SyncManager {
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly provider: GxFileSystemProvider,
-    private readonly shadowService: GxShadowService
+    private readonly shadowService: GxShadowService,
+    private readonly onDidSync?: () => void,
   ) {}
 
   public register() {
@@ -26,6 +27,7 @@ export class SyncManager {
              await this.shadowService.hydrateOpenedFile(editor.document.uri, this.provider);
              vscode.window.showInformationMessage("Object synchronized with KB.");
         }
+        this.onDidSync?.();
       })
     );
   }
@@ -100,6 +102,7 @@ export class SyncManager {
 
         // Invalidate cache in ShadowService
         this.shadowService.invalidateCache(objectName);
+        this.onDidSync?.();
 
         // Find ALL open documents that might match this object (including non-visible tabs)
         // We match by filename (e.g. DebugGravar.gx) to be safe

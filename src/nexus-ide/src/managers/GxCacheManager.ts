@@ -16,6 +16,31 @@ export interface GxCachedSignature {
   parameters: GxCachedParameter[];
 }
 
+export type GxCachedSymbolKind = "attribute" | "kbObject" | "class" | "namespace";
+
+export interface GxCachedSymbol {
+  name: string;
+  kind: GxCachedSymbolKind;
+  objectType?: string;
+}
+
+export interface SymbolCacheOptions {
+  maxEntries?: number;
+  ttlMs?: number;
+}
+
+export type SymbolCacheLookup =
+  | { hit: true; value: GxCachedSymbol | null }
+  | { hit: false };
+
+interface SymbolCacheEntry {
+  value: GxCachedSymbol | null;
+  expiresAt: number;
+}
+
+export const DEFAULT_SYMBOL_CACHE_MAX_ENTRIES = 4096;
+export const DEFAULT_SYMBOL_CACHE_TTL_MS = 5 * 60 * 1000;
+
 export interface SignatureCacheOptions {
   maxEntries?: number;
   ttlMs?: number;
@@ -85,6 +110,15 @@ export class GxCacheManager {
   >();
   public readonly onDidInvalidateSignatures: vscode.Event<string | undefined> =
     this._onDidInvalidateSignatures.event;
+
+  private readonly _symbolCache = new Map<string, SymbolCacheEntry>();
+  private _symbolMaxEntries = DEFAULT_SYMBOL_CACHE_MAX_ENTRIES;
+  private _symbolTtlMs = DEFAULT_SYMBOL_CACHE_TTL_MS;
+  private readonly _onDidInvalidateSymbols = new vscode.EventEmitter<
+    string | undefined
+  >();
+  public readonly onDidInvalidateSymbols: vscode.Event<string | undefined> =
+    this._onDidInvalidateSymbols.event;
 
   constructor(signatureOptions?: SignatureCacheOptions) {
     this._signatureMaxEntries = Math.max(
@@ -234,6 +268,98 @@ export class GxCacheManager {
     this._onDidInvalidateSignatures.fire(undefined);
   }
 
+  public configureSymbolCache(options: SymbolCacheOptions): void {
+    if (options.maxEntries !== undefined) {
+      this._symbolMaxEntries = Math.max(1, options.maxEntries);
+      while (this._symbolCache.size > this._symbolMaxEntries) {
+        const oldestKey = this._symbolCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        this._symbolCache.delete(oldestKey);
+      }
+    }
+    if (options.ttlMs !== undefined) {
+      this._symbolTtlMs = Math.max(1, options.ttlMs);
+    }
+  }
+
+  public get symbolCacheSize(): number {
+    return this._symbolCache.size;
+  }
+
+  public getSymbol(
+    name: string,
+    now: number = Date.now(),
+  ): SymbolCacheLookup {
+    const key = normalizeSignatureKey(name);
+    if (!key) {
+      return { hit: false };
+    }
+
+    const entry = this._symbolCache.get(key);
+    if (!entry) {
+      return { hit: false };
+    }
+
+    if (now >= entry.expiresAt) {
+      this._symbolCache.delete(key);
+      return { hit: false };
+    }
+
+    // Refresh recency for LRU ordering
+    this._symbolCache.delete(key);
+    this._symbolCache.set(key, entry);
+    return { hit: true, value: entry.value };
+  }
+
+  public setSymbol(
+    name: string,
+    value: GxCachedSymbol | null,
+    now: number = Date.now(),
+  ): void {
+    const key = normalizeSignatureKey(name);
+    if (!key) {
+      return;
+    }
+
+    this._symbolCache.delete(key);
+    this._symbolCache.set(key, {
+      value,
+      expiresAt: now + this._symbolTtlMs,
+    });
+
+    while (this._symbolCache.size > this._symbolMaxEntries) {
+      const oldestKey = this._symbolCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this._symbolCache.delete(oldestKey);
+    }
+  }
+
+  public setSymbols(
+    symbols: readonly GxCachedSymbol[],
+    now: number = Date.now(),
+  ): void {
+    for (const symbol of symbols) {
+      if (symbol?.name) {
+        this.setSymbol(symbol.name, symbol, now);
+      }
+    }
+  }
+
+  public invalidateSymbols(name?: string): void {
+    if (name !== undefined) {
+      const key = normalizeSignatureKey(name);
+      if (!key) {
+        return;
+      }
+      this._symbolCache.delete(key);
+      this._onDidInvalidateSymbols.fire(key);
+      return;
+    }
+
+    this._symbolCache.clear();
+    this._onDidInvalidateSymbols.fire(undefined);
+  }
+
   public clearDirectoryCache() {
     this.dirCache.clear();
   }
@@ -267,9 +393,10 @@ export class GxCacheManager {
     // 3. Atualiza mtime para forçar o editor a recarregar se necessário
     this.mtimes.set(uriStr, Date.now());
 
-    // 4. Invalida assinatura em cache para refletir alterações na regra parm(...)
+    // 4. Invalida assinatura e metadados de símbolos em cache para refletir alterações
     const objectName = extractObjectNameFromUri(uri);
     this.invalidateSignature(objectName);
+    this.invalidateSymbols(objectName);
   }
 
   public getCacheKey(uri: vscode.Uri, partName: string): string {
@@ -278,5 +405,6 @@ export class GxCacheManager {
 
   public dispose(): void {
     this._onDidInvalidateSignatures.dispose();
+    this._onDidInvalidateSymbols.dispose();
   }
 }

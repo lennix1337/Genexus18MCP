@@ -14,7 +14,7 @@ namespace GxMcp.Worker.Tests
         [InlineData("18.0.11.185416+build11")]
         [InlineData("18.0.12.186073+build12")]
         [InlineData("18.0.16.189550+build16")]
-        public void SelectedManifest_AllowsAuthenticodeVerifiedDriftAndRejectsUnsignedDrift(string version)
+        public void SelectedManifest_AllowsUnsignedAndVerifiedDriftAndRejectsUntrustedDrift(string version)
         {
             using (var fixture = new SdkFixture(version, "selected-sdk"))
             {
@@ -22,12 +22,18 @@ namespace GxMcp.Worker.Tests
                 Assert.True(SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => version + "-different").IsCompatible);
                 File.WriteAllText(Path.Combine(fixture.Root, "Artech.Architecture.Common.dll"), "different-sdk-bytes");
 
-                var unsignedResult = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => version, _ => false);
-                Assert.False(unsignedResult.IsCompatible);
-                Assert.Equal("GXMCP_SDK_FINGERPRINT_DRIFT", unsignedResult.Code);
-                Assert.Contains("GXMCP_SDK_FINGERPRINT_DRIFT", unsignedResult.Diagnostic);
+                // The real verifier on a GeneXus DLL: no Authenticode, Artech strong name.
+                File.Copy(GeneXusAssembly, Path.Combine(fixture.Root, "Artech.Architecture.Common.dll"), true);
+                var unsignedResult = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => version);
+                Assert.True(unsignedResult.IsCompatible);
+                Assert.Contains("authenticode=unsigned", unsignedResult.Diagnostic);
 
-                var signedResult = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => version, _ => true);
+                var untrustedResult = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => version, _ => SdkSignatureStatus.Untrusted);
+                Assert.False(untrustedResult.IsCompatible);
+                Assert.Equal("GXMCP_SDK_FINGERPRINT_DRIFT", untrustedResult.Code);
+                Assert.Contains("authenticode=failed", untrustedResult.Diagnostic);
+
+                var signedResult = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => version, _ => SdkSignatureStatus.Verified);
                 Assert.True(signedResult.IsCompatible);
                 Assert.Contains("GXMCP_SDK_FINGERPRINT_DRIFT", signedResult.Diagnostic);
                 Assert.Contains("authenticode=verified", signedResult.Diagnostic);
@@ -82,12 +88,22 @@ namespace GxMcp.Worker.Tests
             }
         }
 
-        [Fact]
-        public void Validate_FailsClosedOnTamperedAssemblyWithoutValidAuthenticodeSignature()
+        [Theory]
+        [InlineData(false)] // valid signature of another publisher
+        [InlineData(true)] // signature that no longer matches the file
+        public void Validate_FailsClosedOnAssemblyWithUntrustedAuthenticodeSignature(bool breakSignature)
         {
             using (var fixture = new SdkFixture("18.0.10.184260", "supported"))
             {
-                File.WriteAllText(Path.Combine(fixture.Root, "Artech.Architecture.Common.dll"), "tampered");
+                // xunit.assert.dll carries an embedded Authenticode signature that is not GeneXus/Artech.
+                string assembly = Path.Combine(fixture.Root, "Artech.Architecture.Common.dll");
+                File.Copy(typeof(Assert).Assembly.Location, assembly, true);
+                if (breakSignature)
+                {
+                    var bytes = File.ReadAllBytes(assembly);
+                    bytes[4096] ^= 0xFF;
+                    File.WriteAllBytes(assembly, bytes);
+                }
                 var result = GxMcp.Worker.SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => "18.0.10.184260");
 
                 Assert.False(result.IsCompatible);
@@ -98,6 +114,30 @@ namespace GxMcp.Worker.Tests
                 Assert.Contains("authenticode=failed", result.Diagnostic);
             }
         }
+
+        [Theory]
+        [InlineData(false)] // unsigned and not GeneXus
+        [InlineData(true)] // GeneXus strong name that no longer matches the file
+        public void Validate_FailsClosedOnUnsignedAssemblyWithoutGeneXusStrongName(bool tamperedGeneXus)
+        {
+            using (var fixture = new SdkFixture("18.0.10.184260", "supported"))
+            {
+                string assembly = Path.Combine(fixture.Root, "Artech.Architecture.Common.dll");
+                File.Copy(tamperedGeneXus ? GeneXusAssembly : typeof(SdkCompatibilityValidatorTests).Assembly.Location, assembly, true);
+                if (tamperedGeneXus)
+                {
+                    var bytes = File.ReadAllBytes(assembly);
+                    bytes[4096] ^= 0xFF;
+                    File.WriteAllBytes(assembly, bytes);
+                }
+                var result = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => "18.0.10.184260");
+
+                Assert.False(result.IsCompatible);
+                Assert.Contains("authenticode=failed", result.Diagnostic);
+            }
+        }
+
+        private static string GeneXusAssembly => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Artech.Common.dll");
 
         [Theory]
         [InlineData(@"\\attacker\share\gx")]

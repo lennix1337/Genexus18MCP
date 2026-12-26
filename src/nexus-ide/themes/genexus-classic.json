@@ -1,6 +1,28 @@
 {
 	"name": "GeneXus Classic",
 	"type": "light",
+	"semanticHighlighting": true,
+	"semanticTokenColors": {
+		"parameter": "#005A9E",
+		"parameter.readonly": {
+			"foreground": "#005A9E",
+			"italic": true
+		},
+		"variable": "#4B5E1E",
+		"property": "#7A3E9D",
+		"method": "#795E26",
+		"function": "#795E26",
+		"function.defaultLibrary": "#800080",
+		"class": "#267F99",
+		"namespace": "#267F99",
+		"enumMember": "#0070C1",
+		"attribute": "#006666",
+		"kbObject": "#2B5B84",
+		"subroutine": {
+			"foreground": "#8B2252",
+			"bold": true
+		}
+	},
 	"colors": {
 		"editor.background": "#FFFFFF",
 		"editor.foreground": "#000000",

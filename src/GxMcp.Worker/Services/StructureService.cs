@@ -198,7 +198,15 @@ namespace GxMcp.Worker.Services
                             if (!string.Equals(lockedVersion, versionBefore, StringComparison.Ordinal))
                                 throw new InvalidOperationException("VersionConflict: the Transaction changed before the atomic save.");
 
-                            _visualStructureService.SyncVisualStructure(locked, children);
+                            try
+                            {
+                                _visualStructureService.SyncVisualStructure(locked, children);
+                            }
+                            finally
+                            {
+                                foreach (Guid createdId in _visualStructureService.CreatedAttributeIds)
+                                    snapshot.CreatedGlobalAttributeIds.Add(createdId);
+                            }
                             if (_visualStructureService.Problems.Count > 0)
                                 throw new InvalidOperationException("StructureMembersNotApplied: "
                                     + string.Join("; ", _visualStructureService.Problems));
@@ -1317,8 +1325,7 @@ namespace GxMcp.Worker.Services
         {
             public Dictionary<string, EntitySnapshot> Parts { get; } = new Dictionary<string, EntitySnapshot>(StringComparer.OrdinalIgnoreCase);
             public Dictionary<Guid, EntitySnapshot> GlobalAttributes { get; } = new Dictionary<Guid, EntitySnapshot>();
-            public HashSet<Guid> GlobalAttributeIds { get; } = new HashSet<Guid>();
-            public bool GlobalAttributeIdsCaptured { get; set; }
+            public HashSet<Guid> CreatedGlobalAttributeIds { get; } = new HashSet<Guid>();
             public JObject Integrity { get; set; }
             public string StructurePartKey { get; set; }
         }
@@ -1403,7 +1410,6 @@ namespace GxMcp.Worker.Services
             if (string.IsNullOrWhiteSpace(snapshot.StructurePartKey))
                 throw new InvalidOperationException("The Transaction Structure part was not found.");
             CaptureGlobalAttributeSnapshots(trn.Structure.Root, snapshot.GlobalAttributes);
-            snapshot.GlobalAttributeIdsCaptured = CaptureGlobalAttributeIds(trn, snapshot.GlobalAttributeIds);
             snapshot.Integrity = CaptureStructureIntegrity(trn, movedIdentity, excludeIdentityDetails);
             return snapshot;
         }
@@ -1419,29 +1425,6 @@ namespace GxMcp.Worker.Services
             }
             foreach (TransactionLevel child in level.Levels)
                 CaptureGlobalAttributeSnapshots(child, snapshots);
-        }
-
-        private static bool CaptureGlobalAttributeIds(Transaction trn, HashSet<Guid> ids)
-        {
-            if (trn?.Model?.Objects == null || ids == null) return false;
-            try
-            {
-                Guid attributeTypeGuid = ObjectService.ResolveObjectTypeGuid("Attribute");
-                if (attributeTypeGuid == Guid.Empty) return false;
-                foreach (var obj in ((System.Collections.IEnumerable)trn.Model.Objects.GetAll(attributeTypeGuid)).Cast<KBObject>())
-                {
-                    if (obj is Artech.Genexus.Common.Objects.Attribute attribute)
-                        ids.Add(attribute.Guid);
-                }
-                // An empty set is valid for a brand-new/attribute-free model, but
-                // only after the complete enumeration succeeded.
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Logger.Warn("Could not capture global Attribute identities for rollback: " + ex.Message);
-                return false;
-            }
         }
 
         private static JObject CaptureStructureIntegrity(Transaction trn, string movedIdentity,
@@ -1767,26 +1750,41 @@ namespace GxMcp.Worker.Services
 
         private static void RemoveOrphanedGlobalAttributes(Transaction trn, TransactionSnapshot snapshot)
         {
-            if (trn?.Model?.Objects == null || snapshot == null || !snapshot.GlobalAttributeIdsCaptured) return;
-            Guid attributeTypeGuid = ObjectService.ResolveObjectTypeGuid("Attribute");
-            if (attributeTypeGuid == Guid.Empty) return;
+            if (trn?.Model?.Objects == null || snapshot == null || snapshot.CreatedGlobalAttributeIds.Count == 0) return;
             var referenced = new HashSet<Guid>();
             CollectReferencedGlobalAttributes(trn.Structure?.Root, referenced);
-            var all = ((System.Collections.IEnumerable)trn.Model.Objects.GetAll(attributeTypeGuid))
-                .Cast<KBObject>()
-                .OfType<Artech.Genexus.Common.Objects.Attribute>()
-                .ToList();
-            foreach (var attribute in all)
+            RemoveTrackedOrphanedAttributes(
+                snapshot.CreatedGlobalAttributeIds,
+                referenced,
+                createdId => trn.Model.Objects.Get(createdId) as Artech.Genexus.Common.Objects.Attribute,
+                attribute => attribute.Name,
+                SdkDeletionAdapter.TryDeleteOrRemove);
+        }
+
+        internal static int RemoveTrackedOrphanedAttributes<T>(
+            IEnumerable<Guid> createdIds,
+            ISet<Guid> referencedIds,
+            Func<Guid, T> getById,
+            Func<T, string> getName,
+            Func<T, bool> tryDeleteOrRemove) where T : class
+        {
+            if (createdIds == null || getById == null || tryDeleteOrRemove == null) return 0;
+            int removed = 0;
+            foreach (Guid createdId in createdIds)
             {
-                if (attribute == null || snapshot.GlobalAttributeIds.Contains(attribute.Guid)
-                    || referenced.Contains(attribute.Guid)) continue;
+                if (createdId == Guid.Empty) continue;
+                if (referencedIds != null && referencedIds.Contains(createdId)) continue;
+                T attribute = getById(createdId);
+                if (attribute == null) continue;
                 // Delete vs Remove varies between GeneXus majors; the candidate order
                 // lives in the compatibility adapter, not inline here.
-                if (!SdkDeletionAdapter.TryDeleteOrRemove(attribute))
+                if (!tryDeleteOrRemove(attribute))
                     throw new InvalidOperationException(
-                        "Could not remove orphaned global Attribute '" + attribute.Name
+                        "Could not remove orphaned global Attribute '" + (getName?.Invoke(attribute) ?? createdId.ToString("D"))
                         + "': no Delete/Remove member is available on this SDK.");
+                removed++;
             }
+            return removed;
         }
 
         private static void CollectReferencedGlobalAttributes(TransactionLevel level, HashSet<Guid> referenced)
