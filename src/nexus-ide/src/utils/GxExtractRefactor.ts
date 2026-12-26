@@ -100,6 +100,22 @@ export function isValidExtractSelection(
     const sliceEnd =
       lineIndex === range.end.line ? range.end.character : lineText.length;
 
+    // Only whole statements can move: nothing but comments may be left on the
+    // selection's first and last lines.
+    if (
+      lineIndex === range.start.line &&
+      scanned.nonCommentText.slice(0, sliceStart).trim().length > 0
+    ) {
+      return false;
+    }
+    if (
+      lineIndex === range.end.line &&
+      (range.end.character > 0 || range.start.line === range.end.line) &&
+      scanned.nonCommentText.slice(sliceEnd).trim().length > 0
+    ) {
+      return false;
+    }
+
     const selectedNonComment = scanned.nonCommentText.slice(sliceStart, sliceEnd);
     const selectedCode = scanned.codeText.slice(sliceStart, sliceEnd);
 
@@ -116,6 +132,10 @@ export function isValidExtractSelection(
       pattern.regex.test(trimmedCode),
     );
     if (openMatch) {
+      // A Sub or Event declaration cannot be nested inside another Sub.
+      if (openMatch.kind === "sub" || openMatch.kind === "event") {
+        return false;
+      }
       blockStack.push(openMatch.kind);
       continue;
     }

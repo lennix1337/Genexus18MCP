@@ -24,6 +24,7 @@ import { resolveGatewayHttpPort } from "../utils/GatewayConfig";
 import {
   buildExtractSubroutineEdit,
   collectSubroutineNames,
+  isValidExtractSelection,
   validateSubroutineName,
 } from "../utils/GxExtractRefactor";
 import { GxUriParser } from "../utils/GxUriParser";
@@ -1403,6 +1404,17 @@ export class CommandManager {
           ) {
             vscode.window.showErrorMessage(
               "Select a block of code to extract.",
+            );
+            return;
+          }
+
+          if (
+            !isValidExtractSelection(targetDoc, selection, (uri) =>
+              this.provider.getPart(uri),
+            )
+          ) {
+            vscode.window.showErrorMessage(
+              "Select complete statements in Source or Events to extract.",
             );
             return;
           }
