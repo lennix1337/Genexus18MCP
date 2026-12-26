@@ -249,6 +249,7 @@ jobs:
         run: npm run package
 
       - name: Verify Nexus IDE VSIX was produced
+        id: vsix
         shell: pwsh
         run: |
           $expected = (Get-Content -LiteralPath src/nexus-ide/package.json -Raw | ConvertFrom-Json).version
@@ -257,6 +258,12 @@ jobs:
           if ($vsix[0].Name -ne "nexus-ide-$expected.vsix") {
             throw "Packaged '$($vsix[0].Name)' but package.json version is '$expected'."
           }
+          "path=$($vsix[0].FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Verify Nexus IDE VSIX contents
+        env:
+          NEXUS_VSIX: ${{ steps.vsix.outputs.path }}
+        run: node --test scripts/nexus-package.test.js
 
   rust:
     name: rust (gxwire)
