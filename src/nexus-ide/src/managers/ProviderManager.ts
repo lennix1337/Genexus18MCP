@@ -101,6 +101,11 @@ export class ProviderManager {
         "genexus",
         formatProvider,
       ),
+      vscode.languages.registerOnTypeFormattingEditProvider(
+        "genexus",
+        formatProvider,
+        "\n",
+      ),
       vscode.languages.registerWorkspaceSymbolProvider(
         new GxWorkspaceSymbolProvider(this.provider),
       ),
