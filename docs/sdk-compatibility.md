@@ -52,7 +52,15 @@ The build target runs `scripts/validate-gx-sdk.ps1` before resolving references.
 - `GXMCP_SDK_VERSION_MISMATCH`
 - `GXMCP_SDK_VERSION_UNDETECTED`
 - `GXMCP_SDK_ASSEMBLY_MISSING`
-- `GXMCP_SDK_FINGERPRINT_DRIFT` (informational; compatibility still succeeds)
+- `GXMCP_SDK_FINGERPRINT_DRIFT`
+
+`GXMCP_SDK_FINGERPRINT_DRIFT` means an installed assembly differs from the manifest. The line ends with the Authenticode result of that file:
+
+- `authenticode=unsigned`: the file has no Authenticode signature, but its strong name carries a GeneXus public key token and verifies. GeneXus ships its assemblies this way, so another build is a diagnostic only and the Worker starts.
+- `authenticode=verified`: a valid GeneXus/Artech signature. The Worker starts.
+- `authenticode=failed`: a signature is invalid or belongs to another publisher, or an unsigned file has no valid GeneXus strong name. The Worker refuses to start.
+
+The Gateway also starts the Worker only on a configured installation root, and UNC paths are refused.
 
 A missing required assembly or an unreadable/undeclared major fails build/startup. The Gateway preflights an unsupported major and records the refusal instead of respawning the Worker in a loop. `genexus_whoami` exposes `geneXus.sdkCompatibility`; `genexus_doctor` returns the same Gateway-side diagnostic when the Worker cannot reach readiness. The validator resolves the catalog beside the source manifest during builds, from `config/gx-versions.json` beside the packaged Worker, or from the npm package root. `GXMCP_VERSION_CATALOG` can select an explicit catalog. To inspect the selected SDK and reference, run:
 

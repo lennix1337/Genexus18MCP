@@ -69,5 +69,9 @@
             "start": "^\\s*//\\s*#?region\\b",
             "end": "^\\s*//\\s*#?endregion\\b"
         }
+    },
+    "indentationRules": {
+        "increaseIndentPattern": "^\\s*(?:[eE][vV][eE][nN][tT]\\b|[sS][uU][bB]\\b|[fF][oO][rR]\\s+[eE][aA][cC][hH]\\b|[fF][oO][rR]\\b(?!\\s*\\()|[iI][fF]\\b|[eE][lL][sS][eE]\\b|[dD][oO]\\s+[cC][aA][sS][eE]\\b|[dD][oO]\\s+[wW][hH][iI][lL][eE]\\b|[cC][aA][sS][eE]\\b|[oO][tT][hH][eE][rR][wW][iI][sS][eE]\\b|[nN][eE][wW]\\b(?!\\s*\\()|[wW][hH][eE][nN]\\s+[nN][oO][nN][eE]\\b|[wW][hH][eE][nN]\\s+[dD][uU][pP][lL][iI][cC][aA][tT][eE]\\b)",
+        "decreaseIndentPattern": "^\\s*(?:[eE][nN][dD][eE][vV][eE][nN][tT]\\b|[eE][nN][dD][sS][uU][bB]\\b|[eE][nN][dD][fF][oO][rR]\\b|[eE][nN][dD][iI][fF]\\b|[eE][lL][sS][eE]\\b|[eE][nN][dD][cC][aA][sS][eE]\\b|[eE][nN][dD][dD][oO]\\b|[eE][nN][dD][wW][hH][iI][lL][eE]\\b|[eE][nN][dD][nN][eE][wW]\\b|[cC][aA][sS][eE]\\b|[oO][tT][hH][eE][rR][wW][iI][sS][eE]\\b|[wW][hH][eE][nN]\\s+[nN][oO][nN][eE]\\b|[wW][hH][eE][nN]\\s+[dD][uU][pP][lL][iI][cC][aA][tT][eE]\\b)"
     }
 }

@@ -234,16 +234,79 @@ namespace GxMcp.Worker.Tests
         {
             // Four copies, one implementation. A fourth copy of these settings -
             // most likely to lose the timeout branch - re-opens what this removed.
-            foreach (string file in new[] { "BlameService.cs", "GithubService.cs", "PrDescriptionService.cs", "TimeTravelService.cs" })
+            foreach (string file in new[] { "BlameService.cs", "PrDescriptionService.cs", "TimeTravelService.cs" })
             {
                 string src = RepoSource.Read("src", "GxMcp.Worker", "Services", file);
-                Assert.Contains("ProcessLauncher.Run(", src);
+                Assert.Contains("ProcessLauncher.RunGit(", src);
+                Assert.DoesNotContain("ProcessLauncher.Run(", src);
                 Assert.DoesNotContain("new ProcessStartInfo(", src);
                 Assert.DoesNotContain("BeginOutputReadLine", src);
+                Assert.DoesNotContain("GitTimeoutMs", src);
+                Assert.DoesNotContain("NonInteractiveGitEnv", src);
+                Assert.DoesNotContain("GIT_TERMINAL_PROMPT", src);
+                Assert.DoesNotContain("GIT_PAGER", src);
+                Assert.DoesNotContain("--no-pager", src);
+                Assert.DoesNotContain("color.ui=false", src);
             }
+
+            string githubSrc = RepoSource.Read("src", "GxMcp.Worker", "Services", "GithubService.cs");
+            Assert.Contains("ProcessLauncher.Run(", githubSrc);
+            Assert.DoesNotContain("new ProcessStartInfo(", githubSrc);
+            Assert.DoesNotContain("BeginOutputReadLine", githubSrc);
 
             string helper = RepoSource.Read("src", "GxMcp.Worker", "Helpers", "ProcessLauncher.cs");
             Assert.Equal(1, SourceAssert.Count(helper, "internal static ProcessOutcome Run("));
+            Assert.Equal(1, SourceAssert.Count(helper, "internal static ProcessOutcome RunGit("));
+        }
+
+        [Fact]
+        public void RunGitCentralizesNonInteractiveDefaultsAndPreservesEncodingChoice()
+        {
+            Assert.Equal(30000, ProcessLauncher.DefaultGitTimeoutMs);
+            Assert.Equal("--no-pager -c color.ui=false", ProcessLauncher.NonInteractiveGitPrefix);
+            Assert.Equal("0", ProcessLauncher.NonInteractiveGitEnv["GIT_TERMINAL_PROMPT"]);
+            Assert.Equal("cat", ProcessLauncher.NonInteractiveGitEnv["GIT_PAGER"]);
+            Assert.Equal(2, ProcessLauncher.NonInteractiveGitEnv.Count);
+
+            Assert.Equal("--no-pager -c color.ui=false", ProcessLauncher.BuildGitArguments(null));
+            Assert.Equal("--no-pager -c color.ui=false", ProcessLauncher.BuildGitArguments(string.Empty));
+            Assert.Equal("--no-pager -c color.ui=false", ProcessLauncher.BuildGitArguments("   "));
+            Assert.Equal("--no-pager -c color.ui=false status --short", ProcessLauncher.BuildGitArguments("status --short"));
+
+            // BlameService keeps inheriting the console codepage (outputEncoding: null),
+            // while PrDescriptionService and TimeTravelService explicitly request UTF-8.
+            Assert.Contains("outputEncoding: null", RepoSource.Read("src", "GxMcp.Worker", "Services", "BlameService.cs"));
+            Assert.Contains("ProcessLauncher.NonInteractiveGitPrefix", RepoSource.Read("src", "GxMcp.Worker", "Services", "BlameService.cs"));
+            Assert.Contains("Encoding.UTF8", RepoSource.Read("src", "GxMcp.Worker", "Services", "PrDescriptionService.cs"));
+            Assert.Contains("Encoding.UTF8", RepoSource.Read("src", "GxMcp.Worker", "Services", "TimeTravelService.cs"));
+        }
+
+        [Fact]
+        public void RunGitAppliesNonInteractiveFlagsAndEnvironmentToGitProcess()
+        {
+            var colorOutcome = ProcessLauncher.RunGit("config --get color.ui", Environment.CurrentDirectory, Encoding.UTF8);
+            Assert.False(colorOutcome.StartFailed);
+            Assert.False(colorOutcome.TimedOut);
+            Assert.Equal(0, colorOutcome.ExitCode);
+            Assert.Equal("false", colorOutcome.StdOut.Trim());
+
+            var pagerOutcome = ProcessLauncher.RunGit("var GIT_PAGER", Environment.CurrentDirectory, Encoding.UTF8);
+            Assert.False(pagerOutcome.StartFailed);
+            Assert.False(pagerOutcome.TimedOut);
+            Assert.Equal(0, pagerOutcome.ExitCode);
+            Assert.Equal("cat", pagerOutcome.StdOut.Trim());
+
+            // Default outputEncoding: null works without forcing UTF-8.
+            var versionOutcome = ProcessLauncher.RunGit("--version", Environment.CurrentDirectory);
+            Assert.False(versionOutcome.StartFailed);
+            Assert.False(versionOutcome.TimedOut);
+            Assert.Equal(0, versionOutcome.ExitCode);
+            Assert.Contains("git version", versionOutcome.StdOut);
+
+            // Empty or null arguments run without a trailing space or crash.
+            var emptyOutcome = ProcessLauncher.RunGit(null, Environment.CurrentDirectory, outputEncoding: null);
+            Assert.False(emptyOutcome.StartFailed);
+            Assert.False(emptyOutcome.TimedOut);
         }
 
         [Fact]

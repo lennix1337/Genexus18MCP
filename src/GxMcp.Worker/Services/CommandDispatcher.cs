@@ -29,7 +29,6 @@ namespace GxMcp.Worker.Services
         private readonly RefactorService _refactorService;
         private readonly BatchService _batchService;
         private readonly ForgeService _forgeService;
-        private readonly VariableService _variableService;
         private readonly ValidationService _validationService;
         private readonly TestService _testService;
         private readonly SearchService _searchService;
@@ -52,7 +51,6 @@ namespace GxMcp.Worker.Services
         // dispatcher must stay SDK-free so that mode can start (issue #965).
         private readonly Lazy<PatternApplyService> _patternApplyService;
         private readonly PatchService _patchService;
-        private readonly SDTService _sdtService;
         private readonly StructureService _structureService;
         private readonly Structure.AuthoringService _authoringService;
         private readonly FormatService _formatService;
@@ -64,7 +62,6 @@ namespace GxMcp.Worker.Services
         private readonly DataViewService _dataViewService;
         private readonly GeneratorReferenceService _generatorReferenceService;
         private readonly AssetService _assetService;
-        private readonly VersionControlService _versionControlService;
         private readonly ConversionService _conversionService;
         private readonly SelfTestService _selfTestService;
         private readonly PatternAnalysisService _patternAnalysisService;
@@ -221,11 +218,9 @@ namespace GxMcp.Worker.Services
             _validationService = new ValidationService(_kbService);
             _searchService = new SearchService(_indexCacheService, _objectService);
             _sourceSearchService = new SourceSearchService(_indexCacheService, _objectService);
-            _versionControlService = new VersionControlService(_kbService);
             _dataInsightService = new DataInsightService(_kbService, _objectService, _navigationService, _patternAnalysisService);
             _databaseInfoService = new DatabaseInfoService(_kbService);
             _writeService = new WriteService(_objectService);
-            _variableService = new VariableService(_objectService, _writeService);
             _wwpActionService = new WwpActionService(_objectService, _patternAnalysisService, _writeService);
             _workWithService = new WorkWithService(_objectService, _patternAnalysisService, _writeService);
             _k2bIdeBridgeService = new K2bIdeBridgeService(_kbService);
@@ -240,7 +235,6 @@ namespace GxMcp.Worker.Services
             _linterService = new LinterService(_objectService, _navigationService);
             _patternService = new PatternService(_indexCacheService, _objectService);
             _patternApplyService = new Lazy<PatternApplyService>(() => new PatternApplyService(_objectService));
-            _sdtService = new SDTService(_objectService);
             _structureService = new StructureService(_objectService);
             _writeService.SetStructureService(_structureService);
             _authoringService = new Structure.AuthoringService(_objectService);
@@ -2777,7 +2771,12 @@ namespace GxMcp.Worker.Services
 
         private string Handle_Test(JObject request, string method, string action, string target, string payload, JObject args)
         {
-            return _testService.RunTest(target);
+            var targetsArray = request?["targets"] as JArray ?? args?["targets"] as JArray;
+            var targets = targetsArray?
+                .Select(t => t?.ToString())
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .ToList();
+            return _testService.RunTests(target, targets);
         }
 
         private string Handle_Wiki(JObject request, string method, string action, string target, string payload, JObject args)

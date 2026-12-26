@@ -202,6 +202,7 @@
   <ItemGroup>
     <PackageReference Include="Npgsql" Version="8.0.3" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <Compile Include="..\GxMcp.Shared\GxTestSupport.cs" Link="Shared\GxTestSupport.cs" />
     <Compile Include="..\GxMcp.Shared\JsonIngress.cs" Link="Shared\JsonIngress.cs" />
     <Compile Include="..\GxMcp.Shared\LogRedaction.cs" Link="Shared\LogRedaction.cs" />
     <Compile Include="..\GxMcp.Shared\SafePathSegment.cs" Link="Shared\SafePathSegment.cs" />
