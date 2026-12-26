@@ -4,7 +4,11 @@ import { GxFileSystemProvider, TYPE_SUFFIX } from "../gxFileSystem";
 import { GxShadowService } from "../gxShadowService";
 import { GxTreeProvider, GxTreeItem } from "../gxTreeProvider";
 import { GxDiagnosticProvider } from "../diagnosticProvider";
-import { GxTestController } from "../gxTestController";
+import {
+  GxTestController,
+  GxTestDiscoveryResult,
+  GxTestRunSummary,
+} from "../gxTestController";
 import { BackendManager } from "./BackendManager";
 import { ContextManager } from "./ContextManager";
 import { StructureView } from "../webviews/StructureView";
@@ -21,6 +25,12 @@ import {
 } from "../constants";
 
 import { resolveGatewayHttpPort } from "../utils/GatewayConfig";
+import {
+  buildExtractSubroutineEdit,
+  collectSubroutineNames,
+  isValidExtractSelection,
+  validateSubroutineName,
+} from "../utils/GxExtractRefactor";
 import { GxUriParser } from "../utils/GxUriParser";
 import { Logger } from "../utils/Logger";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
@@ -68,6 +78,66 @@ export function buildCopyClaudeMcpConfigSnippet(
     },
     null,
     2,
+  );
+}
+
+export function reportGxTestRunSummary(
+  summary: GxTestRunSummary,
+  targetName?: string,
+): void {
+  if (summary.errorMessage) {
+    vscode.window.showErrorMessage(summary.errorMessage);
+    return;
+  }
+  if (summary.cancelled) {
+    vscode.window.showInformationMessage(
+      targetName ? `Test ${targetName} cancelled.` : "GXtest suite cancelled.",
+    );
+    return;
+  }
+  if (summary.failed > 0 || summary.errored > 0) {
+    const failureCount = summary.failed + summary.errored;
+    vscode.window.showErrorMessage(
+      targetName
+        ? `Test ${targetName} FAILED. Check Test Explorer or output.`
+        : `GXtest suite finished with ${failureCount} failure(s). Check Test Explorer or output.`,
+    );
+    return;
+  }
+  if (summary.total === 0) {
+    vscode.window.showWarningMessage(
+      targetName
+        ? `No GXtest tests were executed for ${targetName}.`
+        : "No GXtest tests were executed.",
+    );
+    return;
+  }
+  if (summary.passed === 0 && summary.skipped > 0) {
+    vscode.window.showWarningMessage(
+      targetName
+        ? `Test ${targetName} skipped (${summary.skipped} skipped).`
+        : `GXtest suite skipped (${summary.skipped}/${summary.total} skipped).`,
+    );
+    return;
+  }
+  if (summary.passed > 0) {
+    if (targetName) {
+      vscode.window.showInformationMessage(`Test ${targetName} PASSED!`);
+    } else if (summary.skipped > 0) {
+      vscode.window.showInformationMessage(
+        `GXtest suite PASSED (${summary.passed}/${summary.total}, ${summary.skipped} skipped).`,
+      );
+    } else {
+      vscode.window.showInformationMessage(
+        `GXtest suite PASSED (${summary.passed}/${summary.total}).`,
+      );
+    }
+    return;
+  }
+  vscode.window.showWarningMessage(
+    targetName
+      ? `Test ${targetName} finished with no reported results. Check Test Explorer or output.`
+      : "GXtest suite finished with no reported results. Check Test Explorer or output.",
   );
 }
 
@@ -1047,117 +1117,166 @@ export class CommandManager {
       vscode.commands.registerCommand(
         "nexus-ide.runTest",
         async (item?: GxTreeItem) => {
-          let objName = item?.gxName;
-          if (!objName) {
-            const targetUri = GxUriParser.getActiveGxUri();
-            if (targetUri) {
-              objName = GxUriParser.getObjectName(targetUri);
+          const runTestCommand = async (targetItem?: GxTreeItem): Promise<void> => {
+            let objName = targetItem?.gxName;
+            if (!objName) {
+              const targetUri = GxUriParser.getActiveGxUri();
+              if (targetUri) {
+                objName = GxUriParser.getObjectName(targetUri);
+              }
             }
-          }
 
-          if (!objName) {
-            if (this.testController && this.testController.getAllDiscoveredTests().length > 0) {
-              if (!BackendManager.isWorkspaceTrusted()) {
-                vscode.window.showWarningMessage(
-                  "GXtest execution is disabled in untrusted workspaces. Trust this workspace to run GeneXus tests.",
+            if (!this.testController && !objName) {
+              vscode.window.showWarningMessage(
+                "Open or select a GeneXus object to run unit tests.",
+              );
+              return;
+            }
+
+            if (!BackendManager.isWorkspaceTrusted()) {
+              vscode.window.showWarningMessage(
+                "GXtest execution is disabled in untrusted workspaces. Trust this workspace to run GeneXus tests.",
+              );
+              return;
+            }
+
+            const showDiscoveryRetryError = async (
+              discovery: GxTestDiscoveryResult,
+            ): Promise<void> => {
+              const detail = discovery.errorMessage
+                ? discovery.errorMessage
+                : "GXtest discovery failed. Check that the GeneXus MCP Gateway is running.";
+              const choice = await vscode.window.showErrorMessage(detail, "Retry");
+              if (choice === "Retry") {
+                await runTestCommand(targetItem);
+              }
+            };
+
+            let discoveryResult: GxTestDiscoveryResult | undefined;
+            if (this.testController) {
+              if (!this.testController.hasDiscovered) {
+                discoveryResult = await vscode.window.withProgress(
+                  {
+                    location: vscode.ProgressLocation.Notification,
+                    title: "Discovering GXtest objects...",
+                    cancellable: true,
+                  },
+                  async (_progress, token) =>
+                    this.testController!.ensureDiscovered(token),
                 );
+              } else {
+                discoveryResult = await this.testController.ensureDiscovered();
+              }
+
+              if (discoveryResult.status === "cancelled") {
                 return;
               }
-              const outputChannel = this.getOutputChannel("GeneXus Test");
-              outputChannel.show();
-              const summary = await this.testController.runAllTests(outputChannel);
-              if (summary.errorMessage) {
-                vscode.window.showErrorMessage(summary.errorMessage);
-              } else if (summary.failed === 0 && summary.errored === 0 && summary.passed > 0) {
-                vscode.window.showInformationMessage(
-                  `GXtest suite PASSED (${summary.passed}/${summary.total}).`,
-                );
-              } else if (!summary.cancelled) {
-                vscode.window.showErrorMessage(
-                  `GXtest suite finished with ${summary.failed + summary.errored} failure(s). Check Test Explorer or output.`,
-                );
+              if (discoveryResult.status === "failed") {
+                await showDiscoveryRetryError(discoveryResult);
+                return;
               }
-              return;
             }
-            vscode.window.showWarningMessage(
-              "Open or select a GeneXus object to run unit tests.",
-            );
-            return;
-          }
 
-          if (!BackendManager.isWorkspaceTrusted()) {
-            vscode.window.showWarningMessage(
-              "GXtest execution is disabled in untrusted workspaces. Trust this workspace to run GeneXus tests.",
-            );
-            return;
-          }
-
-          const outputChannel = this.getOutputChannel("GeneXus Test");
-          outputChannel.show();
-
-          if (this.testController?.findTestItemByName(objName)) {
-            outputChannel.appendLine(`[GXtest] Running test via Test Explorer: ${objName}...`);
-            const summary = await this.testController.runTestByName(objName, outputChannel);
-            if (summary) {
-              if (summary.errorMessage) {
-                vscode.window.showErrorMessage(summary.errorMessage);
-              } else if (summary.failed === 0 && summary.errored === 0 && summary.passed > 0) {
-                vscode.window.showInformationMessage(`Test ${objName} PASSED!`);
-              } else if (!summary.cancelled) {
-                vscode.window.showErrorMessage(
-                  `Test ${objName} FAILED. Check Test Explorer or output.`,
+            if (!objName) {
+              if (
+                this.testController &&
+                this.testController.getAllDiscoveredTests().length > 0
+              ) {
+                const outputChannel = this.getOutputChannel("GeneXus Test");
+                outputChannel.show();
+                const summary = await this.testController.runAllTests(
+                  outputChannel,
+                  undefined,
+                  true,
                 );
-              }
-              return;
-            }
-          }
-
-          outputChannel.appendLine(`[GXtest] Running tests for: ${objName}...`);
-
-          await vscode.window.withProgress(
-            {
-              location: vscode.ProgressLocation.Notification,
-              title: `Running GXtest: ${objName}...`,
-              cancellable: false,
-            },
-            async () => {
-              try {
-                const result = await this.provider.callMcpTool(
-                  "genexus_test",
-                  {
-                    name: objName,
-                  },
-                  630000,
-                );
-                if (isMcpSuccessResponse(result)) {
-                  outputChannel.appendLine(
-                    this.stringifyGatewayResult(result.output || result.message) ||
-                      "Test passed!",
-                  );
-                  vscode.window.showInformationMessage(`Test ${objName} PASSED!`);
-                } else {
-                  const detail = result
-                    ? this.stringifyGatewayResult(
-                        result.output || result.error || result,
-                      )
-                    : "Empty response from Gateway.";
-                  Logger.error(`[Nexus IDE] Test ${objName} failed: ${detail}`);
-                  outputChannel.appendLine(detail || "Test failed.");
-                  vscode.window.showErrorMessage(
-                    `Test ${objName} FAILED. Check output.`,
-                  );
+                reportGxTestRunSummary(summary);
+                // A suite that ran without one test type must not read as complete.
+                if (discoveryResult?.status === "partial") {
+                  await showDiscoveryRetryError(discoveryResult);
                 }
-              } catch (e) {
-                Logger.error(`[Nexus IDE] runTest failed for ${objName}: ${e}`);
-                const errorMsg = formatMcpErrorMessage(
-                  `Test ${objName} failed`,
-                  e,
-                );
-                outputChannel.appendLine(`ERROR: ${errorMsg}`);
-                vscode.window.showErrorMessage(errorMsg);
+                return;
               }
-            },
-          );
+              if (discoveryResult?.status === "partial") {
+                await showDiscoveryRetryError(discoveryResult);
+                return;
+              }
+              vscode.window.showWarningMessage(
+                "No GXtest objects discovered in this Knowledge Base. Open or select a GeneXus object to run unit tests.",
+              );
+              return;
+            }
+
+            const outputChannel = this.getOutputChannel("GeneXus Test");
+            outputChannel.show();
+
+            if (this.testController?.findTestItemByName(objName)) {
+              outputChannel.appendLine(
+                `[GXtest] Running test via Test Explorer: ${objName}...`,
+              );
+              const summary = await this.testController.runTestByName(
+                objName,
+                outputChannel,
+                undefined,
+                true,
+              );
+              if (summary) {
+                reportGxTestRunSummary(summary, objName);
+                return;
+              }
+            } else if (discoveryResult?.status === "partial") {
+              await showDiscoveryRetryError(discoveryResult);
+              return;
+            }
+
+            outputChannel.appendLine(`[GXtest] Running tests for: ${objName}...`);
+
+            await vscode.window.withProgress(
+              {
+                location: vscode.ProgressLocation.Notification,
+                title: `Running GXtest: ${objName}...`,
+                cancellable: false,
+              },
+              async () => {
+                try {
+                  const result = await this.provider.callMcpTool(
+                    "genexus_test",
+                    {
+                      name: objName,
+                    },
+                    630000,
+                  );
+                  if (isMcpSuccessResponse(result)) {
+                    outputChannel.appendLine(
+                      this.stringifyGatewayResult(result.output || result.message) ||
+                        "Test passed!",
+                    );
+                    vscode.window.showInformationMessage(`Test ${objName} PASSED!`);
+                  } else {
+                    const detail = result
+                      ? this.stringifyGatewayResult(
+                          result.output || result.error || result,
+                        )
+                      : "Empty response from Gateway.";
+                    Logger.error(`[Nexus IDE] Test ${objName} failed: ${detail}`);
+                    outputChannel.appendLine(detail || "Test failed.");
+                    vscode.window.showErrorMessage(
+                      `Test ${objName} FAILED. Check output.`,
+                    );
+                  }
+                } catch (e) {
+                  Logger.error(`[Nexus IDE] runTest failed for ${objName}: ${e}`);
+                  const errorMsg = formatMcpErrorMessage(
+                    `Test ${objName} failed`,
+                    e,
+                  );
+                  outputChannel.appendLine(`ERROR: ${errorMsg}`);
+                  vscode.window.showErrorMessage(errorMsg);
+                }
+              },
+            );
+          };
+
+          await runTestCommand(item);
         },
       ),
 
@@ -1206,26 +1325,69 @@ export class CommandManager {
 
       vscode.commands.registerCommand(
         "nexus-ide.extractProcedure",
-        async () => {
+        async (targetUri?: vscode.Uri, targetRange?: vscode.Range) => {
           const activeEditor = vscode.window.activeTextEditor;
-          const targetEditor =
-            activeEditor && GxUriParser.isGeneXusUri(activeEditor.document.uri)
-              ? activeEditor
-              : vscode.window.visibleTextEditors.find((e) =>
-                  GxUriParser.isGeneXusUri(e.document.uri),
-                );
+          let activeDoc: vscode.TextDocument | undefined;
+          let selection: vscode.Range | undefined =
+            targetRange instanceof vscode.Range ? targetRange : undefined;
 
-          if (!targetEditor) {
-            vscode.window.showWarningMessage(
-              "Open a GeneXus object editor to extract code to a Procedure.",
-            );
-            return;
+          if (targetUri instanceof vscode.Uri) {
+            const targetKey = targetUri.toString();
+            const matchingEditor =
+              activeEditor?.document.uri.toString() === targetKey
+                ? activeEditor
+                : vscode.window.visibleTextEditors.find(
+                    (e) => e.document.uri.toString() === targetKey,
+                  );
+
+            if (matchingEditor) {
+              activeDoc = matchingEditor.document;
+              if (!selection) {
+                selection = matchingEditor.selection;
+              }
+            } else {
+              activeDoc = vscode.workspace.textDocuments.find(
+                (doc) => doc.uri.toString() === targetKey,
+              );
+              if (!activeDoc) {
+                try {
+                  activeDoc = await vscode.workspace.openTextDocument(targetUri);
+                } catch (e) {
+                  Logger.warn(
+                    `[Nexus IDE] Failed to open target URI '${targetUri.toString()}' for extractProcedure: ${e}`,
+                  );
+                }
+              }
+            }
+
+            if (activeDoc && !GxUriParser.isGeneXusUri(activeDoc.uri)) {
+              activeDoc = undefined;
+            }
           }
 
-          const activeDoc = targetEditor.document;
-          const selection = targetEditor.selection;
-          const code = activeDoc.getText(selection);
-          if (!code) {
+          if (!activeDoc) {
+            const targetEditor =
+              activeEditor && GxUriParser.isGeneXusUri(activeEditor.document.uri)
+                ? activeEditor
+                : vscode.window.visibleTextEditors.find((e) =>
+                    GxUriParser.isGeneXusUri(e.document.uri),
+                  );
+
+            if (!targetEditor) {
+              vscode.window.showWarningMessage(
+                "Open a GeneXus object editor to extract code to a Procedure.",
+              );
+              return;
+            }
+
+            activeDoc = targetEditor.document;
+            if (!selection) {
+              selection = targetEditor.selection;
+            }
+          }
+
+          const code = selection ? activeDoc.getText(selection) : "";
+          if (!code || code.trim().length === 0) {
             vscode.window.showErrorMessage(
               "Select a block of code to extract.",
             );
@@ -1281,6 +1443,131 @@ export class CommandManager {
               }
             },
           );
+        },
+      ),
+
+      vscode.commands.registerCommand(
+        "nexus-ide.extractSubroutine",
+        async (targetUri?: vscode.Uri, targetRange?: vscode.Range) => {
+          const activeEditor = vscode.window.activeTextEditor;
+          let targetEditor: vscode.TextEditor | undefined;
+          let targetDoc: vscode.TextDocument | undefined;
+          let selection: vscode.Range | undefined =
+            targetRange instanceof vscode.Range ? targetRange : undefined;
+
+          if (targetUri instanceof vscode.Uri) {
+            const targetKey = targetUri.toString();
+            targetEditor =
+              activeEditor?.document.uri.toString() === targetKey
+                ? activeEditor
+                : vscode.window.visibleTextEditors.find(
+                    (e) => e.document.uri.toString() === targetKey,
+                  );
+
+            if (targetEditor) {
+              targetDoc = targetEditor.document;
+              if (!selection) {
+                selection = targetEditor.selection;
+              }
+            } else {
+              targetDoc = vscode.workspace.textDocuments.find(
+                (doc) => doc.uri.toString() === targetKey,
+              );
+              if (!targetDoc) {
+                try {
+                  targetDoc = await vscode.workspace.openTextDocument(targetUri);
+                } catch (e) {
+                  Logger.warn(
+                    `[Nexus IDE] Failed to open target URI '${targetUri.toString()}' for extractSubroutine: ${e}`,
+                  );
+                }
+              }
+            }
+          }
+
+          if (!targetDoc) {
+            targetEditor =
+              activeEditor &&
+              (GxUriParser.isGeneXusUri(activeEditor.document.uri) ||
+                activeEditor.document.languageId === "genexus")
+                ? activeEditor
+                : vscode.window.visibleTextEditors.find(
+                    (e) =>
+                      GxUriParser.isGeneXusUri(e.document.uri) ||
+                      e.document.languageId === "genexus",
+                  );
+
+            if (!targetEditor) {
+              vscode.window.showWarningMessage(
+                "Open a GeneXus editor to extract code to a Subroutine.",
+              );
+              return;
+            }
+
+            targetDoc = targetEditor.document;
+            if (!selection) {
+              selection = targetEditor.selection;
+            }
+          }
+
+          if (
+            !selection ||
+            selection.isEmpty ||
+            targetDoc.getText(selection).trim().length === 0
+          ) {
+            vscode.window.showErrorMessage(
+              "Select a block of code to extract.",
+            );
+            return;
+          }
+
+          if (
+            !isValidExtractSelection(targetDoc, selection, (uri) =>
+              this.provider.getPart(uri),
+            )
+          ) {
+            vscode.window.showErrorMessage(
+              "Select complete statements in Source or Events to extract.",
+            );
+            return;
+          }
+
+          const existingSubs = collectSubroutineNames(targetDoc);
+          const rawSubName = await vscode.window.showInputBox({
+            prompt: "New Subroutine name:",
+            placeHolder: "e.g. CalculateTotals",
+            validateInput: (value) => validateSubroutineName(value, existingSubs),
+          });
+          if (rawSubName === undefined) return;
+
+          const validationError = validateSubroutineName(rawSubName, existingSubs);
+          if (validationError) {
+            vscode.window.showErrorMessage(validationError);
+            return;
+          }
+
+          const subName = rawSubName.trim();
+          const indentUnit =
+            targetEditor?.options.insertSpaces === false
+              ? "\t"
+              : " ".repeat(
+                  typeof targetEditor?.options.tabSize === "number"
+                    ? targetEditor.options.tabSize
+                    : 4,
+                );
+
+          const edit = buildExtractSubroutineEdit(
+            targetDoc,
+            selection,
+            subName,
+            indentUnit,
+          );
+          const applied = await vscode.workspace.applyEdit(edit);
+          if (!applied) {
+            vscode.window.showErrorMessage(
+              `Failed to extract subroutine '${subName}'.`,
+            );
+          }
         },
       ),
 

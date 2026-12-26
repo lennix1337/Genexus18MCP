@@ -741,7 +741,14 @@ pub fn query_objects(
     let referencing: Option<HashSet<(i32, i32)>> = match used_by_filter {
         None => None,
         Some(target) => {
-            let candidates = client.get_active_objects_by_name(model_id, target)?;
+            // A non-ASCII name is not pushed into SQL: match it over the whole model.
+            let candidates = if target.is_ascii() {
+                client.get_active_objects_by_name(model_id, target)?
+            } else {
+                let mut all = client.get_active_objects(model_id)?;
+                all.retain(|record| record.name.eq_ignore_ascii_case(target));
+                all
+            };
             let Some(target_row) = candidates.into_iter().find_map(|record| {
                 resolver
                     .object_kind(record.entity_type_id)

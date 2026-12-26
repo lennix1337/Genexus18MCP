@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { GxUriParser } from './utils/GxUriParser';
 import { GxFileSystemProvider } from './gxFileSystem';
 import { GxShadowService } from './gxShadowService';
-import { formatMcpErrorMessage } from './utils/McpErrorFormatter';
+import { formatMcpErrorMessage, throwIfMcpError } from './utils/McpErrorFormatter';
 import { isVariableToken } from './utils/GxVariableToken';
 
 export class GxRenameProvider implements vscode.RenameProvider {
@@ -62,9 +62,7 @@ export class GxRenameProvider implements vscode.RenameProvider {
                     300000,
                 );
 
-                if (result && result.error) {
-                    throw new Error(result.error);
-                }
+                throwIfMcpError(result, 'Rename failed');
 
                 if (result && result.message) {
                     vscode.window.showInformationMessage(result.message);
