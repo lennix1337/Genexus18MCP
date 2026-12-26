@@ -2111,6 +2111,8 @@ namespace GxMcp.Worker.Services
                 string path = d["path"]?.ToString() ?? "?";
                 JToken persisted = d["persisted"];
                 string wanted = d["requested"] is JObject ? "member" : d["requested"]?.ToString();
+                if (d["requested"]?.Type == JTokenType.Null)
+                    return path + " (not requested, still present after save)";
                 return persisted == null || persisted.Type == JTokenType.Null
                     ? path + " (requested " + wanted + ", not found after save)"
                     : path + " (requested " + wanted + ", persisted " + persisted + ")";
@@ -2138,6 +2140,10 @@ namespace GxMcp.Worker.Services
                 if (wanted["children"] is JArray requestedChildren)
                     foreach (JToken item in CompareRequestedStructure(requestedChildren, actual["children"] as JArray, itemPath + "/children")) diff.Add(item);
             }
+            // A member left out of the request is a removal: still being there is a difference too.
+            var names = new HashSet<string>((requested ?? new JArray()).OfType<JObject>().Select(x => x["name"]?.ToString()), StringComparer.OrdinalIgnoreCase);
+            foreach (JObject left in (persisted ?? new JArray()).OfType<JObject>().Where(x => !names.Contains(x["name"]?.ToString())))
+                diff.Add(new JObject { ["path"] = path + "/" + left["name"], ["requested"] = JValue.CreateNull(), ["persisted"] = left.DeepClone() });
             return diff;
         }
 

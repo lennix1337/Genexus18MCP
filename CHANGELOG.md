@@ -11,6 +11,8 @@
 
 ### Fixed
 
+- **`genexus_structure action=update_visual` reported a removal as saved and left the member in the Transaction.** An attribute or sub-level left out of the payload is now removed; when the SDK refuses, the answer carries its error and `persisted: false`, and a member that is still there after the save counts as a difference.
+
 ### Internal
 
 ## v4.11.0 - 2026-12-26
