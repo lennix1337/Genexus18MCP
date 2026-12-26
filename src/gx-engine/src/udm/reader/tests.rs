@@ -3026,3 +3026,111 @@ fn transaction_structure_over_500_attributes_chunks_properties_batch_queries() {
         assert!(query.contains("EntityVersionProperties") && !query.contains("EntityVersionData"));
     }
 }
+
+#[test]
+fn single_object_readers_use_targeted_model_entity_version_queries_and_preserve_suffixed_ids() {
+    use std::sync::Mutex;
+
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_hook = Arc::clone(&captured);
+    let entity_types_raw = InMemoryDatabase::new()
+        .entity_types
+        .into_iter()
+        .map(|et| format!("{}\t{}\t{}", et.entity_type_id, et.name, et.namespace))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Two served objects share the name "Shared" (Procedure 38/10 and Transaction 43/20) so
+    // object_targets must assign suffixed ObjectIds (`Shared-38-10`, `Shared-43-20`).
+    let served_rows = "38\t10\t1\tShared\n43\t20\t1\tShared\n".to_string();
+    let src_blob = encode_blob(&build_token_data_list("msg('ok')"), true).unwrap();
+    let src_hex = hex_upper(&src_blob);
+    let src_len = src_blob.len();
+
+    let client = UdmClient::from_connection_info(live_test_connection_info()).with_live_sql_hook(
+        move |sql| {
+            captured_hook.lock().unwrap().push(sql.to_string());
+            if sql.contains("FROM EntityType") {
+                return Ok(entity_types_raw.clone());
+            }
+            if sql.contains("FROM ModelEntityVersion") && sql.contains("EntityGuid") {
+                return Ok(String::new());
+            }
+            if sql.contains(
+                "FROM ModelEntityVersion WHERE ModelId = 1 AND EntityTypeId = 38 AND EntityId = 10",
+            ) {
+                return Ok("38\t10\t1\tShared".to_string());
+            }
+            if sql.contains("FROM ModelEntityVersion WHERE ModelId = 1 AND EntityTypeId IN (") {
+                return Ok(served_rows.clone());
+            }
+            if sql.contains("FROM EntityVersionComposition") {
+                if sql.contains("JOIN (VALUES ") {
+                    return Ok("38\t10\t1\t100\t101\t1".to_string());
+                }
+                return Ok("100\t101\t1".to_string());
+            }
+            if sql.contains("FROM EntityVersion") {
+                if sql.contains("JOIN (VALUES ") {
+                    return Ok(format!("100\t101\t1\t{src_len}\t{src_hex}\t0\t"));
+                }
+                return Ok(format!("PRESENT\t{src_len}\t{src_hex}\t0\t"));
+            }
+            if sql.contains("FROM ModelCrossReference") {
+                return Ok(String::new());
+            }
+            if sql.contains("FROM ModelEntityProperty") {
+                return Ok(String::new());
+            }
+            Err(format!(
+                "unexpected or unfiltered SQL in reader hook: {sql}"
+            ))
+        },
+    );
+
+    let reader = UdmReader::new(Arc::new(client));
+
+    // read_object uses EntityId point-lookup + EntityTypeId IN (...) served-object query.
+    let obj = reader.read_object(38, 10).expect("read_object");
+    assert_eq!(obj.id.as_str(), "shared-38-10");
+
+    // load_object_by_name, read_object_by_name, read_closure_by_name all use served-object queries.
+    let loaded = reader
+        .load_object_by_name("Procedure:Shared", None)
+        .expect("load_object_by_name")
+        .expect("found");
+    assert_eq!(loaded.object.id.as_str(), "shared-38-10");
+
+    let by_name = reader
+        .read_object_by_name("Procedure:Shared")
+        .expect("read_object_by_name")
+        .expect("found");
+    assert_eq!(by_name.id.as_str(), "shared-38-10");
+
+    let (entry, closure) = reader
+        .read_closure_by_name("Procedure:Shared")
+        .expect("read_closure_by_name")
+        .expect("found");
+    assert_eq!(entry.as_str(), "shared-38-10");
+    assert_eq!(closure.len(), 1);
+
+    let queries = captured.lock().unwrap();
+    assert!(
+        queries
+            .iter()
+            .any(|q| q.contains("WHERE ModelId = 1 AND EntityTypeId = 38 AND EntityId = 10")),
+        "expected point-lookup query for read_object: {queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|q| q.contains("WHERE ModelId = 1 AND EntityTypeId IN (")),
+        "expected served-object EntityTypeId IN (...) query: {queries:#?}"
+    );
+    assert!(
+        !queries
+            .iter()
+            .any(|q| q.ends_with("FROM ModelEntityVersion WHERE ModelId = 1")),
+        "must never execute an unfiltered ModelEntityVersion scan: {queries:#?}"
+    );
+}

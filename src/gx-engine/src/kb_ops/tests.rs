@@ -1245,3 +1245,363 @@ fn query_objects_preserves_fail_closed_webpanel_errors_on_live_batch_reads() {
         "cannot classify WebPanel 'BrokenPanel' (47/42/3): unsupported WEB_COMP value"
     );
 }
+
+#[test]
+fn query_objects_pushes_type_and_used_by_filters_into_live_sql() {
+    use crate::udm::client::InMemoryDatabase;
+    use crate::udm::connection::{AuthMode, KbConnectionInfo};
+    use std::sync::{Arc, Mutex};
+
+    let entity_type_rows: String = InMemoryDatabase::new()
+        .entity_types
+        .into_iter()
+        .map(|et| format!("{}\t{}\t{}\r\n", et.entity_type_id, et.name, et.namespace))
+        .collect();
+
+    let make_client = || {
+        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_hook = Arc::clone(&captured);
+        let et_rows = entity_type_rows.clone();
+        let client = UdmClient::from_connection_info(KbConnectionInfo {
+            server_instance: "(LocalDB)\\GxEngineQueryFilterTest".to_string(),
+            db_name: "gx_engine_query_filter_test".to_string(),
+            auth_mode: AuthMode::Integrated,
+            create_db_in_kb_folder: None,
+            directory: None,
+            data_file: None,
+            log_file: None,
+            host_name: None,
+            detach_on_close: None,
+        })
+        .with_live_sql_hook(move |sql| {
+            captured_hook.lock().expect("lock").push(sql.to_string());
+            if sql.contains("FROM EntityType") {
+                Ok(et_rows.clone())
+            } else if sql
+                .contains("FROM ModelEntityVersion WHERE ModelId = 1 AND EntityTypeId IN (38)")
+            {
+                Ok("38\t10\t1\tAlphaProc\r\n38\t11\t1\tBetaProc\r\n".to_string())
+            } else if sql.contains(
+                "FROM ModelEntityVersion WHERE ModelId = 1 AND EntityTypeId IN (12, 27, 29, 30, 31, 33, 38, 40, 41, 43, 47, 57)",
+            ) {
+                Ok("12\t1\t1\tRootMod\r\n38\t10\t1\tAlphaProc\r\n43\t20\t1\tCustomer\r\n".to_string())
+            } else if sql.contains(
+                "FROM ModelEntityVersion WHERE ModelId = 1 AND LOWER(ModelEntityVersionName) = N'customer'",
+            ) {
+                Ok("43\t20\t1\tCustomer\r\n".to_string())
+            } else if sql.contains("FROM ModelCrossReference WHERE ModelId = 1") {
+                Ok("38\t10\t43\t20\t1\r\n".to_string())
+            } else {
+                Err(format!("unexpected or unfiltered SQL in query_objects hook: {sql}"))
+            }
+        });
+        (client, captured)
+    };
+
+    // 1. Type-filtered query pushes EntityTypeId IN (38) only.
+    let (client, captured) = make_client();
+    let res = query_objects(&client, None, Some("Procedure"), None, 5).expect("type query");
+    assert_eq!(res.total, 2);
+    assert_eq!(res.objects[0].name, "AlphaProc");
+    let queries = captured.lock().unwrap();
+    assert!(
+        queries
+            .iter()
+            .any(|q| q.contains("WHERE ModelId = 1 AND EntityTypeId IN (38)")),
+        "{queries:#?}"
+    );
+    assert!(
+        !queries
+            .iter()
+            .any(|q| q.ends_with("FROM ModelEntityVersion WHERE ModelId = 1")),
+        "{queries:#?}"
+    );
+
+    // 2. Unfiltered query pushes the 12 served object EntityTypeIds only.
+    let (client, captured) = make_client();
+    let res = query_objects(&client, None, None, None, 10).expect("unfiltered query");
+    assert_eq!(res.total, 3);
+    assert_eq!(res.objects[0].name, "RootMod");
+    let queries = captured.lock().unwrap();
+    assert!(
+        queries.iter().any(|q| {
+            q.contains("EntityTypeId IN (12, 27, 29, 30, 31, 33, 38, 40, 41, 43, 47, 57)")
+        }),
+        "{queries:#?}"
+    );
+
+    // 3. used_by + type query resolves target by name first, then queries only Procedure rows.
+    let (client, captured) = make_client();
+    let res = query_objects(&client, None, Some("Procedure"), Some("Customer"), 10)
+        .expect("used_by query");
+    assert_eq!(res.total, 1);
+    assert_eq!(res.objects[0].name, "AlphaProc");
+    let queries = captured.lock().unwrap();
+    assert!(
+        queries
+            .iter()
+            .any(|q| q.contains("LOWER(ModelEntityVersionName) = N'customer'")),
+        "{queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|q| q.contains("WHERE ModelId = 1 AND EntityTypeId IN (38)")),
+        "{queries:#?}"
+    );
+    assert!(
+        !queries
+            .iter()
+            .any(|q| q.ends_with("FROM ModelEntityVersion WHERE ModelId = 1")),
+        "{queries:#?}"
+    );
+}
+
+/// Synthetic KBTeste-shaped benchmark (3,701 ModelEntityVersion rows: 200 Procedures, 320 served
+/// objects, 3,381 parts/metadata) comparing unfiltered baseline scans against targeted SQL filters
+/// across `object_inspect_minimal`, `procedure_list_page`, and `query_objects --type Procedure --limit 5`.
+/// Run with:
+/// `cargo test --release --manifest-path src/gx-engine/Cargo.toml --lib benchmark_kbteste_targeted_sql_filters -- --ignored --nocapture`
+#[test]
+#[ignore = "synthetic benchmark; run by name with --ignored --nocapture"]
+fn benchmark_kbteste_targeted_sql_filters() {
+    use crate::udm::client::InMemoryDatabase;
+    use crate::udm::connection::{AuthMode, KbConnectionInfo};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    let entity_type_rows: String = InMemoryDatabase::new()
+        .entity_types
+        .into_iter()
+        .map(|et| format!("{}\t{}\t{}\r\n", et.entity_type_id, et.name, et.namespace))
+        .collect();
+
+    // Build 3,701 ModelEntityVersion rows mirroring KBTeste (docs/udm_storage_notes.md):
+    // 200 Procedures (38), 61 Attributes (27), 15 WebPanels (47), 14 SDTs (40), 14 Domains (33),
+    // 8 Tables (41), 8 Transactions (43), plus 3,381 non-object part/metadata rows (95, 152, 98, ...).
+    let mut all_rows: Vec<(i32, i32, i32, String)> = Vec::with_capacity(3701);
+    for i in 1..=200 {
+        all_rows.push((38, i, 1, format!("Proc{i:04}")));
+    }
+    for i in 1..=61 {
+        all_rows.push((27, i, 1, format!("Attr{i:04}")));
+    }
+    for i in 1..=15 {
+        all_rows.push((47, i, 1, format!("Panel{i:04}")));
+    }
+    for i in 1..=14 {
+        all_rows.push((40, i, 1, format!("Sdt{i:04}")));
+    }
+    for i in 1..=14 {
+        all_rows.push((33, i, 1, format!("Dom{i:04}")));
+    }
+    for i in 1..=8 {
+        all_rows.push((41, i, 1, format!("Tbl{i:04}")));
+    }
+    for i in 1..=8 {
+        all_rows.push((43, i, 1, format!("Trn{i:04}")));
+    }
+    for i in 1..=3381 {
+        let ty = match i % 5 {
+            0 => 95,  // Documentation
+            1 => 152, // SDTItemEntity
+            2 => 98,  // Help
+            3 => 102, // Rules
+            _ => 105, // Variables
+        };
+        all_rows.push((ty, i, 1, format!("Part{i:04}")));
+    }
+    assert_eq!(all_rows.len(), 3701);
+
+    let all_rows = Arc::new(all_rows);
+    let utf16_hex = |text: &str| -> (usize, String) {
+        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+        (bytes.len(), hex)
+    };
+    let (desc_len, desc_hex) = utf16_hex("Bench proc");
+    let (root_len, root_hex) = utf16_hex("Root Module");
+    let (user_len, user_hex) = utf16_hex("GeneXus");
+    let (part_len, part_hex) = utf16_hex("Rules");
+
+    let make_client = || {
+        let mev_rows_returned = Arc::new(Mutex::new(0usize));
+        let mev_queries = Arc::new(Mutex::new(0usize));
+        let rows_ref = Arc::clone(&all_rows);
+        let returned_ref = Arc::clone(&mev_rows_returned);
+        let queries_ref = Arc::clone(&mev_queries);
+        let et_rows = entity_type_rows.clone();
+        let desc_hex = desc_hex.clone();
+        let root_hex = root_hex.clone();
+        let user_hex = user_hex.clone();
+        let part_hex = part_hex.clone();
+
+        let client = UdmClient::from_connection_info(KbConnectionInfo {
+            server_instance: "(LocalDB)\\GxEngineKbTesteBench".to_string(),
+            db_name: "gx_engine_kbteste_bench".to_string(),
+            auth_mode: AuthMode::Integrated,
+            create_db_in_kb_folder: None,
+            directory: None,
+            data_file: None,
+            log_file: None,
+            host_name: None,
+            detach_on_close: None,
+        })
+        .with_live_sql_hook(move |sql| {
+            if sql.contains("FROM UdmModel") {
+                return Ok("1\t0\t13\t3C50726F706572746965732F3E\r\n".to_string());
+            }
+            if sql.contains("FROM EntityType") {
+                return Ok(et_rows.clone());
+            }
+            if sql.contains("FROM ModelEntityVersion m JOIN Entity e") {
+                return Ok(
+                    "83a55789-716f-4c13-a03c-215b167050e8\t12\t1\tafa47377-41d5-4ae8-9755-6f53150aa361\tPRESENT\tRoot Module\tPRESENT\t2026-01-01T00:00:00\t2026-01-01T00:00:00\r\n"
+                        .to_string(),
+                );
+            }
+            if sql.contains("FROM ModelEntityVersion m JOIN EntityVersion v") {
+                return Ok(format!(
+                    "3\t3\t{desc_len}\t{desc_hex}\t{desc_len}\t{desc_hex}\t12\t1\r\n"
+                ));
+            }
+            if sql.contains("FROM ModelEntityVersion m JOIN EntityType t") {
+                return Ok(format!("12\t1\t{root_len}\t{root_hex}\t0\t0\r\n"));
+            }
+            if sql.contains("Udm.Types.User") {
+                return Ok(format!("3\t{user_len}\t{user_hex}\r\n"));
+            }
+            if sql.contains("FROM EntityVersionComposition c JOIN EntityType t") {
+                return Ok(format!("{part_len}\t{part_hex}\t0\t\r\n"));
+            }
+            if sql.contains("FROM ModelEntityVersion m LEFT JOIN ModelEntityOutput o") {
+                let mut out = String::new();
+                for id in 1..=20 {
+                    out.push_str(&format!("{id}\t0\t\t2026-01-01T00:00:00\r\n"));
+                }
+                return Ok(out);
+            }
+            if sql.contains("FROM EntityVersion e JOIN (VALUES ") {
+                let wp_xml = "<Properties/>";
+                let wp_hex = hex_encode(wp_xml.as_bytes());
+                let mut out = String::new();
+                for id in 1..=15 {
+                    out.push_str(&format!("47\t{id}\t1\t{}\t{wp_hex}\r\n", wp_xml.len()));
+                }
+                return Ok(out);
+            }
+            if sql.contains("FROM ModelEntityVersion WHERE ModelId = 1") {
+                *queries_ref.lock().unwrap() += 1;
+                let mut out = String::new();
+                let mut count = 0usize;
+                if let Some(in_idx) = sql.find("EntityTypeId IN (") {
+                    let rest = &sql[in_idx + "EntityTypeId IN (".len()..];
+                    let end = rest.find(')').unwrap_or(rest.len());
+                    let allowed: Vec<i32> = rest[..end]
+                        .split(',')
+                        .filter_map(|s| s.trim().parse::<i32>().ok())
+                        .collect();
+                    for (ty, id, ver, name) in rows_ref.iter() {
+                        if allowed.contains(ty) {
+                            out.push_str(&format!("{ty}\t{id}\t{ver}\t{name}\r\n"));
+                            count += 1;
+                        }
+                    }
+                } else if let Some(name_idx) = sql.find("LOWER(ModelEntityVersionName) = N'") {
+                    let rest = &sql[name_idx + "LOWER(ModelEntityVersionName) = N'".len()..];
+                    let end = rest.find('\'').unwrap_or(rest.len());
+                    let wanted = &rest[..end];
+                    for (ty, id, ver, name) in rows_ref.iter() {
+                        if name.eq_ignore_ascii_case(wanted) {
+                            out.push_str(&format!("{ty}\t{id}\t{ver}\t{name}\r\n"));
+                            count += 1;
+                        }
+                    }
+                } else {
+                    for (ty, id, ver, name) in rows_ref.iter() {
+                        out.push_str(&format!("{ty}\t{id}\t{ver}\t{name}\r\n"));
+                        count += 1;
+                    }
+                }
+                *returned_ref.lock().unwrap() += count;
+                return Ok(out);
+            }
+            Err(format!("unexpected SQL in benchmark hook: {sql}"))
+        });
+        (client, mev_queries, mev_rows_returned)
+    };
+
+    const ITERATIONS: usize = 15;
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+
+    let mut inspect_ms = Vec::with_capacity(ITERATIONS);
+    let mut list_ms = Vec::with_capacity(ITERATIONS);
+    let mut query_proc_ms = Vec::with_capacity(ITERATIONS);
+    let mut query_all_ms = Vec::with_capacity(ITERATIONS);
+    let mut baseline_scan_ms = Vec::with_capacity(ITERATIONS);
+
+    for _ in 0..ITERATIONS {
+        // Baseline full-table scan (what get_active_objects used to transfer on every cold call).
+        let (c, q, r) = make_client();
+        let t0 = Instant::now();
+        let all = c.get_active_objects(1).unwrap();
+        baseline_scan_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(all.len(), 3701);
+        assert_eq!(*q.lock().unwrap(), 1);
+        assert_eq!(*r.lock().unwrap(), 3701);
+
+        // kb-inspect
+        let (c, q, r) = make_client();
+        let t0 = Instant::now();
+        let insp = c.procedure_inspect_minimal(None, "Proc0042").unwrap();
+        inspect_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(insp.name, "Proc0042");
+        assert_eq!(*q.lock().unwrap(), 1);
+        assert_eq!(*r.lock().unwrap(), 1);
+
+        // kb-list-procedures
+        let (c, q, r) = make_client();
+        let t0 = Instant::now();
+        let page = c.procedure_list_page(None, 0, 20).unwrap();
+        list_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(page.total, 200);
+        assert_eq!(*q.lock().unwrap(), 1);
+        assert_eq!(*r.lock().unwrap(), 200);
+
+        // kb-query --type Procedure --limit 5
+        let (c, q, r) = make_client();
+        let t0 = Instant::now();
+        let res = query_objects(&c, None, Some("Procedure"), None, 5).unwrap();
+        query_proc_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(res.total, 200);
+        assert_eq!(res.objects.len(), 5);
+        assert_eq!(*q.lock().unwrap(), 1);
+        assert_eq!(*r.lock().unwrap(), 200);
+
+        // kb-query (unfiltered)
+        let (c, q, r) = make_client();
+        let t0 = Instant::now();
+        let res = query_objects(&c, None, None, None, 20).unwrap();
+        query_all_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(res.total, 320);
+        assert_eq!(*q.lock().unwrap(), 1);
+        assert_eq!(*r.lock().unwrap(), 320);
+    }
+
+    println!(
+        "KBTeste-shaped 3,701-row synthetic benchmark (median of {ITERATIONS} runs):\n\
+         - baseline unfiltered scan: 3,701 rows, {:.3} ms\n\
+         - kb-inspect: 1 row (99.97% fewer), {:.3} ms\n\
+         - kb-list-procedures: 200 rows (94.60% fewer), {:.3} ms\n\
+         - kb-query --type Procedure --limit 5: 200 rows (94.60% fewer), {:.3} ms\n\
+         - kb-query (unfiltered): 320 rows (91.35% fewer), {:.3} ms",
+        median(baseline_scan_ms),
+        median(inspect_ms),
+        median(list_ms),
+        median(query_proc_ms),
+        median(query_all_ms),
+    );
+}

@@ -569,3 +569,155 @@ fn listing_page_batches_lifecycle_ticks_for_the_page_slice_only() {
         "{missing_alpha}"
     );
 }
+
+#[test]
+fn targeted_reads_emit_sql_predicates_and_validate_sql_name_safety() {
+    use crate::udm::connection::{AuthMode, KbConnectionInfo};
+    use std::sync::{Arc, Mutex};
+
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_hook = Arc::clone(&captured);
+    let info = KbConnectionInfo {
+        server_instance: "(LocalDB)\\GxEngineTargetedTest".to_string(),
+        db_name: "gx_engine_targeted_test".to_string(),
+        auth_mode: AuthMode::Integrated,
+        create_db_in_kb_folder: None,
+        directory: None,
+        data_file: None,
+        log_file: None,
+        host_name: None,
+        detach_on_close: None,
+    };
+    let client = UdmClient::from_connection_info(info).with_live_sql_hook(move |sql| {
+        captured_hook.lock().expect("lock").push(sql.to_string());
+        if sql.contains("EntityTypeId IN (") {
+            Ok("38\t10\t1\tAlphaProc\r\n43\t20\t2\tCustomer\r\n".to_string())
+        } else if sql.contains("LOWER(ModelEntityVersionName)") {
+            Ok("38\t10\t1\tO'Brien\r\n95\t99\t1\to'brien\r\n".to_string())
+        } else if sql.contains("EntityId = 10") {
+            Ok("38\t10\t1\tAlphaProc\r\n".to_string())
+        } else {
+            Ok(String::new())
+        }
+    });
+
+    // Empty type slice skips SQL altogether.
+    assert!(
+        client
+            .get_active_objects_by_types(1, &[])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(captured.lock().unwrap().is_empty());
+
+    // Duplicate/unsorted type IDs are sorted and deduplicated in SQL.
+    let by_types = client
+        .get_active_objects_by_types(1, &[43, 38, 43])
+        .unwrap();
+    assert_eq!(by_types.len(), 2);
+
+    // Single quotes are escaped and all entity types sharing the name are returned.
+    let by_name = client.get_active_objects_by_name(1, "O'Brien").unwrap();
+    assert_eq!(by_name.len(), 2);
+
+    // Point lookup by (model_id, entity_type_id, entity_id).
+    let by_id = client.get_active_object_by_id(1, 38, 10).unwrap().unwrap();
+    assert_eq!(by_id.name, "AlphaProc");
+    assert!(
+        client
+            .get_active_object_by_id(1, 38, 999)
+            .unwrap()
+            .is_none()
+    );
+
+    // Unsafe names are refused before SQL execution.
+    for bad in ["", "a\nb", "a\0b", "Produ\u{e7}\u{e3}o"] {
+        assert!(
+            client.get_active_objects_by_name(1, bad).is_err(),
+            "expected refusal for {bad:?}"
+        );
+    }
+
+    let queries = captured.lock().unwrap();
+    assert_eq!(queries.len(), 4);
+    assert!(
+        queries[0].contains("EntityTypeId IN (38, 43)"),
+        "{}",
+        queries[0]
+    );
+    assert!(
+        queries[1].contains("LOWER(ModelEntityVersionName) = N'o''brien'"),
+        "{}",
+        queries[1]
+    );
+    assert!(
+        queries[2].contains("EntityTypeId = 38 AND EntityId = 10"),
+        "{}",
+        queries[2]
+    );
+    assert!(
+        queries[3].contains("EntityTypeId = 38 AND EntityId = 999"),
+        "{}",
+        queries[3]
+    );
+}
+
+#[test]
+fn targeted_reads_do_not_poison_subsequent_get_active_objects_full_model_cache() {
+    use crate::udm::connection::{AuthMode, KbConnectionInfo};
+    use std::sync::{Arc, Mutex};
+
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_hook = Arc::clone(&captured);
+    let info = KbConnectionInfo {
+        server_instance: "(LocalDB)\\GxEngineCacheIsolation".to_string(),
+        db_name: "gx_engine_cache_isolation".to_string(),
+        auth_mode: AuthMode::Integrated,
+        create_db_in_kb_folder: None,
+        directory: None,
+        data_file: None,
+        log_file: None,
+        host_name: None,
+        detach_on_close: None,
+    };
+    let client = UdmClient::from_connection_info(info).with_live_sql_hook(move |sql| {
+        captured_hook.lock().expect("lock").push(sql.to_string());
+        if sql.contains("EntityTypeId IN (38)")
+            || sql.contains("LOWER(ModelEntityVersionName)")
+            || sql.contains("EntityId = 1")
+        {
+            Ok("38\t1\t1\tOnlyProc\r\n".to_string())
+        } else {
+            // Full-model scan returns all 3 rows.
+            Ok("38\t1\t1\tOnlyProc\r\n43\t2\t1\tCustomer\r\n95\t3\t1\tDocPart\r\n".to_string())
+        }
+    });
+
+    assert_eq!(
+        client.get_active_objects_by_types(1, &[38]).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        client
+            .get_active_objects_by_name(1, "OnlyProc")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(client.get_active_object_by_id(1, 38, 1).unwrap().is_some());
+
+    // None of the targeted reads may populate self.storage as if the whole model were loaded.
+    let all = client.get_active_objects(1).unwrap();
+    assert_eq!(
+        all.len(),
+        3,
+        "subsequent get_active_objects must return the complete model, not partial targeted rows"
+    );
+    let queries = captured.lock().unwrap();
+    assert_eq!(queries.len(), 4);
+    assert!(
+        queries[3].ends_with("WHERE ModelId = 1"),
+        "expected full-model fallback query: {}",
+        queries[3]
+    );
+}
