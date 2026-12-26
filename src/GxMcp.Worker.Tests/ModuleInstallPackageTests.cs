@@ -50,20 +50,21 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
-        public void Cache_copy_must_match_and_stays_pinned_without_cache_repair()
+        public void Cache_copy_must_match_and_stays_writable_without_cache_repair()
         {
             var package = ModuleInstallPackage.Read(Write("Common", Guid.NewGuid(), "1.2.3"));
             string cache = Path.Combine(root, "Cache");
-            Assert.Null(ModuleInstallSdkBackend.PinCachedPackage(cache, package));
+            Assert.False(ModuleInstallSdkBackend.VerifyCachedPackage(cache, package));
             Assert.False(Directory.Exists(cache));
             string bucket = Path.Combine(cache, package.Metadata.Name + "_" + package.Metadata.ID, package.Metadata.Version);
             Directory.CreateDirectory(bucket);
             string copy = Path.Combine(bucket, package.Metadata.GetStorageName());
             File.Copy(package.FilePath, copy);
-            using (ModuleInstallSdkBackend.PinCachedPackage(cache, package))
-                Assert.Throws<IOException>(() => File.WriteAllText(copy, "changed"));
+            Assert.True(ModuleInstallSdkBackend.VerifyCachedPackage(cache, package));
+            // The SDK recopies the cached file during the install, so it must stay writable.
+            File.Copy(package.FilePath, copy, overwrite: true);
             File.WriteAllText(copy, "different cached package");
-            Assert.Equal("ModuleCacheConflict", Assert.Throws<ModuleInstallPlanException>(() => ModuleInstallSdkBackend.PinCachedPackage(cache, package)).Code);
+            Assert.Equal("ModuleCacheConflict", Assert.Throws<ModuleInstallPlanException>(() => ModuleInstallSdkBackend.VerifyCachedPackage(cache, package)).Code);
             Assert.Equal("different cached package", File.ReadAllText(copy));
         }
 
@@ -75,9 +76,9 @@ namespace GxMcp.Worker.Tests
             // install is refused rather than performed unchecked.
             var package = ModuleInstallPackage.Read(Write("Common", Guid.NewGuid(), "1.2.3"));
             Assert.Equal("ModuleCacheUnavailable", Assert.Throws<ModuleInstallPlanException>(
-                () => ModuleInstallSdkBackend.PinCachedPackage(null, package)).Code);
+                () => ModuleInstallSdkBackend.VerifyCachedPackage(null, package)).Code);
             Assert.Equal("ModuleCacheUnavailable", Assert.Throws<ModuleInstallPlanException>(
-                () => ModuleInstallSdkBackend.PinCachedPackage("   ", package)).Code);
+                () => ModuleInstallSdkBackend.VerifyCachedPackage("   ", package)).Code);
         }
 
         [Fact]
@@ -118,8 +119,10 @@ namespace GxMcp.Worker.Tests
             Write("Common", dependency, "1.2.3");
             Write("Common", dependency, "1.3.0");
             Write("Common", dependency, "2.0.0");
-            Write("Crypto", Guid.NewGuid(), "1.2.3", Dependency("Common", dependency, "", "1.2.0", "1.9.0"));
+            Write("Crypto", Guid.NewGuid(), "1.2.3", Dependency("Common", dependency, "1.2.1", "1.2.0", "1.9.0"));
             Assert.Equal("1.3.0", ModuleInstallPackage.Plan(null, "Crypto", null, root)[0].Metadata.Version);
+            Write("Exact", Guid.NewGuid(), "1.0.0", Dependency("Common", dependency, "1.2.3", "1.2.0"));
+            Assert.Equal("1.2.3", ModuleInstallPackage.Plan(null, "Exact", null, root)[0].Metadata.Version);
         }
 
         [Fact]
