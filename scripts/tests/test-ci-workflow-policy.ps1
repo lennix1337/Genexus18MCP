@@ -713,6 +713,41 @@ $chainedGxEngineTdsTest = $ci -replace '(?m)^        run: (cargo nextest run --m
 Assert-Policy ($chainedGxEngineTdsTest -ne $ci) 'mutation setup: gx-engine tds nextest was not chained.'
 Assert-Policy (-not (Test-GxEngineTdsSteps $chainedGxEngineTdsTest)) 'chaining another command into the gx-engine tds nextest step escaped the CI policy guard.'
 
+function Test-NexusVsixContentVerification([string]$Workflow) {
+    $block = Get-JobBlock $Workflow 'toolchain'
+    if ($null -eq $block) { return $false }
+    $steps = @(Get-WorkflowSteps $block)
+    $packageIndex = -1
+    $verifyIndices = @()
+    for ($i = 0; $i -lt $steps.Count; $i++) {
+        $step = $steps[$i]
+        $lines = @(Get-StepRunLines $step)
+        if ($step -match '(?m)^name:\s*Nexus IDE package\s*$' -and $lines -contains 'npm run package') {
+            $packageIndex = $i
+        }
+        if ($step -match '(?m)^        (if|continue-on-error):') { continue }
+        if ($step -notmatch '(?ms)^        env:\r?\n(?:          [^\r\n]+\r?\n)*          NEXUS_VSIX:\s*\S+') { continue }
+        if ($lines.Count -eq 1 -and $lines[0] -eq 'node --test scripts/nexus-package.test.js') {
+            $verifyIndices += $i
+        }
+    }
+    return $packageIndex -ge 0 -and $verifyIndices.Count -eq 1 -and $verifyIndices[0] -gt $packageIndex
+}
+
+Assert-Policy (Test-NexusVsixContentVerification $ci) 'the toolchain lane must run scripts/nexus-package.test.js with NEXUS_VSIX set as an unconditional standalone step after Nexus IDE package.'
+$withoutVsixContentCheck = $ci -replace '(?m)^        run: node --test scripts/nexus-package\.test\.js\s*$', '        run: Write-Host skipped'
+Assert-Policy ($withoutVsixContentCheck -ne $ci) 'mutation setup: Nexus IDE VSIX content verification step was not removed.'
+Assert-Policy (-not (Test-NexusVsixContentVerification $withoutVsixContentCheck)) 'removing the Nexus IDE VSIX content verification step escaped the CI policy guard.'
+$gatedVsixContentCheck = $ci -replace '(?m)^(      - name: Verify Nexus IDE VSIX contents\r?\n)(        env:)', "`${1}        if: false`n`${2}"
+Assert-Policy ($gatedVsixContentCheck -ne $ci) 'mutation setup: Nexus IDE VSIX content verification step was not gated.'
+Assert-Policy (-not (Test-NexusVsixContentVerification $gatedVsixContentCheck)) 'gating the Nexus IDE VSIX content verification step escaped the CI policy guard.'
+$withoutNexusVsixEnv = $ci -replace '(?m)^          NEXUS_VSIX:[^\r\n]*\r?\n', ''
+Assert-Policy ($withoutNexusVsixEnv -ne $ci) 'mutation setup: NEXUS_VSIX env var was not dropped.'
+Assert-Policy (-not (Test-NexusVsixContentVerification $withoutNexusVsixEnv)) 'dropping NEXUS_VSIX from the VSIX content verification step escaped the CI policy guard.'
+$chainedVsixContentCheck = $ci -replace '(?m)^        run: (node --test scripts/nexus-package\.test\.js)\s*$', "        run: |`n          `$1`n          Write-Host done"
+Assert-Policy ($chainedVsixContentCheck -ne $ci) 'mutation setup: Nexus IDE VSIX content verification step was not chained.'
+Assert-Policy (-not (Test-NexusVsixContentVerification $chainedVsixContentCheck)) 'chaining another command into the Nexus IDE VSIX content verification step escaped the CI policy guard.'
+
 # ---- CI time budget ---------------------------------------------------------
 # CI wall time is a budget (CODING_STANDARDS.md, CI time budget). Every job declares a
 # ceiling, and each test lane enforces a per-test limit, so a slow or hung test fails
