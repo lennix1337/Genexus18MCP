@@ -414,6 +414,104 @@ impl UdmClient {
             .unwrap_or_default())
     }
 
+    /// Finds every active SDT structure composition in `model_id` whose own compositions include
+    /// `(level_type_id, level_id)`.
+    ///
+    /// On a live connection this executes a single reverse-composition join across
+    /// `ModelEntityVersion` and `EntityVersionComposition` instead of scanning every SDT in the
+    /// model. On an in-memory client it inspects the active SDTs and composition table directly.
+    pub fn find_sdt_structures_composing_level(
+        &self,
+        model_id: i32,
+        sdt_type_id: i32,
+        level_type_id: i32,
+        level_id: i32,
+    ) -> Result<Vec<EntityVersionCompositionRecord>, String> {
+        if self.connection_info.is_some() {
+            let sql = format!(
+                "SET NOCOUNT ON; SELECT DISTINCT \
+                 m.EntityTypeId, m.EntityId, m.EntityVersionId, \
+                 c1.ComponentEntityTypeId, c1.ComponentEntityId, c1.ComponentEntityVersionId \
+                 FROM ModelEntityVersion m \
+                 JOIN EntityVersionComposition c1 \
+                    ON c1.CompoundEntityTypeId = m.EntityTypeId \
+                   AND c1.CompoundEntityId = m.EntityId \
+                   AND c1.CompoundEntityVersionId = m.EntityVersionId \
+                 JOIN EntityVersionComposition c2 \
+                    ON c2.CompoundEntityTypeId = c1.ComponentEntityTypeId \
+                   AND c2.CompoundEntityId = c1.ComponentEntityId \
+                   AND c2.CompoundEntityVersionId = c1.ComponentEntityVersionId \
+                 WHERE m.ModelId = {model_id} \
+                   AND m.EntityTypeId = {sdt_type_id} \
+                   AND c2.ComponentEntityTypeId = {level_type_id} \
+                   AND c2.ComponentEntityId = {level_id}"
+            );
+            let raw = self.execute_live_sql(&sql)?;
+            let rows = parse_live_rows(&raw, 6)?;
+            let mut matches = Vec::with_capacity(rows.len());
+            for row in rows {
+                matches.push(EntityVersionCompositionRecord {
+                    compound_entity_type_id: parse_live_int(row[0], "EntityTypeId")?,
+                    compound_entity_id: parse_live_int(row[1], "EntityId")?,
+                    compound_entity_version_id: parse_live_int(row[2], "EntityVersionId")?,
+                    component_entity_type_id: parse_live_int(row[3], "ComponentEntityTypeId")?,
+                    component_entity_id: parse_live_int(row[4], "ComponentEntityId")?,
+                    component_entity_version_id: parse_live_int(
+                        row[5],
+                        "ComponentEntityVersionId",
+                    )?,
+                });
+            }
+            return Ok(matches);
+        }
+
+        let store = self
+            .storage
+            .read()
+            .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut matches = Vec::new();
+        for rec in store.model_entity_versions_for_model(model_id) {
+            if rec.entity_type_id != sdt_type_id {
+                continue;
+            }
+            let Some(sdt_comps) = store.entity_version_compositions.get(&(
+                rec.entity_type_id,
+                rec.entity_id,
+                rec.entity_version_id,
+            )) else {
+                continue;
+            };
+            for comp in sdt_comps {
+                let Some(child_comps) = store.entity_version_compositions.get(&(
+                    comp.component_entity_type_id,
+                    comp.component_entity_id,
+                    comp.component_entity_version_id,
+                )) else {
+                    continue;
+                };
+                let contains_level = child_comps.iter().any(|node| {
+                    node.component_entity_type_id == level_type_id
+                        && node.component_entity_id == level_id
+                });
+                if contains_level {
+                    let key = (
+                        comp.compound_entity_type_id,
+                        comp.compound_entity_id,
+                        comp.compound_entity_version_id,
+                        comp.component_entity_type_id,
+                        comp.component_entity_id,
+                        comp.component_entity_version_id,
+                    );
+                    if seen.insert(key) {
+                        matches.push(comp.clone());
+                    }
+                }
+            }
+        }
+        Ok(matches)
+    }
+
     /// Retrieves an entity version payload record.
     pub fn get_entity_version(
         &self,

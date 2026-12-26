@@ -139,7 +139,13 @@ namespace GxMcp.Worker.Services
                 visiting.Add(key);
                 foreach (var dep in package.Metadata.Dependencies)
                 {
-                    var child = Resolve(new[] { Path.GetDirectoryName(package.FilePath), modules }, dep.Name, dep.Version, dep.MinimumVersion, dep.MaximumVersion, warnings);
+                    // The release the package was built against wins; a declared range accepts another one only when it is absent.
+                    var sources = new[] { Path.GetDirectoryName(package.FilePath), modules };
+                    bool ranged = !string.IsNullOrEmpty(dep.MinimumVersion) || !string.IsNullOrEmpty(dep.MaximumVersion);
+                    ModuleInstallPackage child;
+                    try { child = Resolve(sources, dep.Name, dep.Version, dep.MinimumVersion, dep.MaximumVersion, warnings); }
+                    catch (ModuleInstallPlanException error) when (ranged && error.Code == "ModulePackageNotFound")
+                    { child = Resolve(sources, dep.Name, null, dep.MinimumVersion, dep.MaximumVersion, warnings); }
                     if (ParseGuid(child.Metadata.ID) != dep.Guid) Fail("ModuleDependencyConflict", "A dependency package has a different identity.");
                     visit(child);
                 }
@@ -148,7 +154,7 @@ namespace GxMcp.Worker.Services
                 result.Add(package);
             };
             visit(root);
-            root.ResolutionWarnings = warnings.AsReadOnly();
+            root.ResolutionWarnings = warnings.Distinct().ToList().AsReadOnly();
             return result.AsReadOnly();
         }
 

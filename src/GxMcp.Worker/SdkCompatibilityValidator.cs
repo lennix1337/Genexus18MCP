@@ -22,8 +22,16 @@ namespace GxMcp.Worker
         }
     }
 
+    public enum SdkSignatureStatus
+    {
+        Verified,
+        Unsigned,
+        Untrusted
+    }
+
     public static class SdkCompatibilityValidator
     {
+        private const uint TrustENoSignature = 0x800B0100;
         private static readonly Guid WintrustActionGenericVerifyV2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
         private const uint WtdUiNone = 2;
         private const uint WtdRevokeNone = 0;
@@ -84,7 +92,7 @@ namespace GxMcp.Worker
             string sdkPath,
             string manifestPath,
             Func<string, string> versionReader,
-            Func<string, bool> signatureVerifier)
+            Func<string, SdkSignatureStatus> signatureVerifier)
         {
             if (IsUncPath(sdkPath))
                 return Fail("GXMCP_SDK_PATH_UNTRUSTED", "GXMCP_SDK_PATH_UNTRUSTED path=" + sdkPath);
@@ -119,7 +127,7 @@ namespace GxMcp.Worker
             var assemblies = manifest["assemblies"] as JArray;
             if (assemblies == null || assemblies.Count == 0)
                 return Fail("GXMCP_SDK_MANIFEST_INVALID", "GXMCP_SDK_MANIFEST_INVALID manifest=" + manifestPath + " error=assemblies");
-            Func<string, bool> verifySignature = signatureVerifier ?? VerifyGeneXusAuthenticodeSignature;
+            Func<string, SdkSignatureStatus> verifySignature = signatureVerifier ?? VerifyGeneXusAuthenticodeSignature;
             var fingerprintDrift = new List<string>();
             var untrustedDrift = new List<string>();
             foreach (var token in assemblies)
@@ -136,18 +144,19 @@ namespace GxMcp.Worker
                 string actualHash = Sha256(filePath);
                 if (!string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
                 {
-                    bool signatureTrusted = false;
-                    try { signatureTrusted = verifySignature(filePath); }
-                    catch { signatureTrusted = false; }
+                    SdkSignatureStatus signature;
+                    try { signature = verifySignature(filePath); }
+                    catch { signature = SdkSignatureStatus.Untrusted; }
 
-                    if (signatureTrusted)
-                    {
-                        fingerprintDrift.Add("GXMCP_SDK_FINGERPRINT_DRIFT path=" + relativePath + " expectedSha256=" + expectedHash + " actualSha256=" + actualHash + " authenticode=verified");
-                    }
+                    string drift = "GXMCP_SDK_FINGERPRINT_DRIFT path=" + relativePath + " expectedSha256=" + expectedHash + " actualSha256=" + actualHash;
+                    // GeneXus ships these assemblies without Authenticode but strong-named, so another build
+                    // that proves that origin is only a diagnostic. Anything else is refused.
+                    if (signature == SdkSignatureStatus.Verified)
+                        fingerprintDrift.Add(drift + " authenticode=verified");
+                    else if (signature == SdkSignatureStatus.Unsigned)
+                        fingerprintDrift.Add(drift + " authenticode=unsigned");
                     else
-                    {
-                        untrustedDrift.Add("GXMCP_SDK_FINGERPRINT_DRIFT path=" + relativePath + " expectedSha256=" + expectedHash + " actualSha256=" + actualHash + " authenticode=failed");
-                    }
+                        untrustedDrift.Add(drift + " authenticode=failed");
                 }
             }
             if (untrustedDrift.Count > 0)
@@ -273,9 +282,9 @@ namespace GxMcp.Worker
             return info.ProductVersion ?? string.Empty;
         }
 
-        private static bool VerifyGeneXusAuthenticodeSignature(string filePath)
+        private static SdkSignatureStatus VerifyGeneXusAuthenticodeSignature(string filePath)
         {
-            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return SdkSignatureStatus.Untrusted;
 
             IntPtr filePathPtr = IntPtr.Zero;
             IntPtr fileInfoPtr = IntPtr.Zero;
@@ -316,10 +325,14 @@ namespace GxMcp.Worker
                 trustData = (WinTrustData)Marshal.PtrToStructure(trustDataPtr, typeof(WinTrustData));
                 try
                 {
-                    if (status != 0) return false;
+                    if (status == TrustENoSignature)
+                        return HasGeneXusStrongName(filePath) ? SdkSignatureStatus.Unsigned : SdkSignatureStatus.Untrusted;
+                    if (status != 0) return SdkSignatureStatus.Untrusted;
                     using (var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(filePath)))
                     {
-                        return IsTrustedGeneXusPublisher(cert.Subject);
+                        return IsTrustedGeneXusPublisher(cert.Subject)
+                            ? SdkSignatureStatus.Verified
+                            : SdkSignatureStatus.Untrusted;
                     }
                 }
                 finally
@@ -331,7 +344,7 @@ namespace GxMcp.Worker
             }
             catch
             {
-                return false;
+                return SdkSignatureStatus.Untrusted;
             }
             finally
             {
@@ -340,6 +353,27 @@ namespace GxMcp.Worker
                 if (filePathPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(filePathPtr);
             }
         }
+
+        // Public key tokens of the assemblies listed in the SDK manifests (GeneXus 16, 17 and 18).
+        private static readonly string[] GeneXusPublicKeyTokens = { "6f5bf81c27b6b8aa", "345cfb9b3a335f14" };
+
+        private static bool HasGeneXusStrongName(string filePath)
+        {
+            byte[] token = System.Reflection.AssemblyName.GetAssemblyName(filePath).GetPublicKeyToken();
+            if (token == null) return false;
+            string hex = BitConverter.ToString(token).Replace("-", "").ToLowerInvariant();
+            bool wasVerified = false;
+            // force: verify the signature even where the machine registers a verification skip.
+            return Array.IndexOf(GeneXusPublicKeyTokens, hex) >= 0
+                && StrongNameSignatureVerificationEx(filePath, true, ref wasVerified);
+        }
+
+        [DllImport("mscoree.dll", CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        private static extern bool StrongNameSignatureVerificationEx(
+            string filePath,
+            [MarshalAs(UnmanagedType.U1)] bool forceVerification,
+            [MarshalAs(UnmanagedType.U1)] ref bool wasVerified);
 
         [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
         private static extern uint WinVerifyTrust(

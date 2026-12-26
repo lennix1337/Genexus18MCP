@@ -1,7 +1,13 @@
 import * as assert from "assert";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../../gxFileSystem";
+import { rebuildSearchIndex } from "../../extension";
+import { GxShadowService } from "../../gxShadowService";
 import { CommandManager } from "../../managers/CommandManager";
+import { KbIndexingOptions } from "../../managers/KbIndexingController";
 import { GxReferenceProvider } from "../../referenceProvider";
 import { GxUriParser } from "../../utils/GxUriParser";
 
@@ -47,11 +53,15 @@ interface CommandHarness {
   fsProvider: GxFileSystemProvider;
   diagnosticProvider: { refreshAll: () => Promise<void> };
   referenceProvider: GxReferenceProvider;
+  getTreeRefreshes: () => number;
   infoMessages: string[];
   warnMessages: string[];
   errorMessages: string[];
   executedCommands: Array<{ command: string; args: any[] }>;
   createdChannels: FakeOutputChannel[];
+  progressOptions: vscode.ProgressOptions[];
+  progressReports: Array<{ message?: string; increment?: number }>;
+  treeRefreshes: number;
   restore: () => void;
 }
 
@@ -59,6 +69,11 @@ function createCommandHarness(options?: {
   activeTextEditor?: vscode.TextEditor;
   visibleTextEditors?: vscode.TextEditor[];
   inputBoxResult?: string;
+  cancellationToken?: vscode.CancellationToken;
+  kbIndexingOptions?: Partial<KbIndexingOptions>;
+  inputBoxResults?: Array<string | undefined>;
+  quickPickResult?: string;
+  shadowService?: GxShadowService;
 }): CommandHarness {
   const commands = new Map<string, (...args: any[]) => any>();
   const subscriptions: vscode.Disposable[] = [];
@@ -67,6 +82,9 @@ function createCommandHarness(options?: {
   const errorMessages: string[] = [];
   const executedCommands: Array<{ command: string; args: any[] }> = [];
   const createdChannels: FakeOutputChannel[] = [];
+  const progressOptions: vscode.ProgressOptions[] = [];
+  const progressReports: Array<{ message?: string; increment?: number }> = [];
+  let treeRefreshes = 0;
 
   const origRegisterCommand = vscode.commands.registerCommand;
   const origExecuteCommand = vscode.commands.executeCommand;
@@ -76,6 +94,7 @@ function createCommandHarness(options?: {
   const origShowWarn = vscode.window.showWarningMessage;
   const origShowError = vscode.window.showErrorMessage;
   const origShowInputBox = vscode.window.showInputBox;
+  const origShowQuickPick = vscode.window.showQuickPick;
   const origActiveEditorDesc = Object.getOwnPropertyDescriptor(
     vscode.window,
     "activeTextEditor",
@@ -108,12 +127,21 @@ function createCommandHarness(options?: {
   };
 
   (vscode.window as any).withProgress = async (
-    _opts: unknown,
+    opts: vscode.ProgressOptions,
     task: (progress: any, token: any) => Promise<any>,
   ) => {
+    progressOptions.push(opts);
+    const token = options?.cancellationToken ?? {
+      isCancellationRequested: false,
+      onCancellationRequested: () => ({ dispose: () => {} }),
+    };
     return task(
-      { report: () => {} },
-      { isCancellationRequested: false, onCancellationRequested: () => ({ dispose: () => {} }) },
+      {
+        report: (value: { message?: string; increment?: number }) => {
+          progressReports.push(value);
+        },
+      },
+      token,
     );
   };
 
@@ -129,7 +157,14 @@ function createCommandHarness(options?: {
     errorMessages.push(msg);
     return undefined;
   };
-  (vscode.window as any).showInputBox = async () => options?.inputBoxResult;
+  let inputBoxIdx = 0;
+  (vscode.window as any).showInputBox = async () => {
+    if (options?.inputBoxResults) {
+      return options.inputBoxResults[inputBoxIdx++];
+    }
+    return options?.inputBoxResult;
+  };
+  (vscode.window as any).showQuickPick = async () => options?.quickPickResult;
 
   if (options && "activeTextEditor" in options) {
     Object.defineProperty(vscode.window, "activeTextEditor", {
@@ -159,12 +194,19 @@ function createCommandHarness(options?: {
   const manager = new CommandManager(
     fakeContext,
     fsProvider,
-    {} as any,
+    {
+      refresh: () => {
+        treeRefreshes += 1;
+      },
+    } as any,
     diagnosticProvider as any,
     { setStatusBarMessage: () => {}, updateActiveContext: () => {} } as any,
     {} as any,
     undefined,
     referenceProvider,
+    undefined,
+    options?.shadowService,
+    options?.kbIndexingOptions,
   );
   manager.register();
 
@@ -174,11 +216,17 @@ function createCommandHarness(options?: {
     fsProvider,
     diagnosticProvider,
     referenceProvider,
+    getTreeRefreshes: () => treeRefreshes,
     infoMessages,
     warnMessages,
     errorMessages,
     executedCommands,
     createdChannels,
+    progressOptions,
+    progressReports,
+    get treeRefreshes() {
+      return treeRefreshes;
+    },
     restore: () => {
       (vscode.commands as any).registerCommand = origRegisterCommand;
       (vscode.commands as any).executeCommand = origExecuteCommand;
@@ -188,6 +236,7 @@ function createCommandHarness(options?: {
       (vscode.window as any).showWarningMessage = origShowWarn;
       (vscode.window as any).showErrorMessage = origShowError;
       (vscode.window as any).showInputBox = origShowInputBox;
+      (vscode.window as any).showQuickPick = origShowQuickPick;
       if (origActiveEditorDesc) {
         Object.defineProperty(
           vscode.window,
@@ -620,6 +669,483 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
       assert.ok(harness.errorMessages[0].includes("2 errors"));
     } finally {
       harness.restore();
+    }
+  });
+
+  test("nexus-ide.indexKb enables cancellation, reports progress, completes, and resets isBulkIndexing", async () => {
+    let observedBulkIndexingDuringPoll = false;
+    const harness = createCommandHarness({
+      kbIndexingOptions: {
+        pollIntervalMs: 1,
+        delay: async () => {},
+      },
+    });
+    try {
+      const replies = [
+        { status: "Indexing" },
+        { isIndexing: true, processed: 5, total: 10, status: "Indexing" },
+        { isIndexing: false, processed: 10, total: 10, status: "Complete" },
+      ];
+      let callIndex = 0;
+      (harness.fsProvider as any).callMcpTool = async () => {
+        if (callIndex > 0) {
+          observedBulkIndexingDuringPoll = harness.fsProvider.isBulkIndexing;
+        }
+        return replies[callIndex++];
+      };
+
+      const handler = harness.commands.get("nexus-ide.indexKb")!;
+      await handler();
+
+      assert.strictEqual(harness.progressOptions.length, 1);
+      assert.strictEqual(harness.progressOptions[0].cancellable, true);
+      assert.strictEqual(observedBulkIndexingDuringPoll, true);
+      assert.strictEqual(harness.fsProvider.isBulkIndexing, false);
+      assert.strictEqual(harness.progressReports.length, 1);
+      assert.ok(harness.progressReports[0].message?.includes("[50%]"));
+      assert.strictEqual(harness.treeRefreshes, 1);
+      assert.deepStrictEqual(harness.infoMessages, [
+        "GeneXus KB Indexed! Hierarchy and Search are now ready.",
+      ]);
+      assert.deepStrictEqual(harness.errorMessages, []);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.indexKb aborts with error when initial index response returns { error }", async () => {
+    const harness = createCommandHarness({
+      kbIndexingOptions: {
+        pollIntervalMs: 1,
+        delay: async () => {},
+      },
+    });
+    try {
+      const calls: any[] = [];
+      (harness.fsProvider as any).callMcpTool = async (_name: string, args: any) => {
+        calls.push(args);
+        return { error: "KB is locked by another process" };
+      };
+
+      const handler = harness.commands.get("nexus-ide.indexKb")!;
+      await handler();
+
+      assert.strictEqual(calls.length, 1, "must not poll after initial index error");
+      assert.strictEqual(harness.fsProvider.isBulkIndexing, false);
+      assert.strictEqual(harness.treeRefreshes, 0);
+      assert.deepStrictEqual(harness.infoMessages, []);
+      assert.strictEqual(harness.errorMessages.length, 1);
+      assert.ok(harness.errorMessages[0].includes("KB is locked by another process"));
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.indexKb fails fast when polling returns status Error", async () => {
+    const harness = createCommandHarness({
+      kbIndexingOptions: {
+        pollIntervalMs: 1,
+        delay: async () => {},
+      },
+    });
+    try {
+      const calls: any[] = [];
+      (harness.fsProvider as any).callMcpTool = async (_name: string, args: any) => {
+        calls.push(args);
+        if (args.action === "index") {
+          return { status: "Indexing" };
+        }
+        return { isIndexing: false, status: "Error", message: "Index database corrupted" };
+      };
+
+      const handler = harness.commands.get("nexus-ide.indexKb")!;
+      await handler();
+
+      assert.strictEqual(calls.length, 2);
+      assert.strictEqual(harness.fsProvider.isBulkIndexing, false);
+      assert.strictEqual(harness.treeRefreshes, 0);
+      assert.deepStrictEqual(harness.infoMessages, []);
+      assert.strictEqual(harness.errorMessages.length, 1);
+      assert.ok(harness.errorMessages[0].includes("Index database corrupted"));
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.indexKb exits cleanly on user cancellation without success or error toast", async () => {
+    const tokenSource = new vscode.CancellationTokenSource();
+    const harness = createCommandHarness({
+      cancellationToken: tokenSource.token,
+      kbIndexingOptions: {
+        pollIntervalMs: 1,
+        delay: async () => {
+          tokenSource.cancel();
+        },
+      },
+    });
+    try {
+      const calls: any[] = [];
+      (harness.fsProvider as any).callMcpTool = async (_name: string, args: any) => {
+        calls.push(args);
+        return { status: "Indexing", isIndexing: true, processed: 1, total: 10 };
+      };
+
+      const handler = harness.commands.get("nexus-ide.indexKb")!;
+      await handler();
+
+      assert.strictEqual(calls.length, 1);
+      assert.strictEqual(harness.fsProvider.isBulkIndexing, false);
+      assert.strictEqual(harness.treeRefreshes, 0);
+      assert.deepStrictEqual(harness.infoMessages, []);
+      assert.deepStrictEqual(harness.errorMessages, []);
+    } finally {
+      tokenSource.dispose();
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.indexKb times out after the configured limit and resets isBulkIndexing", async () => {
+    let clock = 1000;
+    const harness = createCommandHarness({
+      kbIndexingOptions: {
+        pollIntervalMs: 10,
+        timeoutMs: 25,
+        now: () => clock,
+        delay: async (ms: number) => {
+          clock += ms;
+        },
+      },
+    });
+    try {
+      (harness.fsProvider as any).callMcpTool = async (_name: string, args: any) => {
+        if (args.action === "index") {
+          return { status: "Indexing" };
+        }
+        return { isIndexing: true, processed: 1, total: 100, status: "Indexing" };
+      };
+
+      const handler = harness.commands.get("nexus-ide.indexKb")!;
+      await handler();
+
+      assert.strictEqual(harness.fsProvider.isBulkIndexing, false);
+      assert.strictEqual(harness.treeRefreshes, 0);
+      assert.deepStrictEqual(harness.infoMessages, []);
+      assert.strictEqual(harness.errorMessages.length, 1);
+      assert.ok(harness.errorMessages[0].includes("Timed out"));
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("rebuildSearchIndex fails immediately on status Error instead of polling until timeout", async () => {
+    const provider = new GxFileSystemProvider();
+    let statusPolls = 0;
+    (provider as any).callMcpTool = async (_name: string, args: any) => {
+      if (args.action === "index") {
+        return { status: "Indexing" };
+      }
+      statusPolls++;
+      return { isIndexing: false, processed: 0, total: 10, status: "Error" };
+    };
+
+    await assert.rejects(
+      () =>
+        rebuildSearchIndex(provider, undefined, {
+          pollIntervalMs: 1,
+          timeoutMs: 60_000,
+          delay: async () => {},
+        }),
+      /error/i,
+    );
+
+    assert.strictEqual(statusPolls, 1, "rebuildSearchIndex must fail on the first Error poll");
+    assert.strictEqual(provider.isBulkIndexing, false);
+  });
+
+  test("nexus-ide.newObject, renameAttribute, and createVariable accept canonical status ok, legacy Success, and format canonical errors", async () => {
+    // 1. newObject with canonical "ok", legacy "Success", and canonical error object
+    for (const statusValue of ["ok", "Success"]) {
+      const harness = createCommandHarness({
+        quickPickResult: "Procedure",
+        inputBoxResult: "CreateInvoice",
+      });
+      try {
+        (harness.fsProvider as any).callMcpTool = async () => ({ status: statusValue });
+        const handler = harness.commands.get("nexus-ide.newObject")!;
+        await handler();
+
+        assert.strictEqual(harness.errorMessages.length, 0);
+        assert.deepStrictEqual(harness.infoMessages, ["Procedure 'CreateInvoice' created!"]);
+        assert.strictEqual(harness.getTreeRefreshes(), 1);
+        assert.ok(
+          harness.executedCommands.some((c) => c.command === "vscode.open"),
+          "newObject must open the created object on success",
+        );
+      } finally {
+        harness.restore();
+      }
+    }
+
+    {
+      const harness = createCommandHarness({
+        quickPickResult: "Procedure",
+        inputBoxResult: "CreateInvoice",
+      });
+      try {
+        (harness.fsProvider as any).callMcpTool = async () => ({
+          status: "error",
+          target: "CreateInvoice",
+          error: {
+            code: "DuplicateName",
+            message: "Object already exists.",
+            hint: "Pick a different name.",
+          },
+        });
+        await harness.commands.get("nexus-ide.newObject")!();
+
+        assert.strictEqual(harness.infoMessages.length, 0);
+        assert.strictEqual(harness.errorMessages.length, 1);
+        assert.ok(harness.errorMessages[0].includes("Object already exists."));
+        assert.ok(harness.errorMessages[0].includes("Hint: Pick a different name."));
+        assert.ok(!harness.errorMessages[0].includes("[object Object]"));
+        assert.ok(!harness.errorMessages[0].includes('{"'));
+      } finally {
+        harness.restore();
+      }
+    }
+
+    // 2. renameAttribute with canonical "ok" and canonical error object
+    {
+      const harness = createCommandHarness({
+        inputBoxResults: ["CustomerName", "CustomerFullName"],
+      });
+      try {
+        (harness.fsProvider as any).callMcpTool = async () => ({ status: "ok" });
+        await harness.commands.get("nexus-ide.renameAttribute")!();
+
+        assert.strictEqual(harness.errorMessages.length, 0);
+        assert.deepStrictEqual(harness.infoMessages, ["Attribute renamed successfully!"]);
+        assert.strictEqual(harness.getTreeRefreshes(), 1);
+      } finally {
+        harness.restore();
+      }
+    }
+
+    {
+      const harness = createCommandHarness({
+        inputBoxResults: ["CustomerName", "CustomerFullName"],
+      });
+      try {
+        (harness.fsProvider as any).callMcpTool = async () => ({
+          status: "error",
+          error: {
+            code: "AttributeNotFound",
+            message: "Attribute CustomerName was not found.",
+            hint: "Verify the attribute name.",
+          },
+        });
+        await harness.commands.get("nexus-ide.renameAttribute")!();
+
+        assert.strictEqual(harness.infoMessages.length, 0);
+        assert.strictEqual(harness.errorMessages.length, 1);
+        assert.ok(harness.errorMessages[0].includes("Attribute CustomerName was not found."));
+        assert.ok(harness.errorMessages[0].includes("Hint: Verify the attribute name."));
+        assert.ok(!harness.errorMessages[0].includes("[object Object]"));
+      } finally {
+        harness.restore();
+      }
+    }
+
+    // 3. createVariable with canonical "ok", legacy "Success", and canonical error object (no raw JSON)
+    {
+      const harness = createCommandHarness();
+      try {
+        const uri = vscode.Uri.parse("gxkb18:/Procedure/InvoiceCalc.gx");
+        const handler = harness.commands.get("nexus-ide.createVariable")!;
+
+        (harness.fsProvider as any).callMcpTool = async () => ({ status: "ok" });
+        await handler(uri, "TaxRate");
+        assert.strictEqual(harness.errorMessages.length, 0);
+        assert.deepStrictEqual(harness.infoMessages, ["Variable &TaxRate created successfully."]);
+
+        harness.infoMessages.length = 0;
+        (harness.fsProvider as any).callMcpTool = async () => ({
+          status: "error",
+          error: {
+            code: "InvalidVariable",
+            message: "Variable already defined.",
+            hint: "Reuse the existing variable.",
+          },
+        });
+        await handler(uri, "TaxRate");
+        assert.strictEqual(harness.infoMessages.length, 0);
+        assert.strictEqual(harness.errorMessages.length, 1);
+        assert.ok(harness.errorMessages[0].includes("Variable already defined."));
+        assert.ok(harness.errorMessages[0].includes("Hint: Reuse the existing variable."));
+        assert.ok(!harness.errorMessages[0].includes("[object Object]"));
+        assert.ok(!harness.errorMessages[0].includes('{"'));
+      } finally {
+        harness.restore();
+      }
+    }
+  });
+
+  test("nexus-ide.extractProcedure accepts canonical status ok, re-hydrates clean shadow/virtual docs without saving, and skips dirty docs", async () => {
+    // Part A: Clean shadow file document -> hydrates from KB, fires file change, never invokes files.save
+    const shadowRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-extract-shadow-"));
+    const shadowService = new GxShadowService("http://127.0.0.1:1", shadowRoot);
+    const filePath = path.join(shadowRoot, "InvoiceCalc.gx");
+    fs.writeFileSync(filePath, "&Total = &Qty * &Price");
+    const shadowDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+    assert.strictEqual(shadowDoc.isDirty, false);
+
+    const hydratedUris: string[] = [];
+    (shadowService as any).hydrateOpenedFile = async (uri: vscode.Uri) => {
+      hydratedUris.push(uri.toString());
+      return true;
+    };
+
+    const shadowSelection = new vscode.Selection(0, 0, 0, 22);
+    const shadowEditor = {
+      document: shadowDoc,
+      selection: shadowSelection,
+    } as unknown as vscode.TextEditor;
+
+    const shadowHarness = createCommandHarness({
+      activeTextEditor: shadowEditor,
+      visibleTextEditors: [shadowEditor],
+      inputBoxResult: "CalculateTotal",
+      shadowService,
+    });
+    try {
+      const firedUris: string[] = [];
+      (shadowHarness.fsProvider as any).fireFileChange = (uri: vscode.Uri) => {
+        firedUris.push(uri.toString());
+      };
+      (shadowHarness.fsProvider as any).callMcpTool = async () => ({ status: "ok" });
+
+      await shadowHarness.commands.get("nexus-ide.extractProcedure")!();
+
+      assert.strictEqual(shadowHarness.errorMessages.length, 0);
+      assert.deepStrictEqual(shadowHarness.infoMessages, [
+        "Procedure 'CalculateTotal' created and call injected!",
+      ]);
+      assert.ok(
+        !shadowHarness.executedCommands.some((c) => c.command === "workbench.action.files.save"),
+        "extractProcedure must never invoke workbench.action.files.save",
+      );
+      assert.ok(
+        shadowHarness.executedCommands.some((c) => c.command === "nexus-ide.refreshTree"),
+        "extractProcedure must refresh the KB Explorer tree",
+      );
+      assert.ok(
+        hydratedUris.includes(shadowDoc.uri.toString()),
+        "extractProcedure must re-hydrate clean shadow files from the KB",
+      );
+      assert.ok(
+        firedUris.includes(shadowDoc.uri.toString()),
+        "extractProcedure must fire file change for clean shadow files",
+      );
+    } finally {
+      shadowHarness.restore();
+    }
+
+    // Part B: Clean virtual gxkb18 document -> fires file change without saving
+    const virtualUri = vscode.Uri.parse("gxkb18:/Procedure/VirtualCalc.gx");
+    const virtualSelection = new vscode.Selection(0, 0, 0, 10);
+    const virtualEditor = {
+      document: {
+        uri: virtualUri,
+        isDirty: false,
+        getText: () => "&Total = 1",
+      },
+      selection: virtualSelection,
+    } as unknown as vscode.TextEditor;
+
+    const virtualHarness = createCommandHarness({
+      activeTextEditor: virtualEditor,
+      visibleTextEditors: [virtualEditor],
+      inputBoxResult: "ExtractVirtual",
+    });
+    try {
+      const firedUris: string[] = [];
+      (virtualHarness.fsProvider as any).fireFileChange = (uri: vscode.Uri) => {
+        firedUris.push(uri.toString());
+      };
+      (virtualHarness.fsProvider as any).callMcpTool = async () => ({ status: "ok" });
+
+      await virtualHarness.commands.get("nexus-ide.extractProcedure")!();
+
+      assert.strictEqual(virtualHarness.errorMessages.length, 0);
+      assert.ok(
+        !virtualHarness.executedCommands.some((c) => c.command === "workbench.action.files.save"),
+      );
+      assert.deepStrictEqual(firedUris, [virtualUri.toString()]);
+    } finally {
+      virtualHarness.restore();
+    }
+
+    // Part C: Dirty document -> skips re-hydration and warns user to reload manually
+    const dirtyUri = vscode.Uri.parse("gxkb18:/Procedure/DirtyCalc.gx");
+    const dirtySelection = new vscode.Selection(0, 0, 0, 10);
+    const dirtyEditor = {
+      document: {
+        uri: dirtyUri,
+        isDirty: true,
+        getText: () => "&Total = 1",
+      },
+      selection: dirtySelection,
+    } as unknown as vscode.TextEditor;
+
+    const dirtyHarness = createCommandHarness({
+      activeTextEditor: dirtyEditor,
+      visibleTextEditors: [dirtyEditor],
+      inputBoxResult: "ExtractDirty",
+      shadowService,
+    });
+    try {
+      const hydratedBefore = hydratedUris.length;
+      let fired = false;
+      (dirtyHarness.fsProvider as any).fireFileChange = () => {
+        fired = true;
+      };
+      (dirtyHarness.fsProvider as any).callMcpTool = async () => ({ status: "ok" });
+
+      await dirtyHarness.commands.get("nexus-ide.extractProcedure")!();
+
+      assert.strictEqual(dirtyHarness.errorMessages.length, 0);
+      assert.strictEqual(hydratedUris.length, hydratedBefore);
+      assert.strictEqual(fired, false);
+      assert.strictEqual(dirtyHarness.warnMessages.length, 1);
+      assert.ok(dirtyHarness.warnMessages[0].includes("unsaved changes"));
+    } finally {
+      dirtyHarness.restore();
+    }
+
+    // Part D: Canonical object-shaped error on extraction renders readable error without [object Object]
+    const errHarness = createCommandHarness({
+      activeTextEditor: virtualEditor,
+      visibleTextEditors: [virtualEditor],
+      inputBoxResult: "ExtractFail",
+    });
+    try {
+      (errHarness.fsProvider as any).callMcpTool = async () => ({
+        status: "error",
+        error: {
+          code: "SyntaxError",
+          message: "Selection is not a valid block.",
+          hint: "Select complete statements.",
+        },
+      });
+      await errHarness.commands.get("nexus-ide.extractProcedure")!();
+
+      assert.strictEqual(errHarness.infoMessages.length, 0);
+      assert.strictEqual(errHarness.errorMessages.length, 1);
+      assert.ok(errHarness.errorMessages[0].includes("Selection is not a valid block."));
+      assert.ok(errHarness.errorMessages[0].includes("Hint: Select complete statements."));
+      assert.ok(!errHarness.errorMessages[0].includes("[object Object]"));
+    } finally {
+      errHarness.restore();
     }
   });
 });

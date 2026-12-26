@@ -183,38 +183,9 @@ namespace GxMcp.Worker.Services
             return type.ToLowerInvariant();
         }
 
-        /// <summary>
-        /// Mirrors the BlameService.RunGit pattern: spawn `git` with redirected
-        /// streams, no shell, capture stdout/stderr and exit code.
-        /// </summary>
-        private const int GitTimeoutMs = 30000;
-
-        /// <summary>
-        /// Blocks the credential and GPG prompts that would otherwise wedge the
-        /// worker, and the paginator that would hold the terminal-detect probe open.
-        /// </summary>
-        private static readonly Dictionary<string, string> NonInteractiveGitEnv = new Dictionary<string, string>
-        {
-            { "GIT_TERMINAL_PROMPT", "0" },
-            { "GIT_PAGER", "cat" },
-        };
-
         private static string RunGit(string cwd, string args, out int exitCode, out string stderr)
         {
-            // `--no-pager` so a configured paginator can't block on a terminal-detect
-            // probe, and `-c color.ui=false` to keep the output ASCII-clean for the
-            // parsers below.
-            //
-            // 30 s cap - `git log` on a large repo with many commits + GIT_PAGER=cat
-            // can take double-digit seconds on first invocation while git refreshes
-            // its packed-refs cache. 15 s was tripping legitimate runs.
-            var outcome = ProcessLauncher.Run(
-                "git",
-                "--no-pager -c color.ui=false " + args,
-                cwd,
-                GitTimeoutMs,
-                Encoding.UTF8,
-                NonInteractiveGitEnv);
+            var outcome = ProcessLauncher.RunGit(args, cwd, Encoding.UTF8);
 
             if (outcome.StartFailed)
                 throw new InvalidOperationException("Process.Start returned null for git");
