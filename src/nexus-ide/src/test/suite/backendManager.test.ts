@@ -3,7 +3,12 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
-import { BackendManager, BackendStartFailure } from "../../managers/BackendManager";
+import {
+  BackendHealthMonitor,
+  BackendManager,
+  BackendStartFailure,
+  BackendStartResult,
+} from "../../managers/BackendManager";
 import {
   ACTION_CHOOSE_ANOTHER_FOLDER,
   ACTION_MANAGE_TRUST,
@@ -819,5 +824,175 @@ suite("KbPreflight interactive setup flow & failure notifications", () => {
     assert.deepStrictEqual(commands, [
       { cmd: "workbench.action.openSettings", args: ["genexus"] },
     ]);
+  });
+});
+
+suite("BackendHealthMonitor recovery hardening", () => {
+  function makeContext(extensionPath = os.tmpdir()): vscode.ExtensionContext {
+    return {
+      extensionPath,
+      extensionMode: vscode.ExtensionMode.Production,
+    } as unknown as vscode.ExtensionContext;
+  }
+
+  test("repeated failures while a warning is visible open only one English warning and reset consecutive failures immediately", async () => {
+    const origShowWarning = vscode.window.showWarningMessage;
+    const warnings: Array<{ message: string; items: string[] }> = [];
+    let resolveWarning!: (choice: string | undefined) => void;
+
+    (vscode.window as any).showWarningMessage = (
+      message: string,
+      ...items: string[]
+    ) => {
+      warnings.push({ message, items });
+      return new Promise<string | undefined>((resolve) => {
+        resolveWarning = resolve;
+      });
+    };
+
+    try {
+      let pingCalls = 0;
+      const fakeProvider = {
+        isBulkIndexing: false,
+        callMcpMethod: async () => {
+          pingCalls++;
+          throw new Error("ECONNREFUSED");
+        },
+      } as unknown as GxFileSystemProvider;
+
+      const fakeManager = {
+        restart: async (): Promise<BackendStartResult> => ({ ok: true, reused: false }),
+      } as unknown as BackendManager;
+
+      const monitor = new BackendHealthMonitor(fakeProvider, makeContext(), fakeManager);
+
+      await monitor.check();
+      await monitor.check();
+      assert.strictEqual(warnings.length, 0);
+
+      // Third failure triggers the warning and resets _consecutiveFailures immediately
+      await monitor.check();
+      assert.strictEqual(warnings.length, 1);
+      assert.strictEqual(warnings[0].message, "GeneXus MCP Server stopped responding.");
+      assert.deepStrictEqual(warnings[0].items, ["Restart Services", "Wait"]);
+      assert.strictEqual((monitor as any)._consecutiveFailures, 0);
+
+      // Additional health checks while the warning is still open must be ignored
+      await monitor.check();
+      await monitor.check();
+      await monitor.check();
+      assert.strictEqual(warnings.length, 1);
+      assert.strictEqual(pingCalls, 3);
+
+      // Dismissing with "Wait" clears the guard so 3 new failures are required
+      resolveWarning("Wait");
+      await new Promise((resolve) => setImmediate(resolve));
+
+      await monitor.check();
+      await monitor.check();
+      assert.strictEqual(warnings.length, 1);
+      await monitor.check();
+      assert.strictEqual(warnings.length, 2);
+      resolveWarning(undefined);
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      (vscode.window as any).showWarningMessage = origShowWarning;
+    }
+  });
+
+  test("clicking Restart Services passes forceStart=true and routes restart failures to notifyKbStartupFailure", async () => {
+    const origShowWarning = vscode.window.showWarningMessage;
+    const origShowError = vscode.window.showErrorMessage;
+    const origExecuteCommand = vscode.commands.executeCommand;
+
+    const restartCalls: Array<{ provider: unknown; forceStart: boolean }> = [];
+    const errorNotifications: Array<{ message: string; items: string[] }> = [];
+    const executedCommands: Array<{ command: string; args: unknown[] }> = [];
+
+    (vscode.window as any).showWarningMessage = async () => "Restart Services";
+    (vscode.window as any).showErrorMessage = async (
+      message: string,
+      ...items: string[]
+    ) => {
+      errorNotifications.push({ message, items });
+      return ACTION_OPEN_SETTINGS;
+    };
+    (vscode.commands as any).executeCommand = async (
+      command: string,
+      ...args: unknown[]
+    ) => {
+      executedCommands.push({ command, args });
+      return undefined;
+    };
+
+    try {
+      const fakeProvider = {
+        isBulkIndexing: false,
+        callMcpMethod: async () => {
+          throw new Error("timeout");
+        },
+      } as unknown as GxFileSystemProvider;
+
+      const fakeManager = {
+        restart: async (
+          provider: GxFileSystemProvider,
+          forceStart = false,
+        ): Promise<BackendStartResult> => {
+          restartCalls.push({ provider, forceStart });
+          return {
+            ok: false,
+            reason: "gateway-startup-error",
+            message: "GeneXus MCP Gateway did not become ready in time.",
+          };
+        },
+      } as unknown as BackendManager;
+
+      const monitor = new BackendHealthMonitor(fakeProvider, makeContext(), fakeManager);
+
+      await monitor.check();
+      await monitor.check();
+      await monitor.check();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.strictEqual(restartCalls.length, 1);
+      assert.strictEqual(restartCalls[0].provider, fakeProvider);
+      assert.strictEqual(restartCalls[0].forceStart, true);
+
+      assert.strictEqual(errorNotifications.length, 1);
+      assert.ok(errorNotifications[0].message.includes("Backend Restart"));
+      assert.ok(errorNotifications[0].items.includes(ACTION_OPEN_SETTINGS));
+      assert.ok(errorNotifications[0].items.includes(ACTION_OPEN_OUTPUT_LOG));
+      assert.deepStrictEqual(executedCommands, [
+        { command: "workbench.action.openSettings", args: ["genexus"] },
+      ]);
+      assert.strictEqual((monitor as any)._isRestarting, false);
+    } finally {
+      (vscode.window as any).showWarningMessage = origShowWarning;
+      (vscode.window as any).showErrorMessage = origShowError;
+      (vscode.commands as any).executeCommand = origExecuteCommand;
+    }
+  });
+
+  test("stop clears the active interval reference so start can safely resume", () => {
+    const fakeProvider = {
+      isBulkIndexing: false,
+      callMcpMethod: async () => ({ ok: true }),
+    } as unknown as GxFileSystemProvider;
+    const fakeManager = {} as unknown as BackendManager;
+
+    const monitor = new BackendHealthMonitor(fakeProvider, makeContext(), fakeManager);
+    try {
+      monitor.start();
+      assert.ok((monitor as any)._interval !== undefined);
+
+      monitor.stop();
+      assert.strictEqual((monitor as any)._interval, undefined);
+
+      // Restarting after stop should create a new interval cleanly
+      monitor.start();
+      assert.ok((monitor as any)._interval !== undefined);
+    } finally {
+      monitor.stop();
+    }
   });
 });

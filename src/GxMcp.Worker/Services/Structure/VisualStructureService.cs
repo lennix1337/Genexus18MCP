@@ -16,6 +16,7 @@ namespace GxMcp.Worker.Services.Structure
         private readonly HashSet<KBObject> _modifiedObjects = new HashSet<KBObject>();
         private readonly List<string> _problems = new List<string>();
         private readonly List<string> _createdAttributes = new List<string>();
+        private readonly List<Guid> _createdAttributeIds = new List<Guid>();
         private KBModel _model;
 
         /// <summary>
@@ -26,6 +27,9 @@ namespace GxMcp.Worker.Services.Structure
 
         /// <summary>Global Attributes the last SyncVisualStructure call created.</summary>
         public IReadOnlyList<string> CreatedAttributes => _createdAttributes;
+
+        /// <summary>GUIDs of global Attributes the last SyncVisualStructure call created.</summary>
+        public IReadOnlyList<Guid> CreatedAttributeIds => _createdAttributeIds;
 
         public VisualStructureService(ObjectService objectService)
         {
@@ -80,6 +84,7 @@ namespace GxMcp.Worker.Services.Structure
             _modifiedObjects.Clear();
             _problems.Clear();
             _createdAttributes.Clear();
+            _createdAttributeIds.Clear();
             _model = trn.Model;
             SyncVisualLevel(trn.Structure.Root, visualItems);
             
@@ -126,6 +131,8 @@ namespace GxMcp.Worker.Services.Structure
                 if (!string.IsNullOrWhiteSpace(description)) created.Description = description;
                 created.Save();
                 _createdAttributes.Add(name);
+                if (created.Guid != Guid.Empty)
+                    _createdAttributeIds.Add(created.Guid);
                 return created;
             }
             catch (Exception ex)
