@@ -11,6 +11,7 @@
 
 ### Fixed
 
+- **Nexus IDE GXtest discovery wiped cached tests after transient errors and `nexus-ide.runTest` refused undiscovered suites or reported all-skipped runs as failures.** `GxTestController` now tracks discovery outcome per refresh (`ok`, `partial`, `failed`, `cancelled`), preserves the last valid test tree on total failure and previously discovered items for any failing type during partial refreshes, and exposes `ensureDiscovered` to share in-flight refreshes and retry automatically when the last pass did not complete cleanly. `nexus-ide.runTest` now triggers cancellable on-demand discovery before dispatching suite or single-test runs, offers a Retry action on discovery failure instead of warning to open an object or falling back prematurely, retains the legacy `genexus_test` fallback only after clean discovery for non-discovered named objects, and routes all notifications through a shared summary reporter that reports all-skipped and zero-test runs as non-error warnings.
 - **`genexus_structure action=update_visual` reported a removal as saved and left the member in the Transaction.** An attribute or sub-level left out of the payload is now removed, and only with `payload.allowRemoval=true`: without it the write is refused (`RemovalRequiresConfirmation`, the same as for SDTs) and `dryRun` lists what would go. The Nexus IDE Structure panel sends it when you delete a row. When the SDK refuses a removal, the answer carries its error and `persisted: false`.
 
 ### Internal

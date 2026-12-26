@@ -21,6 +21,14 @@ const MAX_DISCOVERY_PAGES_PER_TYPE = 50;
 const TEST_EXECUTION_TIMEOUT_MS = 630000;
 
 export type GxTestResultStatus = "passed" | "failed" | "errored" | "skipped";
+export type GxTestDiscoveryStatus = "ok" | "partial" | "failed" | "cancelled";
+
+export interface GxTestDiscoveryResult {
+  status: GxTestDiscoveryStatus;
+  failedTypes: string[];
+  discoveredCount: number;
+  errorMessage?: string;
+}
 
 export interface GxStructuredTestResult {
   name: string;
@@ -269,9 +277,11 @@ export class GxTestController implements vscode.Disposable {
 
   private readonly _metadata = new WeakMap<vscode.TestItem, GxTestItemMetadata>();
   private readonly _testItemsByName = new Map<string, vscode.TestItem>();
+  private readonly _discoveredByType = new Map<string, GxDiscoveredTestObject[]>();
   private readonly _ambiguousNames = new Set<string>();
   private readonly _disposables: vscode.Disposable[] = [];
-  private _discoveryInFlight?: Promise<void>;
+  private _discoveryInFlight?: Promise<GxTestDiscoveryResult>;
+  private _lastDiscoveryResult?: GxTestDiscoveryResult;
   private _hasDiscovered = false;
 
   constructor(
@@ -314,6 +324,10 @@ export class GxTestController implements vscode.Disposable {
     return this._hasDiscovered;
   }
 
+  public get lastDiscoveryResult(): GxTestDiscoveryResult | undefined {
+    return this._lastDiscoveryResult;
+  }
+
   public getMetadata(item: vscode.TestItem): GxTestItemMetadata | undefined {
     return this._metadata.get(item);
   }
@@ -329,32 +343,97 @@ export class GxTestController implements vscode.Disposable {
     return Array.from(this._testItemsByName.values());
   }
 
-  public async refresh(token?: vscode.CancellationToken): Promise<void> {
+  public async ensureDiscovered(
+    token?: vscode.CancellationToken,
+  ): Promise<GxTestDiscoveryResult> {
     if (this._discoveryInFlight) {
-      return this._discoveryInFlight;
+      return this.waitWithCancellation(this._discoveryInFlight, token);
+    }
+    if (this._hasDiscovered && this._lastDiscoveryResult?.status === "ok") {
+      return this._lastDiscoveryResult;
+    }
+    return this.refresh(token);
+  }
+
+  public async refresh(
+    token?: vscode.CancellationToken,
+  ): Promise<GxTestDiscoveryResult> {
+    if (this._discoveryInFlight) {
+      return this.waitWithCancellation(this._discoveryInFlight, token);
     }
 
     const discoveryTask = this.discoverTests(token).finally(() => {
       this._discoveryInFlight = undefined;
     });
     this._discoveryInFlight = discoveryTask;
-    return discoveryTask;
+    return this.waitWithCancellation(discoveryTask, token);
   }
 
-  private async discoverTests(token?: vscode.CancellationToken): Promise<void> {
+  private waitWithCancellation(
+    promise: Promise<GxTestDiscoveryResult>,
+    token?: vscode.CancellationToken,
+  ): Promise<GxTestDiscoveryResult> {
+    if (!token) {
+      return promise;
+    }
+    if (token.isCancellationRequested) {
+      return Promise.resolve({
+        status: "cancelled",
+        failedTypes: [],
+        discoveredCount: this._testItemsByName.size,
+      });
+    }
+    return new Promise<GxTestDiscoveryResult>((resolve, reject) => {
+      const subscription = token.onCancellationRequested(() => {
+        subscription.dispose();
+        resolve({
+          status: "cancelled",
+          failedTypes: [],
+          discoveredCount: this._testItemsByName.size,
+        });
+      });
+      promise.then(
+        (result) => {
+          subscription.dispose();
+          resolve(result);
+        },
+        (err) => {
+          subscription.dispose();
+          reject(err);
+        },
+      );
+    });
+  }
+
+  private async discoverTests(
+    token?: vscode.CancellationToken,
+  ): Promise<GxTestDiscoveryResult> {
     const testTypes = this.options?.testTypes ?? GX_TEST_TYPES;
-    const discovered: GxDiscoveredTestObject[] = [];
-    const seenKeys = new Set<string>();
+    const nextByType = new Map<string, GxDiscoveredTestObject[]>();
+    const failedTypes: string[] = [];
+    let firstErrorMessage: string | undefined;
 
     for (const typeFilter of testTypes) {
       if (token?.isCancellationRequested) {
-        return;
+        return {
+          status: "cancelled",
+          failedTypes,
+          discoveredCount: this._testItemsByName.size,
+        };
       }
 
+      const typeDiscovered: GxDiscoveredTestObject[] = [];
+      const typeSeenKeys = new Set<string>();
+      let typeFailed = false;
       let offset = 0;
+
       for (let page = 0; page < MAX_DISCOVERY_PAGES_PER_TYPE; page++) {
         if (token?.isCancellationRequested) {
-          return;
+          return {
+            status: "cancelled",
+            failedTypes,
+            discoveredCount: this._testItemsByName.size,
+          };
         }
 
         let entries: any[];
@@ -366,9 +445,21 @@ export class GxTestController implements vscode.Disposable {
           );
         } catch (err) {
           if (isAbortError(err) || token?.isCancellationRequested) {
-            return;
+            return {
+              status: "cancelled",
+              failedTypes,
+              discoveredCount: this._testItemsByName.size,
+            };
           }
           Logger.warn(`[Nexus IDE] Test discovery failed for type ${typeFilter}: ${err}`);
+          typeFailed = true;
+          failedTypes.push(typeFilter);
+          if (!firstErrorMessage) {
+            firstErrorMessage = formatMcpErrorMessage(
+              `GXtest discovery failed for ${typeFilter}`,
+              err,
+            );
+          }
           break;
         }
 
@@ -387,12 +478,12 @@ export class GxTestController implements vscode.Disposable {
               : typeFilter;
           const guid = typeof entry?.guid === "string" ? entry.guid.trim() : undefined;
           const dedupeKey = (guid || `${type}:${name}`).toLowerCase();
-          if (seenKeys.has(dedupeKey)) {
+          if (typeSeenKeys.has(dedupeKey)) {
             continue;
           }
-          seenKeys.add(dedupeKey);
+          typeSeenKeys.add(dedupeKey);
 
-          discovered.push({
+          typeDiscovered.push({
             name,
             type,
             folderPath: extractFolderSegments(entry),
@@ -411,14 +502,69 @@ export class GxTestController implements vscode.Disposable {
           break;
         }
       }
+
+      if (typeFailed) {
+        const previousForType = this._discoveredByType.get(typeFilter);
+        if (previousForType) {
+          nextByType.set(typeFilter, previousForType);
+        }
+      } else {
+        nextByType.set(typeFilter, typeDiscovered);
+      }
     }
 
     if (token?.isCancellationRequested) {
-      return;
+      return {
+        status: "cancelled",
+        failedTypes,
+        discoveredCount: this._testItemsByName.size,
+      };
     }
 
-    this.rebuildTree(discovered);
-    this._hasDiscovered = true;
+    if (testTypes.length > 0 && failedTypes.length === testTypes.length) {
+      this._hasDiscovered = false;
+      this._lastDiscoveryResult = {
+        status: "failed",
+        failedTypes,
+        discoveredCount: this._testItemsByName.size,
+        errorMessage: firstErrorMessage,
+      };
+      return this._lastDiscoveryResult;
+    }
+
+    const merged: GxDiscoveredTestObject[] = [];
+    const seenKeys = new Set<string>();
+    for (const typeFilter of testTypes) {
+      const items = nextByType.get(typeFilter) ?? [];
+      this._discoveredByType.set(typeFilter, items);
+      for (const obj of items) {
+        const dedupeKey = (obj.guid || `${obj.type}:${obj.name}`).toLowerCase();
+        if (seenKeys.has(dedupeKey)) {
+          continue;
+        }
+        seenKeys.add(dedupeKey);
+        merged.push(obj);
+      }
+    }
+
+    this.rebuildTree(merged);
+    if (failedTypes.length > 0) {
+      this._hasDiscovered = false;
+      this._lastDiscoveryResult = {
+        status: "partial",
+        failedTypes,
+        discoveredCount: this._testItemsByName.size,
+        errorMessage: firstErrorMessage,
+      };
+    } else {
+      this._hasDiscovered = true;
+      this._lastDiscoveryResult = {
+        status: "ok",
+        failedTypes: [],
+        discoveredCount: this._testItemsByName.size,
+      };
+    }
+    return this._lastDiscoveryResult;
   }
 
   private rebuildTree(objects: readonly GxDiscoveredTestObject[]): void {
@@ -503,9 +649,21 @@ export class GxTestController implements vscode.Disposable {
   public async runTestByName(
     name: string,
     outputChannel?: vscode.OutputChannel,
+    token?: vscode.CancellationToken,
+    skipDiscovery = false,
   ): Promise<GxTestRunSummary | undefined> {
-    if (!this._hasDiscovered) {
-      await this.refresh();
+    if (!skipDiscovery) {
+      await this.ensureDiscovered(token);
+      if (token?.isCancellationRequested) {
+        return {
+          total: 0,
+          passed: 0,
+          failed: 0,
+          errored: 0,
+          skipped: 0,
+          cancelled: true,
+        };
+      }
     }
     const item = this.findTestItemByName(name);
     if (!item) {
@@ -513,9 +671,12 @@ export class GxTestController implements vscode.Disposable {
     }
 
     const request = new vscode.TestRunRequest([item], undefined, this.runProfile);
+    if (token) {
+      return this.executeRunRequest(request, token, outputChannel, true);
+    }
     const cts = new vscode.CancellationTokenSource();
     try {
-      return await this.executeRunRequest(request, cts.token, outputChannel);
+      return await this.executeRunRequest(request, cts.token, outputChannel, true);
     } finally {
       cts.dispose();
     }
@@ -523,14 +684,29 @@ export class GxTestController implements vscode.Disposable {
 
   public async runAllTests(
     outputChannel?: vscode.OutputChannel,
+    token?: vscode.CancellationToken,
+    skipDiscovery = false,
   ): Promise<GxTestRunSummary> {
-    if (!this._hasDiscovered) {
-      await this.refresh();
+    if (!skipDiscovery) {
+      await this.ensureDiscovered(token);
+      if (token?.isCancellationRequested) {
+        return {
+          total: 0,
+          passed: 0,
+          failed: 0,
+          errored: 0,
+          skipped: 0,
+          cancelled: true,
+        };
+      }
     }
     const request = new vscode.TestRunRequest(undefined, undefined, this.runProfile);
+    if (token) {
+      return this.executeRunRequest(request, token, outputChannel, true);
+    }
     const cts = new vscode.CancellationTokenSource();
     try {
-      return await this.executeRunRequest(request, cts.token, outputChannel);
+      return await this.executeRunRequest(request, cts.token, outputChannel, true);
     } finally {
       cts.dispose();
     }
@@ -540,9 +716,20 @@ export class GxTestController implements vscode.Disposable {
     request: vscode.TestRunRequest,
     token: vscode.CancellationToken,
     outputChannel?: vscode.OutputChannel,
+    skipDiscovery = false,
   ): Promise<GxTestRunSummary> {
-    if (!request.include && !this._hasDiscovered && this.controller.items.size === 0) {
-      await this.refresh(token);
+    if (!skipDiscovery && !request.include && !this._hasDiscovered) {
+      await this.ensureDiscovered(token);
+      if (token.isCancellationRequested) {
+        return {
+          total: 0,
+          passed: 0,
+          failed: 0,
+          errored: 0,
+          skipped: 0,
+          cancelled: true,
+        };
+      }
     }
 
     const selectedTests = this.collectLeafTests(request);
@@ -810,5 +997,6 @@ export class GxTestController implements vscode.Disposable {
       disposable.dispose();
     }
     this._testItemsByName.clear();
+    this._discoveredByType.clear();
   }
 }
