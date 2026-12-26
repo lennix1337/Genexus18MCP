@@ -177,6 +177,13 @@ namespace GxMcp.Worker.Services
                         ["implicitLifecycleActions"] = new JArray()
                     });
 
+                // Same contract as the SDT writer: leaving a member out only removes it when asked to.
+                var removals = new JArray(previewDiff.Where(x => x["change"]?.ToString() == "removed"));
+                if (removals.Count > 0 && json["allowRemoval"]?.ToObject<bool>() != true)
+                    return Models.McpResponse.Err(code: "RemovalRequiresConfirmation",
+                        message: "Replacement omits existing Transaction members. Pass allowRemoval=true only after reviewing the dryRun removals.",
+                        target: targetName, extra: new JObject { ["persisted"] = false, ["diff"] = removals });
+
                 TransactionSnapshot snapshot;
                 try { snapshot = CaptureTransactionSnapshot(trn); }
                 catch (Exception ex)
@@ -2111,7 +2118,7 @@ namespace GxMcp.Worker.Services
                 string path = d["path"]?.ToString() ?? "?";
                 JToken persisted = d["persisted"];
                 string wanted = d["requested"] is JObject ? "member" : d["requested"]?.ToString();
-                if (d["requested"]?.Type == JTokenType.Null)
+                if (d["change"]?.ToString() == "removed")
                     return path + " (not requested, still present after save)";
                 return persisted == null || persisted.Type == JTokenType.Null
                     ? path + " (requested " + wanted + ", not found after save)"
@@ -2141,9 +2148,10 @@ namespace GxMcp.Worker.Services
                     foreach (JToken item in CompareRequestedStructure(requestedChildren, actual["children"] as JArray, itemPath + "/children")) diff.Add(item);
             }
             // A member left out of the request is a removal: still being there is a difference too.
+            // Same entry shape as SdtStructurePlan.Diff.
             var names = new HashSet<string>((requested ?? new JArray()).OfType<JObject>().Select(x => x["name"]?.ToString()), StringComparer.OrdinalIgnoreCase);
             foreach (JObject left in (persisted ?? new JArray()).OfType<JObject>().Where(x => !names.Contains(x["name"]?.ToString())))
-                diff.Add(new JObject { ["path"] = path + "/" + left["name"], ["requested"] = JValue.CreateNull(), ["persisted"] = left.DeepClone() });
+                diff.Add(new JObject { ["path"] = path + "/" + left["name"], ["change"] = "removed", ["before"] = left.DeepClone() });
             return diff;
         }
 

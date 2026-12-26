@@ -11,7 +11,7 @@
 
 ### Fixed
 
-- **`genexus_structure action=update_visual` reported a removal as saved and left the member in the Transaction.** An attribute or sub-level left out of the payload is now removed; when the SDK refuses, the answer carries its error and `persisted: false`, and a member that is still there after the save counts as a difference.
+- **`genexus_structure action=update_visual` reported a removal as saved and left the member in the Transaction.** An attribute or sub-level left out of the payload is now removed, and only with `payload.allowRemoval=true`: without it the write is refused (`RemovalRequiresConfirmation`, the same as for SDTs) and `dryRun` lists what would go. The Nexus IDE Structure panel sends it when you delete a row. When the SDK refuses a removal, the answer carries its error and `persisted: false`.
 
 ### Internal
 
