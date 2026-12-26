@@ -57,7 +57,8 @@ namespace GxMcp.Gateway.Tests
                 null,
                 Array.Empty<string>(),
                 out _,
-                out _));
+                out var emptyErr));
+            Assert.Contains("name or a non-empty targets", emptyErr);
         }
 
         [Fact]

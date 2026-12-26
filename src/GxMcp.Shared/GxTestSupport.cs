@@ -133,7 +133,7 @@ namespace GxMcp.Shared
             if (list.Count == 0)
             {
                 normalized = Array.Empty<string>();
-                error = "target contains characters outside the allowed set (letters, digits, '_', '.', ',', ';', ' ', '-').";
+                error = "no test was given: pass name or a non-empty targets array.";
                 return false;
             }
 

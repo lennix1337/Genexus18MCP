@@ -2080,7 +2080,7 @@
     },
     {
       "name": "genexus_test",
-      "description": "Execute native GeneXus tests (GXtest). Full guidance: genexus://kb/tool-help/genexus_test",
+      "description": "Execute native GeneXus tests (GXtest). Requires name or targets. Full guidance: genexus://kb/tool-help/genexus_test",
       "inputSchema": {
         "type": "object",
         "properties": {
