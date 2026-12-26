@@ -7,6 +7,18 @@
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Internal
+
+## v4.11.0 - 2026-12-25
+
+
+
+### Added
+
 - **Nexus IDE Structure and Indexes panels opened empty.** Both panels, and the Transaction field suggestions, read the `genexus_structure` response envelope as the payload. A save after adding a row to the empty Structure panel added that row to the Transaction. The panels now read `result`, and show an error without a save button for a failed or unrecognized read.
 - **Nexus IDE GeneXus `indentationRules` and local `OnTypeFormattingEditProvider`.** Added `indentationRules` (`increaseIndentPattern` and `decreaseIndentPattern`) to `src/nexus-ide/language-configuration.json` for case-insensitive GeneXus control-flow openers, closers, and mid-block clauses (`Event`, `Sub`, `For Each`, `For`, `If`, `Else`, `Do Case`, `Do While`, `Case`, `Otherwise`, `New`, `When None`, `When Duplicate`, and their corresponding `End*` closers while excluding `for(` and `new(` calls). Extended `GxFormatProvider` (`src/nexus-ide/src/formatProvider.ts`) to implement `vscode.OnTypeFormattingEditProvider` using `GxBlockScanner` (`OPEN_PATTERNS`, `CLOSE_PATTERNS`, `createGxScannerState`, `scanGxLine`) to compute local block depth and emit minimal leading-whitespace `vscode.TextEdit` replacements on `"\n"` without invoking remote MCP `formatCode`, respecting `options.insertSpaces`, `options.tabSize`, `vscode.CancellationToken`, comments, string literals, and depth-zero clamping. Registered the shared `GxFormatProvider` instance via `vscode.languages.registerOnTypeFormattingEditProvider("genexus", formatProvider, "\n")` in `ProviderManager.register()`.
 - **Nexus IDE client-side `DocumentSemanticTokensProvider` and `DocumentRangeSemanticTokensProvider` with cached KB metadata.** Added `GxSemanticTokensProvider` (`src/nexus-ide/src/semanticTokensProvider.ts`) and registered both full-document and range semantic token providers for `genexus` in `ProviderManager.register()` with automatic disposal. Defines `GX_SEMANTIC_TOKENS_LEGEND` covering standard VS Code token types (`parameter`, `variable`, `property`, `method`, `function`, `class`, `namespace`, `enumMember`), custom GeneXus token types (`attribute`, `kbObject`, `subroutine`), and modifiers (`declaration`, `readonly`, `defaultLibrary`). Reuses `scanGxLine` (`GxBlockScanner.ts`) for 1:1 comment/string-safe column offsets, `parseNamedBlock` (`symbolProvider.ts`) for `Sub`/`Event` declarations and `Do` subroutine calls, `getObjectVariables`/`resolveVariableMembers` (`gxMemberResolver.ts`) with a 30s TTL cache for SDT/BC property-vs-method disambiguation, and `resolveNativeSignature` (`inlayHintsProvider.ts`, with `Trim`/`LTrim`/`RTrim` added to `gxNativeFunctions.ts`) for built-in GeneXus functions. Extended `GxCacheManager` with a bounded LRU + TTL KB symbol cache invalidated on `commitWrite` and `onDidInvalidateSignatures` that refreshes asynchronously via bounded `listObjects` calls and fires `onDidChangeSemanticTokens`. Declared `semanticTokenTypes`, `semanticTokenScopes`, and `[genexus]` `configurationDefaults` in `src/nexus-ide/package.json` and enabled `"semanticHighlighting": true` with `"semanticTokenColors"` in both `genexus-classic.json` and `genexus-dark.json`.
