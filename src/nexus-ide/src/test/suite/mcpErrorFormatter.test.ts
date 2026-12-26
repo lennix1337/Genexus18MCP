@@ -1,5 +1,11 @@
 import * as assert from "assert";
-import { formatMcpErrorMessage, extractMcpError } from "../../utils/McpErrorFormatter";
+import {
+  GxMcpToolError,
+  extractMcpError,
+  formatMcpErrorMessage,
+  hasMcpError,
+  throwIfMcpError,
+} from "../../utils/McpErrorFormatter";
 import { isMcpSuccessResponse } from "../../utils/McpResponseStatus";
 
 suite("MCP error formatter and response status", () => {
@@ -81,5 +87,110 @@ suite("MCP error formatter and response status", () => {
     );
     assert.strictEqual(isMcpSuccessResponse({ status: "Success", ok: false }), false);
     assert.strictEqual(isMcpSuccessResponse({ status: "Success", success: false }), false);
+  });
+
+  test("GxMcpToolError preserves structured payload and extractMcpError reads it directly without JSON parsing", () => {
+    const canonicalError = {
+      status: "error",
+      target: "Procedure:CalcTotal",
+      part: "Source",
+      error: {
+        code: "SyntaxError",
+        message: "Unexpected token 'EndIf'.",
+        hint: "Check matching If/EndIf blocks.",
+      },
+    };
+
+    const toolError = new GxMcpToolError(canonicalError, "Save failed");
+    assert.ok(toolError instanceof Error);
+    assert.ok(toolError instanceof GxMcpToolError);
+    assert.strictEqual(toolError.name, "GxMcpToolError");
+    assert.strictEqual(toolError.message, "Unexpected token 'EndIf'.");
+    assert.strictEqual(toolError.rawResult, canonicalError);
+
+    const extracted = extractMcpError(toolError);
+    assert.strictEqual(extracted, toolError.payload);
+    assert.strictEqual(extracted.code, "SyntaxError");
+    assert.strictEqual(extracted.error, "Unexpected token 'EndIf'.");
+    assert.strictEqual(extracted.hint, "Check matching If/EndIf blocks.");
+    assert.strictEqual(extracted.target, "Procedure:CalcTotal");
+    assert.strictEqual(extracted.part, "Source");
+
+    const formatted = formatMcpErrorMessage("Save Error:", toolError);
+    assert.ok(formatted.includes("Unexpected token 'EndIf'."));
+    assert.ok(formatted.includes("Hint: Check matching If/EndIf blocks."));
+    assert.ok(formatted.includes("Object: Procedure:CalcTotal"));
+    assert.ok(formatted.includes("Part: Source"));
+    assert.ok(!formatted.includes("[object Object]"));
+    assert.ok(!formatted.includes('{"'));
+
+    const fallbackError = new GxMcpToolError({ status: "Error" }, "Save failed");
+    assert.strictEqual(fallbackError.message, "Save failed");
+    assert.strictEqual(formatMcpErrorMessage("Save Error:", fallbackError), "Save Error: | Save failed");
+
+    const unknownOutcome = new GxMcpToolError({ code: "outcome_unknown", status: "error" });
+    assert.strictEqual(unknownOutcome.message, "Operation outcome is unknown");
+    assert.match(
+      formatMcpErrorMessage("Save Error:", unknownOutcome),
+      /Operation outcome is unknown.*Inspect the operation before retrying/,
+    );
+  });
+
+  test("hasMcpError and throwIfMcpError detect string, nested object, isError, and case-insensitive status errors", () => {
+    assert.strictEqual(hasMcpError(null), false);
+    assert.strictEqual(hasMcpError(undefined), false);
+    assert.strictEqual(hasMcpError("error"), false);
+    assert.strictEqual(hasMcpError([]), false);
+    assert.strictEqual(hasMcpError({ status: "ok", results: [] }), false);
+    assert.strictEqual(hasMcpError({ status: "Success", error: "" }), false);
+    assert.strictEqual(hasMcpError({ status: "ok", error: "   " }), false);
+    assert.strictEqual(hasMcpError({ status: "ok", error: null }), false);
+    assert.strictEqual(hasMcpError({ status: "ok", error: false }), false);
+
+    assert.strictEqual(hasMcpError({ error: "Legacy failure" }), true);
+    assert.strictEqual(
+      hasMcpError({
+        status: "error",
+        error: { code: "Locked", message: "KB is locked", hint: "Close GeneXus IDE" },
+      }),
+      true,
+    );
+    assert.strictEqual(hasMcpError({ isError: true }), true);
+    assert.strictEqual(hasMcpError({ status: "error" }), true);
+    assert.strictEqual(hasMcpError({ status: "Error" }), true);
+    assert.strictEqual(hasMcpError({ status: " ERROR " }), true);
+
+    assert.doesNotThrow(() => throwIfMcpError({ status: "ok", results: [] }));
+    assert.doesNotThrow(() => throwIfMcpError([]));
+    assert.doesNotThrow(() => throwIfMcpError(null));
+
+    assert.throws(
+      () => throwIfMcpError({ error: "Legacy failure" }),
+      (err: unknown) =>
+        err instanceof GxMcpToolError &&
+        err.message === "Legacy failure" &&
+        err.payload.error === "Legacy failure",
+    );
+
+    assert.throws(
+      () =>
+        throwIfMcpError({
+          status: "error",
+          error: { code: "Locked", message: "KB is locked", hint: "Close GeneXus IDE" },
+        }),
+      (err: unknown) =>
+        err instanceof GxMcpToolError &&
+        err.message === "KB is locked" &&
+        err.payload.code === "Locked" &&
+        err.payload.hint === "Close GeneXus IDE",
+    );
+
+    assert.throws(
+      () => throwIfMcpError({ isError: true }, "Gateway write failed"),
+      (err: unknown) =>
+        err instanceof GxMcpToolError &&
+        err.message === "Gateway write failed" &&
+        err.payload.error === "Gateway write failed",
+    );
   });
 });

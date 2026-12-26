@@ -8,6 +8,7 @@ import { IndexView } from "../../webviews/IndexView";
 import { LayoutView } from "../../webviews/LayoutView";
 import { PropertiesView } from "../../webviews/PropertiesView";
 import { StructureView } from "../../webviews/StructureView";
+import { unwrapMcpResponsePayload } from "../../utils/McpResponseEnvelope";
 import { isRetryMessage, retryableErrorPage } from "../../utils/webviewHtml";
 
 const CSP_SOURCE = "vscode-webview://test";
@@ -596,5 +597,368 @@ suite("Webviews - shared retryable error states and MCP formatting", function ()
     } finally {
       (vscode.window as any).showErrorMessage = originalShowError;
     }
+  });
+
+  test("unwrapMcpResponsePayload unwraps canonical envelopes, preserves legacy bare payloads, and rejects errors or truncated responses", () => {
+    assert.deepStrictEqual(
+      unwrapMcpResponsePayload({ status: "ok", code: "GraphGenerated", result: { mermaid: "graph TD; A-->B;" } }),
+      { mermaid: "graph TD; A-->B;" },
+    );
+    assert.deepStrictEqual(
+      unwrapMcpResponsePayload({ status: "Success", result: { history: [] } }),
+      { history: [] },
+    );
+    assert.deepStrictEqual(
+      unwrapMcpResponsePayload({ properties: [{ name: "Name", value: "Customer" }] }),
+      { properties: [{ name: "Name", value: "Customer" }] },
+    );
+
+    assert.strictEqual(
+      unwrapMcpResponsePayload({ status: "error", error: { code: "NotFound", message: "Object not found" } }),
+      undefined,
+    );
+    assert.strictEqual(
+      unwrapMcpResponsePayload({ status: "ok", isError: true, result: { mermaid: "graph TD;" } }),
+      undefined,
+    );
+    assert.strictEqual(
+      unwrapMcpResponsePayload({ status: "ok", isTruncated: true, result: { mermaid: "graph TD;" } }),
+      undefined,
+    );
+    assert.strictEqual(
+      unwrapMcpResponsePayload({ status: "ok", result: { mermaid: "graph TD;", isTruncated: true } }),
+      undefined,
+    );
+    assert.strictEqual(
+      unwrapMcpResponsePayload({ status: "ok", result: null }),
+      undefined,
+    );
+    assert.strictEqual(
+      unwrapMcpResponsePayload({ status: "ok", result: ["not-an-object"] }),
+      undefined,
+    );
+    assert.strictEqual(
+      unwrapMcpResponsePayload({ status: "partial", result: { history: [] } }),
+      undefined,
+    );
+    assert.strictEqual(
+      unwrapMcpResponsePayload({ error: "Legacy failure", target: "Customer" }),
+      undefined,
+    );
+    assert.strictEqual(
+      unwrapMcpResponsePayload({ isError: true, mermaid: "graph TD;" }),
+      undefined,
+    );
+    assert.strictEqual(
+      unwrapMcpResponsePayload({ isTruncated: true, properties: [] }),
+      undefined,
+    );
+    assert.strictEqual(unwrapMcpResponsePayload(null), undefined);
+    assert.strictEqual(unwrapMcpResponsePayload("raw text"), undefined);
+    assert.strictEqual(unwrapMcpResponsePayload([]), undefined);
+  });
+
+  test("DiagramView unwraps canonical envelopes, supports legacy payloads, and formats canonical error envelopes", async () => {
+    const extensionUri = vscode.Uri.joinPath(vscode.Uri.file(__dirname), "..", "..", "..");
+
+    // Canonical McpResponse.Ok envelope
+    await withMockWebviewPanel(async (handle) => {
+      const provider = {
+        callMcpTool: async () => ({
+          status: "ok",
+          code: "GraphGenerated",
+          result: {
+            mermaid: "graph TD;\n  Customer[\"Customer\"]\n  Customer --> Invoice",
+            nodes: 2,
+            edges: 1,
+          },
+        }),
+      } as unknown as GxFileSystemProvider;
+
+      await DiagramView.show({ gxName: "Customer" } as GxTreeItem, provider, extensionUri);
+      assert.ok(handle.panel.webview.html.includes('id="diagram-text-summary"'), "expected DiagramView to render canonical mermaid payload");
+      assert.ok(handle.panel.webview.html.includes("Customer --&gt; Invoice") || handle.panel.webview.html.includes("Customer --> Invoice"), "expected mermaid content in rendered DiagramView");
+    });
+
+    // Canonical error envelope
+    await withMockWebviewPanel(async (handle) => {
+      const provider = {
+        callMcpTool: async () => ({
+          status: "error",
+          target: "Customer",
+          error: {
+            code: "ArtifactPathRejected",
+            message: "Artifact path is not writable",
+            hint: "Configure a writable artifact root.",
+          },
+        }),
+      } as unknown as GxFileSystemProvider;
+
+      await DiagramView.show({ gxName: "Customer" } as GxTreeItem, provider, extensionUri);
+      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retryable error page on canonical error envelope");
+      assert.ok(
+        handle.panel.webview.html.includes("Diagram Error: | Artifact path is not writable | Hint: Configure a writable artifact root. | Object: Customer"),
+        `unexpected error HTML: ${handle.panel.webview.html}`,
+      );
+    });
+
+    // Canonical ok envelope omitting mermaid
+    await withMockWebviewPanel(async (handle) => {
+      const provider = {
+        callMcpTool: async () => ({
+          status: "ok",
+          code: "GraphGenerated",
+          result: { nodes: 0, edges: 0 },
+        }),
+      } as unknown as GxFileSystemProvider;
+
+      await DiagramView.show({ gxName: "Customer" } as GxTreeItem, provider, extensionUri);
+      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retryable error page when mermaid is omitted");
+    });
+  });
+
+  test("HistoryView unwraps canonical envelopes for list and get_source diffs, supports legacy payloads, and formats canonical error envelopes", async () => {
+    const uri = vscode.Uri.parse("gxkb18:/Procedure/MyProc.prc.gx");
+    const encodedSource = Buffer.from("msg('hello from rev 2')", "utf8").toString("base64");
+
+    // Canonical list + canonical get_source + canonical get_source error
+    await withMockWebviewPanel(async (handle) => {
+      const updatedSources: Array<{ uri: vscode.Uri; content: string }> = [];
+      const diffCalls: unknown[][] = [];
+      const shownErrors: string[] = [];
+      const originalExecuteCommand = vscode.commands.executeCommand;
+      const originalShowError = vscode.window.showErrorMessage;
+      (vscode.commands as any).executeCommand = async (cmd: string, ...args: unknown[]) => {
+        if (cmd === "vscode.diff") {
+          diffCalls.push(args);
+          return undefined;
+        }
+        return originalExecuteCommand(cmd, ...args);
+      };
+      (vscode.window as any).showErrorMessage = async (msg: string) => {
+        shownErrors.push(msg);
+        return undefined;
+      };
+
+      try {
+        const provider = {
+          callMcpTool: async (_tool: string, args: any) => {
+            if (args.action === "list") {
+              return {
+                status: "ok",
+                target: "MyProc",
+                code: "RevisionList",
+                result: {
+                  history: [
+                    { version: 1, date: "2026-12-20", user: "alice", comment: "Initial" },
+                    { version: 2, date: "2026-12-21", user: "bob", comment: "Fix" },
+                  ],
+                },
+              };
+            }
+            if (args.action === "get_source" && args.versionId === 2) {
+              return {
+                status: "ok",
+                target: "MyProc",
+                code: "VersionSourceRead",
+                result: {
+                  source: encodedSource,
+                  isBase64: true,
+                  versionId: 2,
+                },
+              };
+            }
+            if (args.action === "get_source" && args.versionId === 1) {
+              return {
+                source: Buffer.from("msg('legacy rev 1')", "utf8").toString("base64"),
+              };
+            }
+            return {
+              status: "error",
+              target: "MyProc",
+              error: {
+                code: "RevisionNotFound",
+                message: "Revision #99 not found",
+                hint: "Refresh history and try again.",
+              },
+            };
+          },
+        } as unknown as GxFileSystemProvider;
+        const historyProvider = {
+          clear() {},
+          update(historyUri: vscode.Uri, content: string) {
+            updatedSources.push({ uri: historyUri, content });
+          },
+        };
+
+        await HistoryView.show(uri, provider, historyProvider);
+        assert.ok(handle.panel.webview.html.includes("Revision History: MyProc"), "expected HistoryView table on canonical envelope");
+        assert.ok(handle.panel.webview.html.includes("#2") && handle.panel.webview.html.includes("bob"), "expected revision rows rendered from result.history");
+
+        await handle.emitMessage({ command: "viewDiff", versionId: 2, objName: "MyProc" });
+        assert.strictEqual(updatedSources.length, 1);
+        assert.strictEqual(updatedSources[0].content, "msg('hello from rev 2')");
+        assert.strictEqual(diffCalls.length, 1);
+
+        // Legacy bare get_source payload still works
+        await handle.emitMessage({ command: "viewDiff", versionId: 1, objName: "MyProc" });
+        assert.strictEqual(updatedSources.length, 2);
+        assert.strictEqual(updatedSources[1].content, "msg('legacy rev 1')");
+        assert.strictEqual(diffCalls.length, 2);
+
+        // Canonical error envelope on get_source shows formatted error toast
+        await handle.emitMessage({ command: "viewDiff", versionId: 99, objName: "MyProc" });
+        assert.strictEqual(shownErrors.length, 1);
+        assert.ok(
+          shownErrors[0].includes("History Error: | Revision #99 not found | Hint: Refresh history and try again. | Object: MyProc"),
+          `unexpected diff error toast: ${shownErrors[0]}`,
+        );
+      } finally {
+        (vscode.commands as any).executeCommand = originalExecuteCommand;
+        (vscode.window as any).showErrorMessage = originalShowError;
+      }
+    });
+
+    // Canonical error envelope on list
+    await withMockWebviewPanel(async (handle) => {
+      const provider = {
+        callMcpTool: async () => ({
+          status: "error",
+          target: "MyProc",
+          error: {
+            code: "HistoryUnavailable",
+            message: "KB history store is offline",
+          },
+        }),
+      } as unknown as GxFileSystemProvider;
+
+      await HistoryView.show(uri, provider, { clear() {}, update() {} });
+      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retryable error page on canonical HistoryView error");
+      assert.ok(
+        handle.panel.webview.html.includes("History Error: | KB history store is offline | Object: MyProc"),
+        "expected formatted canonical error message in HistoryView",
+      );
+    });
+  });
+
+  test("PropertiesView unwraps canonical envelopes, rejects missing properties or error envelopes, and validates set outcomes with isMcpSuccessResponse", async () => {
+    // Canonical get + canonical set success + canonical set error
+    await withMockWebviewPanel(async (handle) => {
+      const shownErrors: string[] = [];
+      const originalShowError = vscode.window.showErrorMessage;
+      (vscode.window as any).showErrorMessage = async (msg: string) => {
+        shownErrors.push(msg);
+        return undefined;
+      };
+
+      try {
+        let setCalls = 0;
+        const provider = {
+          callMcpTool: async (_tool: string, args: any) => {
+            if (args.action === "get") {
+              return {
+                status: "ok",
+                target: "Transaction:Customer",
+                code: "PropertiesRead",
+                result: {
+                  properties: [
+                    { name: "Description", value: "Customer" },
+                    { name: "ExposeNamespace", value: "True", options: ["True", "False"] },
+                  ],
+                },
+              };
+            }
+            if (args.action === "set") {
+              setCalls++;
+              if (setCalls === 1) {
+                return {
+                  status: "ok",
+                  target: "Transaction:Customer",
+                  code: "PropertyApplied",
+                  result: { property: args.propertyName, value: args.value },
+                };
+              }
+              return {
+                status: "error",
+                target: "Transaction:Customer",
+                error: {
+                  code: "ReadOnlyProperty",
+                  message: "Property Description is read-only",
+                  hint: "Unlock the object first.",
+                },
+              };
+            }
+            return undefined;
+          },
+        } as unknown as GxFileSystemProvider;
+
+        await PropertiesView.show("Transaction:Customer", null, provider);
+        const updateMsg = handle.postedMessages.find((m: any) => m.type === "update") as any;
+        assert.ok(updateMsg, "expected update message on canonical PropertiesView get");
+        assert.strictEqual(updateMsg.properties.length, 2);
+        assert.strictEqual(updateMsg.properties[0].name, "Description");
+
+        // Save success on canonical { status: "ok" }
+        await handle.emitMessage({ command: "setProperty", name: "Description", value: "Clients" });
+        const saveSuccess = handle.postedMessages.find((m: any) => m.type === "saveSuccess") as any;
+        assert.ok(saveSuccess, "expected saveSuccess on canonical ok response");
+        assert.strictEqual(saveSuccess.name, "Description");
+        assert.strictEqual(saveSuccess.value, "Clients");
+
+        // Save failure on canonical { status: "error", error: {...} }
+        await handle.emitMessage({ command: "setProperty", name: "Description", value: "Invalid" });
+        const saveError = handle.postedMessages.find((m: any) => m.type === "saveError") as any;
+        assert.ok(saveError, "expected saveError on canonical error response");
+        assert.strictEqual(saveError.name, "Description");
+        assert.ok(
+          saveError.message.includes("Failed to set property: | Property Description is read-only | Hint: Unlock the object first. | Object: Transaction:Customer"),
+          `unexpected saveError message: ${saveError.message}`,
+        );
+        assert.strictEqual(shownErrors.length, 1);
+      } finally {
+        (vscode.window as any).showErrorMessage = originalShowError;
+      }
+    });
+
+    // Missing properties field on { status: "ok", result: {} } renders retryable error page instead of empty list
+    await withMockWebviewPanel(async (handle) => {
+      const provider = {
+        callMcpTool: async () => ({
+          status: "ok",
+          target: "Transaction:Customer",
+          code: "PropertiesRead",
+          result: {},
+        }),
+      } as unknown as GxFileSystemProvider;
+
+      await PropertiesView.show("Transaction:Customer", null, provider);
+      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retryable error page when properties array is missing");
+      assert.strictEqual(
+        handle.postedMessages.some((m: any) => m.type === "update"),
+        false,
+        "must not post empty update when properties field is missing",
+      );
+    });
+
+    // Canonical error envelope on get renders retryable error page
+    await withMockWebviewPanel(async (handle) => {
+      const provider = {
+        callMcpTool: async () => ({
+          status: "error",
+          target: "Transaction:Customer",
+          error: {
+            code: "ObjectNotFound",
+            message: "Transaction Customer not found",
+          },
+        }),
+      } as unknown as GxFileSystemProvider;
+
+      await PropertiesView.show("Transaction:Customer", null, provider);
+      assert.ok(handle.panel.webview.html.includes('id="btn-retry"'), "expected retryable error page on canonical PropertiesView error");
+      assert.ok(
+        handle.panel.webview.html.includes("Properties Error: | Transaction Customer not found | Object: Transaction:Customer"),
+        "expected formatted canonical error message in PropertiesView",
+      );
+    });
   });
 });

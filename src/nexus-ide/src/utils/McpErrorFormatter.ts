@@ -1,4 +1,4 @@
-type McpErrorPayload = {
+export type McpErrorPayload = {
   code?: string;
   error?: string;
   message?: string;
@@ -97,9 +97,75 @@ function tryParseErrorMessage(message: string): McpErrorPayload {
   return { error: normalized };
 }
 
+export class GxMcpToolError extends Error {
+  public readonly payload: McpErrorPayload;
+  public readonly rawResult: unknown;
+
+  constructor(rawResult: unknown, fallbackMessage = "MCP tool failed") {
+    const extracted = extractMcpError(rawResult);
+    const message =
+      extracted.error ||
+      extracted.message ||
+      (extracted.code === "outcome_unknown"
+        ? "Operation outcome is unknown"
+        : fallbackMessage);
+    super(message);
+    this.name = "GxMcpToolError";
+    this.payload =
+      extracted.error === undefined &&
+      extracted.message === undefined &&
+      extracted.code !== "outcome_unknown"
+        ? { ...extracted, error: message }
+        : extracted;
+    this.rawResult = rawResult;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+export function hasMcpError(result: unknown): boolean {
+  if (!result || typeof result !== "object" || Array.isArray(result)) {
+    return false;
+  }
+
+  const candidate = result as Record<string, unknown>;
+  if (candidate.isError === true) {
+    return true;
+  }
+
+  if (
+    typeof candidate.status === "string" &&
+    candidate.status.trim().toLowerCase() === "error"
+  ) {
+    return true;
+  }
+
+  if (typeof candidate.error === "string") {
+    return candidate.error.trim().length > 0;
+  }
+
+  return (
+    candidate.error !== undefined &&
+    candidate.error !== null &&
+    candidate.error !== false
+  );
+}
+
+export function throwIfMcpError(
+  result: unknown,
+  fallbackMessage?: string,
+): void {
+  if (hasMcpError(result)) {
+    throw new GxMcpToolError(result, fallbackMessage);
+  }
+}
+
 export function extractMcpError(rawError: unknown): McpErrorPayload {
   if (rawError === null || rawError === undefined) {
     return {};
+  }
+
+  if (rawError instanceof GxMcpToolError) {
+    return rawError.payload;
   }
 
   if (rawError instanceof Error) {

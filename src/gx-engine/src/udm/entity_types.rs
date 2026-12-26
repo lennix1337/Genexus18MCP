@@ -186,6 +186,12 @@ impl EntityTypeResolver {
         ids
     }
 
+    /// Every served top-level object entity type id of this Knowledge Base, sorted. Excludes part
+    /// and SDT node types so targeted `ModelEntityVersion` queries transfer only served objects.
+    pub fn served_object_type_ids(&self) -> Vec<i32> {
+        self.objects_by_id.keys().copied().collect()
+    }
+
     /// The entity type id this Knowledge Base uses for an object kind.
     pub fn object_type_id(&self, kind: ObjectKind) -> Result<i32, String> {
         self.object_ids.get(&kind).copied().ok_or_else(|| {
@@ -282,6 +288,7 @@ mod tests {
         ])
         .expect("resolver");
         assert_eq!(resolver.served_type_ids(), vec![38, 81, 201]);
+        assert_eq!(resolver.served_object_type_ids(), vec![38]);
     }
 
     #[test]

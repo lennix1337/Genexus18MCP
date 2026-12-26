@@ -15,7 +15,12 @@ import {
 } from "./gxFileSystem";
 import { GxUriParser, MirrorIndexEntry } from "./utils/GxUriParser";
 import { GxGatewayClient } from "./infra/GxGatewayClient";
-import { extractMcpError, formatMcpErrorMessage } from "./utils/McpErrorFormatter";
+import {
+  extractMcpError,
+  formatMcpErrorMessage,
+  hasMcpError,
+  throwIfMcpError,
+} from "./utils/McpErrorFormatter";
 import { ROOT_PARENT_NAME } from "./constants";
 import {
   CancellationInput,
@@ -1038,17 +1043,7 @@ export class GxShadowService {
     }
 
     if (response && typeof response === "object") {
-      if (typeof response.error === "string" && response.error.length > 0) {
-        throw new Error(response.error);
-      }
-      if (
-        typeof response.status === "string" &&
-        response.status.toLowerCase() === "error" &&
-        typeof response.message === "string" &&
-        response.message.length > 0
-      ) {
-        throw new Error(response.message);
-      }
+      throwIfMcpError(response);
 
       return {
         results: Array.isArray(response.results) ? response.results : [],
@@ -2159,7 +2154,7 @@ export class GxShadowService {
           },
           90000,
         );
-        return !response?.error && response?.status !== "Error";
+        return !hasMcpError(response);
       }
     }
 
@@ -2222,9 +2217,7 @@ export class GxShadowService {
           120000,
         );
 
-        if (response?.error || response?.status === "Error") {
-          throw new Error(response?.error || "Gateway write failed");
-        }
+        throwIfMcpError(response, "Gateway write failed");
       }
 
       this._fileContentCache.set(filePath, content);

@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
+import { unwrapMcpResponsePayload } from "../utils/McpResponseEnvelope";
+import { isMcpSuccessResponse } from "../utils/McpResponseStatus";
 import { escapeHtml } from "../utils/htmlEscape";
 import {
   accessibleControlsCss,
@@ -81,8 +83,9 @@ export class PropertiesView {
         if (this.activeSessionId !== sessionId || this.currentPanel !== panel) {
           return;
         }
-        if (result && !result.error) {
-          const properties: unknown[] = Array.isArray(result.properties) ? result.properties : [];
+        const payload = unwrapMcpResponsePayload(result);
+        if (payload && Array.isArray(payload.properties)) {
+          const properties: unknown[] = payload.properties;
           const nextKnown = new Set<string>();
           for (const p of properties) {
             const n = (p as { name?: unknown } | null)?.name;
@@ -132,8 +135,8 @@ export class PropertiesView {
         if (this.activeSessionId !== sessionId || this.currentPanel !== panel) {
           return;
         }
-        if (setResult?.error || setResult?.status === "Error") {
-          throw setResult;
+        if (!isMcpSuccessResponse(setResult)) {
+          throw setResult || new Error("Property update failed.");
         }
         panel.webview.postMessage({
             type: "saveSuccess",

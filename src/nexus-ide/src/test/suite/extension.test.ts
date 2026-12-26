@@ -5,7 +5,8 @@ import { createRequire } from "module";
 import * as os from "os";
 import * as path from "path";
 import { GxFileSystemProvider } from "../../gxFileSystem";
-import { hasUsableSearchIndex } from "../../extension";
+import { hasUsableSearchIndex, readIndexStatus } from "../../extension";
+import { GxMcpToolError } from "../../utils/McpErrorFormatter";
 import { GxShadowService } from "../../gxShadowService";
 import { GxTreeProvider } from "../../gxTreeProvider";
 import { GxUriParser } from "../../utils/GxUriParser";
@@ -714,5 +715,33 @@ suite("Nexus IDE Extension Test Suite", () => {
       GxUriParser.configureShadowRoot(undefined);
       GxUriParser.clearMirrorIndex();
     }
+  });
+
+  test("readIndexStatus throws GxMcpToolError on structured and legacy error payloads", async () => {
+    const provider = new GxFileSystemProvider();
+
+    (provider as any).callMcpTool = async () => ({
+      status: "error",
+      error: {
+        code: "WorkerOffline",
+        message: "Worker process is not running.",
+        hint: "Restart the MCP backend.",
+      },
+    });
+
+    await assert.rejects(
+      () => readIndexStatus(provider),
+      (err: unknown) =>
+        err instanceof GxMcpToolError &&
+        err.message === "Worker process is not running." &&
+        err.payload.hint === "Restart the MCP backend.",
+    );
+
+    (provider as any).callMcpTool = async () => ({ error: "Legacy lifecycle error" });
+    await assert.rejects(
+      () => readIndexStatus(provider),
+      (err: unknown) =>
+        err instanceof GxMcpToolError && err.message === "Legacy lifecycle error",
+    );
   });
 });

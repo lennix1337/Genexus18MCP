@@ -249,6 +249,7 @@ jobs:
         run: npm run package
 
       - name: Verify Nexus IDE VSIX was produced
+        id: vsix
         shell: pwsh
         run: |
           $expected = (Get-Content -LiteralPath src/nexus-ide/package.json -Raw | ConvertFrom-Json).version
@@ -257,6 +258,12 @@ jobs:
           if ($vsix[0].Name -ne "nexus-ide-$expected.vsix") {
             throw "Packaged '$($vsix[0].Name)' but package.json version is '$expected'."
           }
+          "path=$($vsix[0].FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Verify Nexus IDE VSIX contents
+        env:
+          NEXUS_VSIX: ${{ steps.vsix.outputs.path }}
+        run: node --test scripts/nexus-package.test.js
 
   rust:
     name: rust (gxwire)
@@ -268,24 +275,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
 
-      - name: Identify Rust toolchain
-        id: rust
-        shell: pwsh
-        run: |
-          $version = rustc --version
-          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain is unavailable.' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
-      - name: Cache gxwire dependencies and build outputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache gxwire Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git/db
-            src/gxwire/target
-          key: gxwire-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('src/gxwire/Cargo.lock', 'src/gxwire/Cargo.toml', 'src/gxwire/**/*.rs', 'src/gxwire/**/build.rs', '**/.cargo/config*') }}
-          restore-keys: |
-            gxwire-${{ runner.os }}-${{ steps.rust.outputs.version }}-
+          workspaces: src/gxwire -> target
+          cache-bin: false
 
       # One native command per step: a pwsh step's exit code is the last native command's, so
       # a failure followed by a success would pass. scripts/tests/test-ci-workflow-policy.ps1 enforces this.
@@ -321,24 +315,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
 
-      - name: Identify Rust toolchain
-        id: rust
-        shell: pwsh
-        run: |
-          $version = rustc --version
-          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain is unavailable.' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-
-      - name: Cache gx-engine dependencies and build outputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache gx-engine Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git/db
-            src/gx-engine/target
-          key: gx-engine-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('src/gx-engine/Cargo.lock', 'src/gx-engine/Cargo.toml', 'src/gx-engine/**/*.rs', 'src/gx-engine/**/build.rs', '**/.cargo/config*') }}
-          restore-keys: |
-            gx-engine-${{ runner.os }}-${{ steps.rust.outputs.version }}-
+          workspaces: src/gx-engine -> target
+          cache-bin: false
 
       # One native command per step: see the gxwire job.
       - name: Lint gx-engine

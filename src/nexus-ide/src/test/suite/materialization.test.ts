@@ -13,6 +13,7 @@ import {
   GxShadowService,
 } from "../../gxShadowService";
 import { GxUriParser } from "../../utils/GxUriParser";
+import { GxMcpToolError } from "../../utils/McpErrorFormatter";
 import { isAbortError } from "../../utils/cancellation";
 
 function makeTempDir(prefix: string): string {
@@ -725,6 +726,101 @@ suite("Bulk full-KB catalog materialization & bounded fallback", () => {
       assert.ok(
         createdGxCount < totalObjects,
         `expected mid-materialization abort to stop before creating all ${totalObjects} files, created ${createdGxCount}`,
+      );
+    } finally {
+      cleanupTempDir(tempRoot);
+    }
+  });
+
+  test("syncToKB formats canonical McpResponse.Err with message, hint, object, and file path without [object Object]", async () => {
+    const tempRoot = makeTempDir("nexus-ide-shadow-sync-err-");
+    const filePath = path.join(tempRoot, "CalcOrder.gx");
+    fs.writeFileSync(filePath, "Msg('hello')", "utf8");
+    fs.writeFileSync(
+      path.join(tempRoot, ".gx_index.json"),
+      JSON.stringify([
+        {
+          type: "Procedure",
+          name: "CalcOrder",
+          part: "Source",
+          path: "CalcOrder.gx",
+        },
+      ]),
+      "utf8",
+    );
+
+    const shownErrors: string[] = [];
+    const origShowError = vscode.window.showErrorMessage;
+    (vscode.window as any).showErrorMessage = async (msg: string) => {
+      shownErrors.push(msg);
+      return undefined;
+    };
+
+    try {
+      GxUriParser.configureShadowRoot(tempRoot);
+      GxUriParser.loadMirrorIndex(tempRoot);
+      const shadowService = new GxShadowService("http://127.0.0.1:1", tempRoot);
+      (shadowService as any)._gateway = {
+        callMcpTool: async () => ({
+          status: "error",
+          target: "Procedure:CalcOrder",
+          error: {
+            code: "SaveRejected",
+            message: "Object is checked out by another user.",
+            hint: "Release the lock or use Force Save.",
+          },
+        }),
+      };
+
+      await shadowService.syncToKB(filePath);
+
+      assert.strictEqual(shownErrors.length, 1);
+      assert.ok(shownErrors[0].includes("Object is checked out by another user."));
+      assert.ok(shownErrors[0].includes("Hint: Release the lock or use Force Save."));
+      assert.ok(shownErrors[0].includes("Object: Procedure:CalcOrder"));
+      assert.ok(shownErrors[0].includes(`File: ${filePath}`));
+      assert.ok(!shownErrors[0].includes("[object Object]"));
+    } finally {
+      (vscode.window as any).showErrorMessage = origShowError;
+      cleanupTempDir(tempRoot);
+    }
+  });
+
+  test("normalizeCatalogPage throws GxMcpToolError on structured and legacy error responses", () => {
+    const tempRoot = makeTempDir("nexus-ide-catalog-err-");
+    try {
+      const shadowService = new GxShadowService("http://127.0.0.1:1", tempRoot);
+
+      assert.throws(
+        () =>
+          (shadowService as any).normalizeCatalogPage({
+            status: "error",
+            error: {
+              code: "IndexUnavailable",
+              message: "Catalog index unavailable.",
+              hint: "Rebuild the KB index.",
+            },
+          }),
+        (err: unknown) =>
+          err instanceof GxMcpToolError &&
+          err.message === "Catalog index unavailable." &&
+          err.payload.hint === "Rebuild the KB index.",
+      );
+
+      assert.throws(
+        () => (shadowService as any).normalizeCatalogPage({ error: "Legacy catalog failure" }),
+        (err: unknown) =>
+          err instanceof GxMcpToolError && err.message === "Legacy catalog failure",
+      );
+
+      assert.throws(
+        () =>
+          (shadowService as any).normalizeCatalogPage({
+            status: "error",
+            message: "Top-level catalog failure",
+          }),
+        (err: unknown) =>
+          err instanceof GxMcpToolError && err.message === "Top-level catalog failure",
       );
     } finally {
       cleanupTempDir(tempRoot);

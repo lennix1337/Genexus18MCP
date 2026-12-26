@@ -6,11 +6,10 @@ use super::UdmClient;
 use super::live_rows::{decode_nvarchar, nvarchar_hex_columns, parse_live_int, parse_live_rows};
 use crate::catalog::ObjectKind;
 use crate::udm::ModelEntityVersionRecord;
-use crate::udm::reader::{ObjectRow, UdmReader};
+use crate::udm::reader::ObjectRow;
 use crate::udm::version_scope::{ActiveVersion, ScopeUse, select_design_model};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 /// Holder chains deeper than this are refused rather than walked further.
 const MAX_MODULE_DEPTH: usize = 64;
@@ -76,8 +75,23 @@ impl UdmClient {
             let model = select_design_model(&view.model_topology()?, active, ScopeUse::Read)
                 .map_err(|refusal| refusal.0)?;
             let client = view.clone().with_design_model_id(model);
-            let rows = UdmReader::new(Arc::new(client.clone())).list_objects()?;
-            let row = select_object_of_kind(&rows, &client.get_active_objects(model)?, kind, name)?;
+            let resolver = client.entity_type_resolver()?;
+            let entities = client.get_active_objects_by_name(model, name)?;
+            let rows: Vec<ObjectRow> = entities
+                .iter()
+                .filter_map(|record| {
+                    resolver
+                        .object_kind(record.entity_type_id)
+                        .map(|object_kind| ObjectRow {
+                            name: record.name.clone(),
+                            kind: object_kind,
+                            entity_type_id: record.entity_type_id,
+                            entity_id: record.entity_id,
+                            entity_version_id: record.entity_version_id,
+                        })
+                })
+                .collect();
+            let row = select_object_of_kind(&rows, &entities, kind, name)?;
             let metadata = client
                 .get_object_read_metadata(
                     model,
@@ -550,6 +564,118 @@ mod tests {
             client
                 .procedure_inspect_minimal(None, "AddDeviceGroups")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn live_inspect_runs_one_name_scoped_query_and_refuses_cross_type_collisions() {
+        use crate::udm::connection::{AuthMode, KbConnectionInfo};
+        use crate::udm::mock::InMemoryDatabase;
+        use std::sync::{Arc, Mutex};
+
+        let utf16_hex = |text: &str| -> (usize, String) {
+            let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+            (bytes.len(), hex)
+        };
+        let entity_type_rows: String = InMemoryDatabase::new()
+            .entity_types
+            .into_iter()
+            .map(|et| format!("{}\t{}\t{}\r\n", et.entity_type_id, et.name, et.namespace))
+            .collect();
+        let (desc_len, desc_hex) = utf16_hex("Sample procedure");
+        let (root_len, root_hex) = utf16_hex("Root Module");
+        let (user_len, user_hex) = utf16_hex("GeneXus");
+        let (part_len, part_hex) = utf16_hex("Rules");
+
+        let make_client = |mev_by_name_rows: String| {
+            let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let captured_hook = Arc::clone(&captured);
+            let et_rows = entity_type_rows.clone();
+            let desc_hex = desc_hex.clone();
+            let root_hex = root_hex.clone();
+            let user_hex = user_hex.clone();
+            let part_hex = part_hex.clone();
+            let client = UdmClient::from_connection_info(KbConnectionInfo {
+                server_instance: "(LocalDB)\\GxEngineInspectTest".to_string(),
+                db_name: "gx_engine_inspect_test".to_string(),
+                auth_mode: AuthMode::Integrated,
+                create_db_in_kb_folder: None,
+                directory: None,
+                data_file: None,
+                log_file: None,
+                host_name: None,
+                detach_on_close: None,
+            })
+            .with_live_sql_hook(move |sql| {
+                captured_hook.lock().expect("lock").push(sql.to_string());
+                if sql.contains("FROM UdmModel") {
+                    Ok("1\t0\t13\t3C50726F706572746965732F3E\r\n".to_string())
+                } else if sql.contains("FROM EntityType") {
+                    Ok(et_rows.clone())
+                } else if sql.contains("FROM ModelEntityVersion WHERE ModelId = 1 AND LOWER(ModelEntityVersionName) = N'adddevicegroups'") {
+                    Ok(mev_by_name_rows.clone())
+                } else if sql.contains("FROM ModelEntityVersion m JOIN Entity e") {
+                    Ok(
+                        "83a55789-716f-4c13-a03c-215b167050e8\t12\t1\tafa47377-41d5-4ae8-9755-6f53150aa361\tPRESENT\tRoot Module\tPRESENT\t2026-01-01T00:00:00\t2026-01-01T00:00:00\r\n"
+                            .to_string(),
+                    )
+                } else if sql.contains("FROM ModelEntityVersion m JOIN EntityVersion v") {
+                    Ok(format!(
+                        "3\t3\t{desc_len}\t{desc_hex}\t{desc_len}\t{desc_hex}\t12\t1\r\n"
+                    ))
+                } else if sql.contains("FROM ModelEntityVersion m JOIN EntityType t") {
+                    Ok(format!("12\t1\t{root_len}\t{root_hex}\t0\t0\r\n"))
+                } else if sql.contains("Udm.Types.User") {
+                    Ok(format!("3\t{user_len}\t{user_hex}\r\n"))
+                } else if sql.contains("FROM EntityVersionComposition c JOIN EntityType t") {
+                    Ok(format!("{part_len}\t{part_hex}\t0\t\r\n"))
+                } else {
+                    Err(format!("unexpected or unfiltered SQL in inspect hook: {sql}"))
+                }
+            });
+            (client, captured)
+        };
+
+        // Happy path: single name-scoped ModelEntityVersion query, zero unfiltered scans.
+        let (client, captured) = make_client("38\t10\t1\tAddDeviceGroups\r\n".to_string());
+        let inspected = client
+            .procedure_inspect_minimal(None, "AddDeviceGroups")
+            .expect("inspect");
+        assert_eq!(inspected.name, "AddDeviceGroups");
+        assert_eq!(inspected.entity_id, 10);
+        assert_eq!(inspected.path, "Root Module/AddDeviceGroups");
+        assert_eq!(inspected.available_parts, vec!["Rules", "Source"]);
+
+        let queries = captured.lock().unwrap();
+        let name_scoped = queries
+            .iter()
+            .filter(|sql| {
+                sql.contains(
+                    "FROM ModelEntityVersion WHERE ModelId = 1 AND LOWER(ModelEntityVersionName)",
+                )
+            })
+            .count();
+        assert_eq!(
+            name_scoped, 1,
+            "expected exactly 1 name-scoped ModelEntityVersion query"
+        );
+        assert!(
+            !queries
+                .iter()
+                .any(|sql| sql.ends_with("FROM ModelEntityVersion WHERE ModelId = 1")),
+            "must never run an unfiltered ModelEntityVersion scan: {queries:#?}"
+        );
+
+        // Collision path: another entity of a different type (e.g. Transaction 43) shares the name.
+        let (collision_client, _) =
+            make_client("38\t10\t1\tAddDeviceGroups\r\n43\t20\t1\tadddevicegroups\r\n".to_string());
+        let err = collision_client
+            .procedure_inspect_minimal(None, "AddDeviceGroups")
+            .unwrap_err();
+        assert!(
+            err.contains("another model entity shares the requested name"),
+            "{err}"
         );
     }
 }

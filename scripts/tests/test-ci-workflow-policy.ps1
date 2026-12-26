@@ -713,6 +713,129 @@ $chainedGxEngineTdsTest = $ci -replace '(?m)^        run: (cargo nextest run --m
 Assert-Policy ($chainedGxEngineTdsTest -ne $ci) 'mutation setup: gx-engine tds nextest was not chained.'
 Assert-Policy (-not (Test-GxEngineTdsSteps $chainedGxEngineTdsTest)) 'chaining another command into the gx-engine tds nextest step escaped the CI policy guard.'
 
+function Test-NexusVsixContentVerification([string]$Workflow) {
+    $block = Get-JobBlock $Workflow 'toolchain'
+    if ($null -eq $block) { return $false }
+    $steps = @(Get-WorkflowSteps $block)
+    $packageIndex = -1
+    $verifyIndices = @()
+    for ($i = 0; $i -lt $steps.Count; $i++) {
+        $step = $steps[$i]
+        $lines = @(Get-StepRunLines $step)
+        if ($step -match '(?m)^name:\s*Nexus IDE package\s*$' -and $lines -contains 'npm run package') {
+            $packageIndex = $i
+        }
+        if ($step -match '(?m)^        (if|continue-on-error):') { continue }
+        if ($step -notmatch '(?ms)^        env:\r?\n(?:          [^\r\n]+\r?\n)*          NEXUS_VSIX:\s*\S+') { continue }
+        if ($lines.Count -eq 1 -and $lines[0] -eq 'node --test scripts/nexus-package.test.js') {
+            $verifyIndices += $i
+        }
+    }
+    return $packageIndex -ge 0 -and $verifyIndices.Count -eq 1 -and $verifyIndices[0] -gt $packageIndex
+}
+
+Assert-Policy (Test-NexusVsixContentVerification $ci) 'the toolchain lane must run scripts/nexus-package.test.js with NEXUS_VSIX set as an unconditional standalone step after Nexus IDE package.'
+$withoutVsixContentCheck = $ci -replace '(?m)^        run: node --test scripts/nexus-package\.test\.js\s*$', '        run: Write-Host skipped'
+Assert-Policy ($withoutVsixContentCheck -ne $ci) 'mutation setup: Nexus IDE VSIX content verification step was not removed.'
+Assert-Policy (-not (Test-NexusVsixContentVerification $withoutVsixContentCheck)) 'removing the Nexus IDE VSIX content verification step escaped the CI policy guard.'
+$gatedVsixContentCheck = $ci -replace '(?m)^(      - name: Verify Nexus IDE VSIX contents\r?\n)(        env:)', "`${1}        if: false`n`${2}"
+Assert-Policy ($gatedVsixContentCheck -ne $ci) 'mutation setup: Nexus IDE VSIX content verification step was not gated.'
+Assert-Policy (-not (Test-NexusVsixContentVerification $gatedVsixContentCheck)) 'gating the Nexus IDE VSIX content verification step escaped the CI policy guard.'
+$withoutNexusVsixEnv = $ci -replace '(?m)^          NEXUS_VSIX:[^\r\n]*\r?\n', ''
+Assert-Policy ($withoutNexusVsixEnv -ne $ci) 'mutation setup: NEXUS_VSIX env var was not dropped.'
+Assert-Policy (-not (Test-NexusVsixContentVerification $withoutNexusVsixEnv)) 'dropping NEXUS_VSIX from the VSIX content verification step escaped the CI policy guard.'
+$chainedVsixContentCheck = $ci -replace '(?m)^        run: (node --test scripts/nexus-package\.test\.js)\s*$', "        run: |`n          `$1`n          Write-Host done"
+Assert-Policy ($chainedVsixContentCheck -ne $ci) 'mutation setup: Nexus IDE VSIX content verification step was not chained.'
+Assert-Policy (-not (Test-NexusVsixContentVerification $chainedVsixContentCheck)) 'chaining another command into the Nexus IDE VSIX content verification step escaped the CI policy guard.'
+
+# Both Rust lanes must use SHA-pinned Swatinem/rust-cache with explicit workspace
+# paths and cache-bin: false, and must not cache unpruned target/ directories or
+# hash **/*.rs with raw actions/cache.
+function Test-RustCachePolicy([string]$Workflow) {
+    $errors = @()
+    $expectedWorkspaces = [ordered]@{
+        'rust'        = 'src/gxwire -> target'
+        'rust-engine' = 'src/gx-engine -> target'
+    }
+    foreach ($job in $expectedWorkspaces.Keys) {
+        $block = Get-JobBlock $Workflow $job
+        if ($null -eq $block) { $errors += "job $job is missing"; continue }
+        $expectedWorkspace = $expectedWorkspaces[$job]
+        $steps = @(Get-WorkflowSteps $block)
+        $rustCacheSteps = @($steps | Where-Object { $_ -match '(?m)^        uses:\s*Swatinem/rust-cache@' })
+        if ($rustCacheSteps.Count -ne 1) {
+            $errors += "$job must define exactly one Swatinem/rust-cache step (found $($rustCacheSteps.Count))"
+        } else {
+            $step = $rustCacheSteps[0]
+            $usesMatch = [regex]::Match($step, '(?m)^        uses:\s*Swatinem/rust-cache@(?<ref>[^\s#]+)\s*(?:#.*)?$')
+            if (-not $usesMatch.Success -or $usesMatch.Groups['ref'].Value -notmatch '^[0-9a-f]{40}$') {
+                $foundRef = if ($usesMatch.Success) { $usesMatch.Groups['ref'].Value } else { '<missing>' }
+                $errors += "$job must pin Swatinem/rust-cache to a 40-character commit SHA (found '$foundRef')"
+            }
+            if ($step -match '(?m)^        (if|continue-on-error):') {
+                $errors += "$job Swatinem/rust-cache step must run unconditionally"
+            }
+            if ($step -notmatch "(?m)^          workspaces:\s*$([regex]::Escape($expectedWorkspace))\s*(?:#.*)?$") {
+                $errors += "$job Swatinem/rust-cache step must declare workspaces: $expectedWorkspace"
+            }
+            if ($step -notmatch '(?m)^          cache-bin:\s*false\s*(?:#.*)?$') {
+                $errors += "$job Swatinem/rust-cache step must set cache-bin: false"
+            }
+        }
+        foreach ($step in $steps) {
+            if ($step -notmatch '(?m)^        uses:\s*actions/cache@') { continue }
+            $uncommented = ($step -split '\r?\n' | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+            if ($uncommented -match '(?m)^\s*[^\r\n]*(?:/|\\|^)target/?\s*$') {
+                $errors += "$job must not cache target/ with actions/cache"
+            }
+            if ($uncommented -match '\*\*/\*\.rs') {
+                $errors += "$job must not hash **/*.rs with actions/cache"
+            }
+        }
+    }
+    return $errors
+}
+
+Assert-Policy (@(Test-RustCachePolicy $ci).Count -eq 0) ('Rust cache policy: ' + (@(Test-RustCachePolicy $ci) -join '; '))
+
+# Mutations: removing Swatinem/rust-cache, using a floating tag, omitting workspaces or cache-bin,
+# gating the step, or restoring actions/cache with target/ or **/*.rs keys must fail.
+$withoutRustCache = $ci -replace '(?ms)^      - name: Cache [^\r\n]*Rust dependencies\r?\n(?:        [^\r\n]*\r?\n)+', ''
+Assert-Policy ($withoutRustCache -ne $ci) 'mutation setup: Swatinem/rust-cache steps were not removed.'
+Assert-Policy (@(Test-RustCachePolicy $withoutRustCache | Where-Object { $_ -like '*must define exactly one Swatinem/rust-cache step*' }).Count -eq 2) 'removing Swatinem/rust-cache was not detected.'
+
+$floatingRustCacheTag = $ci -replace 'Swatinem/rust-cache@[0-9a-f]{40}', 'Swatinem/rust-cache@v2'
+Assert-Policy ($floatingRustCacheTag -ne $ci) 'mutation setup: Swatinem/rust-cache SHA was not replaced with a floating tag.'
+Assert-Policy (@(Test-RustCachePolicy $floatingRustCacheTag | Where-Object { $_ -like '*40-character commit SHA*' }).Count -eq 2) 'a floating Swatinem/rust-cache tag was not detected.'
+
+$withoutWorkspaces = $ci -replace '(?m)^          workspaces: [^\r\n]*\r?\n', ''
+Assert-Policy ($withoutWorkspaces -ne $ci) 'mutation setup: workspaces input was not removed.'
+Assert-Policy (@(Test-RustCachePolicy $withoutWorkspaces | Where-Object { $_ -like '*must declare workspaces:*' }).Count -eq 2) 'omitting workspaces from Swatinem/rust-cache was not detected.'
+
+$withoutCacheBin = $ci -replace '(?m)^          cache-bin: false\r?\n', ''
+Assert-Policy ($withoutCacheBin -ne $ci) 'mutation setup: cache-bin: false was not removed.'
+Assert-Policy (@(Test-RustCachePolicy $withoutCacheBin | Where-Object { $_ -like '*must set cache-bin: false*' }).Count -eq 2) 'omitting cache-bin: false from Swatinem/rust-cache was not detected.'
+
+$gatedRustCache = $ci -replace '(?m)^(      - name: Cache [^\r\n]*Rust dependencies\r?\n)(        uses: Swatinem/rust-cache@)', "`${1}        if: false`n`${2}"
+Assert-Policy ($gatedRustCache -ne $ci) 'mutation setup: Swatinem/rust-cache steps were not gated.'
+Assert-Policy (@(Test-RustCachePolicy $gatedRustCache | Where-Object { $_ -like '*must run unconditionally*' }).Count -eq 2) 'gating Swatinem/rust-cache was not detected.'
+
+$restoredRawCache = $ci -replace '(?m)^(      - name: Check gxwire formatting\r?\n)', @"
+      - name: Cache gxwire dependencies and build outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            src/gxwire/target
+          key: gxwire-`${{ runner.os }}-`${{ hashFiles('src/gxwire/**/*.rs') }}
+
+`$1
+"@
+Assert-Policy ($restoredRawCache -ne $ci) 'mutation setup: raw actions/cache step was not injected.'
+$restoredRawCacheErrors = @(Test-RustCachePolicy $restoredRawCache)
+Assert-Policy (@($restoredRawCacheErrors | Where-Object { $_ -like '*must not cache target/ with actions/cache*' }).Count -eq 1) 'caching target/ with actions/cache was not detected.'
+Assert-Policy (@($restoredRawCacheErrors | Where-Object { $_ -like '*must not hash **/*.rs with actions/cache*' }).Count -eq 1) 'hashing **/*.rs with actions/cache was not detected.'
+
 # ---- CI time budget ---------------------------------------------------------
 # CI wall time is a budget (CODING_STANDARDS.md, CI time budget). Every job declares a
 # ceiling, and each test lane enforces a per-test limit, so a slow or hung test fails
