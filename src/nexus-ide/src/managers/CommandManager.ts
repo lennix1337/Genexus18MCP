@@ -1,6 +1,7 @@
 import * as path from "path";
 import * as vscode from "vscode";
 import { GxFileSystemProvider, TYPE_SUFFIX } from "../gxFileSystem";
+import { GxShadowService } from "../gxShadowService";
 import { GxTreeProvider, GxTreeItem } from "../gxTreeProvider";
 import { GxDiagnosticProvider } from "../diagnosticProvider";
 import { ContextManager } from "./ContextManager";
@@ -21,6 +22,7 @@ import { resolveGatewayHttpPort } from "../utils/GatewayConfig";
 import { GxUriParser } from "../utils/GxUriParser";
 import { Logger } from "../utils/Logger";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
+import { isMcpSuccessResponse } from "../utils/McpResponseStatus";
 import { GxReferenceProvider } from "../referenceProvider";
 import {
   AUTO_FIX_PREVIEW_SCHEME,
@@ -97,6 +99,7 @@ export class CommandManager {
     private readonly refreshDiscoverySnapshot?: (
       options?: RefreshDiscoveryOptions,
     ) => Promise<DiscoverySnapshot | null>,
+    private readonly shadowService?: GxShadowService,
   ) {
     this.autoFixPreviewProvider =
       autoFixPreviewProvider ?? new AiAutoFixPreviewProvider();
@@ -159,7 +162,10 @@ export class CommandManager {
       hasErrorField ||
       statusIndicatesFailure
     ) {
-      if (typeof payload.error === "string" && payload.error.trim().length > 0) {
+      if (
+        (typeof payload.error === "string" && payload.error.trim().length > 0) ||
+        (payload.error && typeof payload.error === "object")
+      ) {
         return formatMcpErrorMessage(prefix, payload);
       }
       const detail =
@@ -614,7 +620,7 @@ export class CommandManager {
                 },
                 60000,
               );
-              if (result && result.status === "Success") {
+              if (isMcpSuccessResponse(result)) {
                 vscode.window.showInformationMessage(
                   `${selectedType} '${name}' created!`,
                 );
@@ -624,11 +630,13 @@ export class CommandManager {
                 this.treeProvider.refresh();
               } else {
                 vscode.window.showErrorMessage(
-                  `Failed to create object: ${result?.error || "Unknown error"}`,
+                  formatMcpErrorMessage("Failed to create object:", result),
                 );
               }
             } catch (e) {
-              vscode.window.showErrorMessage(`Error creating object: ${e}`);
+              vscode.window.showErrorMessage(
+                formatMcpErrorMessage("Error creating object:", e),
+              );
             }
           },
         );
@@ -667,7 +675,7 @@ export class CommandManager {
                 },
                 300000,
               );
-              if (result && result.status === "Success") {
+              if (isMcpSuccessResponse(result)) {
                 vscode.window.showInformationMessage(
                   `Attribute renamed successfully!`,
                 );
@@ -675,11 +683,13 @@ export class CommandManager {
                 this.treeProvider.refresh();
               } else {
                 vscode.window.showErrorMessage(
-                  `Failed to rename: ${result?.error || "Unknown error"}`,
+                  formatMcpErrorMessage("Failed to rename:", result),
                 );
               }
             } catch (e) {
-              vscode.window.showErrorMessage(`Error renaming attribute: ${e}`);
+              vscode.window.showErrorMessage(
+                formatMcpErrorMessage("Error renaming attribute:", e),
+              );
             }
           },
         );
@@ -710,17 +720,19 @@ export class CommandManager {
                   },
                   60000,
                 );
-                if (result && result.status === "Success") {
+                if (isMcpSuccessResponse(result)) {
                   vscode.window.showInformationMessage(
                     `Variable &${varName} created successfully.`,
                   );
                 } else {
                   vscode.window.showErrorMessage(
-                    `Failed to create variable: ${result.error || JSON.stringify(result)}`,
+                    formatMcpErrorMessage("Failed to create variable:", result),
                   );
                 }
               } catch (e) {
-                vscode.window.showErrorMessage(`Error: ${e}`);
+                vscode.window.showErrorMessage(
+                  formatMcpErrorMessage("Error creating variable:", e),
+                );
               }
             },
           );
@@ -1075,12 +1087,7 @@ export class CommandManager {
                   },
                   300000,
                 );
-                if (
-                  result &&
-                  !result.isError &&
-                  !result.error &&
-                  result.status === "Success"
-                ) {
+                if (isMcpSuccessResponse(result)) {
                   outputChannel.appendLine(
                     this.stringifyGatewayResult(result.output || result.message) ||
                       "Test passed!",
@@ -1209,19 +1216,12 @@ export class CommandManager {
                   300000,
                 );
 
-                if (
-                  result &&
-                  !result.isError &&
-                  !result.error &&
-                  result.status === "Success"
-                ) {
+                if (isMcpSuccessResponse(result)) {
                   vscode.window.showInformationMessage(
                     `Procedure '${procName}' created and call injected!`,
                   );
                   await vscode.commands.executeCommand("nexus-ide.refreshTree");
-                  await vscode.commands.executeCommand(
-                    "workbench.action.files.save",
-                  );
+                  await this.refreshExtractedEditors(sourceName, activeDoc);
                 } else {
                   const errorMsg =
                     this.getGatewayFailureMessage("Extraction failed", result) ||
@@ -1489,5 +1489,44 @@ export class CommandManager {
     }
 
     return args;
+  }
+
+  /**
+   * Re-hydrates open GeneXus editor(s) for the extracted source object from the KB
+   * instead of invoking file save (which would overwrite the KB with the stale local
+   * buffer). Mirrors GxRenameProvider.refreshAffectedEditors, including the dirty guard.
+   */
+  private async refreshExtractedEditors(
+    objectName: string,
+    activeDoc: vscode.TextDocument,
+  ): Promise<void> {
+    const normalizedName = objectName.toLowerCase();
+    const docs = vscode.workspace.textDocuments.filter(
+      (doc) =>
+        GxUriParser.isGeneXusUri(doc.uri) &&
+        GxUriParser.getObjectName(doc.uri).toLowerCase() === normalizedName,
+    );
+
+    if (
+      GxUriParser.isGeneXusUri(activeDoc.uri) &&
+      !docs.some((doc) => doc.uri.toString() === activeDoc.uri.toString())
+    ) {
+      docs.push(activeDoc);
+    }
+
+    for (const doc of docs) {
+      if (doc.isDirty) {
+        vscode.window.showWarningMessage(
+          `Nexus IDE: skipped refreshing '${doc.uri.fsPath}' after extraction — it has unsaved changes. Reload it manually to see the change.`,
+        );
+        continue;
+      }
+
+      if (doc.uri.scheme === "file" && this.shadowService) {
+        await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+      }
+
+      this.provider.fireFileChange(doc.uri);
+    }
   }
 }

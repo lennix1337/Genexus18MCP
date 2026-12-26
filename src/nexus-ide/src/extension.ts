@@ -717,6 +717,7 @@ function initializeExtension(
     providerManager.autoFixPreviewProvider,
     providerManager.referenceProvider,
     (options) => discoveryManager.refreshDiscoverySnapshot(options),
+    shadowService,
   );
   commandManager.register();
 

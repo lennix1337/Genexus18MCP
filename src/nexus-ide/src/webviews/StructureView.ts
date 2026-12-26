@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxUriParser } from "../utils/GxUriParser";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
+import { isMcpSuccessResponse } from "../utils/McpResponseStatus";
 import { escapeHtml } from "../utils/htmlEscape";
 import {
   accessibleButton,
@@ -76,7 +77,15 @@ export interface StructureSaveProvider {
     toolName: string,
     args: Record<string, unknown>,
     timeoutMs?: number,
-  ): Promise<{ status?: string; error?: string } | null | undefined>;
+  ): Promise<
+    | {
+        status?: string;
+        isError?: boolean;
+        error?: string | { code?: string; message?: string; hint?: string };
+      }
+    | null
+    | undefined
+  >;
 }
 
 /**
@@ -110,16 +119,18 @@ export async function handleDirtyStructurePanelDispose(
       },
       180000,
     );
-    if (saveResult && saveResult.status === "Success") {
+    if (isMcpSuccessResponse(saveResult)) {
       vscode.window.setStatusBarMessage(`$(check) Structure saved for ${objName}`, 3000);
       return "saved";
     }
     vscode.window.showErrorMessage(
-      `Failed to save structure for ${objName}: ${saveResult?.error || "Save failed"}`,
+      formatMcpErrorMessage(`Failed to save structure for ${objName}:`, saveResult),
     );
     return "error";
   } catch (e) {
-    vscode.window.showErrorMessage(`Failed to save structure for ${objName}: ${String(e)}`);
+    vscode.window.showErrorMessage(
+      formatMcpErrorMessage(`Failed to save structure for ${objName}:`, e),
+    );
     return "error";
   }
 }
@@ -236,7 +247,7 @@ export class StructureView {
             180000
           );
           if (disposed) return;
-          if (saveResult && saveResult.status === "Success") {
+          if (isMcpSuccessResponse(saveResult)) {
             panelState.isDirty = false;
             panelState.draft = undefined;
             panel.title = this.formatPanelTitle(objName, false);
@@ -245,7 +256,7 @@ export class StructureView {
           } else {
             panel.webview.postMessage({
               type: "error",
-              message: formatMcpErrorMessage("Save failed:", saveResult || "Save failed"),
+              message: formatMcpErrorMessage("Save failed:", saveResult),
             });
           }
         } catch (e) {
