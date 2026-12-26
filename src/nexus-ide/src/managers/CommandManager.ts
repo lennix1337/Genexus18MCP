@@ -36,6 +36,7 @@ import {
   RefreshDiscoveryOptions,
   buildClaudeDesktopMcpEntry,
 } from "./McpDiscoveryManager";
+import { KbIndexingOptions, runKbIndexing } from "./KbIndexingController";
 
 export function buildCopyMcpConfigSnippet(port: number): string {
   return JSON.stringify(
@@ -97,6 +98,7 @@ export class CommandManager {
     private readonly refreshDiscoverySnapshot?: (
       options?: RefreshDiscoveryOptions,
     ) => Promise<DiscoverySnapshot | null>,
+    private readonly kbIndexingOptions?: Partial<KbIndexingOptions>,
   ) {
     this.autoFixPreviewProvider =
       autoFixPreviewProvider ?? new AiAutoFixPreviewProvider();
@@ -525,62 +527,50 @@ export class CommandManager {
           {
             location: vscode.ProgressLocation.Notification,
             title: "GeneXus: Real-time Indexing KB...",
-            cancellable: false,
+            cancellable: true,
           },
-          async (progress) => {
+          async (progress, token) => {
             try {
-              this.provider.isBulkIndexing = true;
-              await this.provider.callMcpTool(
-                "genexus_lifecycle",
-                { action: "index" },
-                300000,
-              );
-
-              let isDone = false;
               let lastProcessed = 0;
+              const result = await runKbIndexing(this.provider, {
+                pollIntervalMs: 1000,
+                statusTimeoutMs: 15000,
+                ...this.kbIndexingOptions,
+                token,
+                onProgress: ({ processed, total, statusText, isIndexing }) => {
+                  if (!isIndexing) {
+                    return;
+                  }
 
-              while (!isDone) {
-                await new Promise((resolve) => setTimeout(resolve, 1000));
-                const status = await this.provider.callMcpTool(
-                  "genexus_lifecycle",
-                  { action: "status" },
-                  15000,
-                );
+                  const effectiveTotal = total > 0 ? total : 1;
+                  const increment = ((processed - lastProcessed) / effectiveTotal) * 100;
+                  lastProcessed = processed;
 
-                if (status && status.isIndexing) {
-                  const current = status.processed || 0;
-                  const total = status.total || 1;
-                  const increment = ((current - lastProcessed) / total) * 100;
-                  lastProcessed = current;
-
-                  const percent = Math.round((current / total) * 100);
+                  const percent = Math.round((processed / effectiveTotal) * 100);
                   progress.report({
-                    message: `[${percent}%] Indexing: ${current}/${total} objects (${status.status || "Processing"})`,
+                    message: `[${percent}%] Indexing: ${processed}/${effectiveTotal} objects (${statusText || "Processing"})`,
                     increment: increment > 0 ? increment : undefined,
                   });
 
                   // Update status bar as well for visibility outside notification
                   vscode.window.setStatusBarMessage(
-                    `$(sync~spin) GeneXus: Indexing (${current}/${total})...`,
+                    `$(sync~spin) GeneXus: Indexing (${processed}/${effectiveTotal})...`,
                     2000,
                   );
-                } else if (
-                  status &&
-                  (status.status === "Complete" ||
-                    (!status.isIndexing && status.status !== "Indexing"))
-                ) {
-                  isDone = true;
-                }
+                },
+              });
+
+              if (result.status === "cancelled") {
+                return;
               }
 
               this.treeProvider.refresh();
               vscode.window.showInformationMessage(
-                 "GeneXus KB Indexed! Hierarchy and Search are now ready.",
+                "GeneXus KB Indexed! Hierarchy and Search are now ready.",
               );
             } catch (e) {
-              vscode.window.showErrorMessage(`Indexing failed: ${e}`);
-            } finally {
-              this.provider.isBulkIndexing = false;
+              const message = e instanceof Error ? e.message : String(e);
+              vscode.window.showErrorMessage(`Indexing failed: ${message}`);
             }
           },
         );

@@ -14,6 +14,7 @@ import {
   notifyKbStartupFailure,
   runInteractiveKbPreflight,
 } from "./managers/KbPreflight";
+import { KbIndexingOptions, runKbIndexing } from "./managers/KbIndexingController";
 import { ShadowManager } from "./managers/ShadowManager";
 import { ContextManager } from "./managers/ContextManager";
 import { CommandManager } from "./managers/CommandManager";
@@ -181,9 +182,10 @@ export async function hasUsableSearchIndex(
   }
 }
 
-async function rebuildSearchIndex(
+export async function rebuildSearchIndex(
   provider: GxFileSystemProvider,
   report?: BootstrapReporter,
+  options?: Partial<KbIndexingOptions>,
 ): Promise<void> {
   reportBootstrapStatus("Starting KB reindex...", report);
   vscode.window.setStatusBarMessage(
@@ -191,51 +193,25 @@ async function rebuildSearchIndex(
     5000,
   );
 
-  const startResult = await provider.callMcpTool(
-    "genexus_lifecycle",
-    { action: "index", _ts: Date.now() },
-    300000,
-  );
+  const result = await runKbIndexing(provider, {
+    pollIntervalMs: 1500,
+    includeTimestamp: true,
+    ...options,
+    onProgress: ({ processed, total, statusText }) => {
+      const progressMessage =
+        `Indexing KB ${processed}/${total}${statusText ? ` - ${statusText}` : ""}`;
 
-  if (typeof startResult?.error === "string" && startResult.error.length > 0) {
-    throw new Error(startResult.error);
+      vscode.window.setStatusBarMessage(
+        `$(sync~spin) GeneXus: ${progressMessage}`,
+        2000,
+      );
+      reportBootstrapStatus(progressMessage, report);
+    },
+  });
+
+  if (result.status === "completed") {
+    reportBootstrapStatus("Search index completed.", report);
   }
-
-  const timeoutAt = Date.now() + 15 * 60 * 1000;
-  while (Date.now() < timeoutAt) {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    const status = await readIndexStatus(provider);
-
-    const processed = Number(status?.processed ?? 0);
-    const total = Number(status?.total ?? 0);
-    const statusText =
-      typeof status?.status === "string" ? status.status : "";
-    const progressMessage =
-      `Indexing KB ${processed}/${total}${statusText ? ` - ${statusText}` : ""}`;
-
-    vscode.window.setStatusBarMessage(
-      `$(sync~spin) GeneXus: ${progressMessage}`,
-      2000,
-    );
-    reportBootstrapStatus(progressMessage, report);
-
-    if (status?.isIndexing === true) {
-      continue;
-    }
-
-    if (
-      total > 0 &&
-      statusText.toLowerCase() !== "error" &&
-      (statusText.toLowerCase() === "complete" ||
-        processed >= total ||
-        processed > 0)
-    ) {
-      reportBootstrapStatus("Search index completed.", report);
-      return;
-    }
-  }
-
-  throw new Error("Timed out waiting for KB reindex.");
 }
 
 async function ensureSearchIndexReady(

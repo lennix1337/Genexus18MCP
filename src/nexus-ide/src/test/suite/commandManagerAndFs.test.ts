@@ -1,7 +1,9 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../../gxFileSystem";
+import { rebuildSearchIndex } from "../../extension";
 import { CommandManager } from "../../managers/CommandManager";
+import { KbIndexingOptions } from "../../managers/KbIndexingController";
 import { GxReferenceProvider } from "../../referenceProvider";
 import { GxUriParser } from "../../utils/GxUriParser";
 
@@ -52,6 +54,9 @@ interface CommandHarness {
   errorMessages: string[];
   executedCommands: Array<{ command: string; args: any[] }>;
   createdChannels: FakeOutputChannel[];
+  progressOptions: vscode.ProgressOptions[];
+  progressReports: Array<{ message?: string; increment?: number }>;
+  treeRefreshes: number;
   restore: () => void;
 }
 
@@ -59,6 +64,8 @@ function createCommandHarness(options?: {
   activeTextEditor?: vscode.TextEditor;
   visibleTextEditors?: vscode.TextEditor[];
   inputBoxResult?: string;
+  cancellationToken?: vscode.CancellationToken;
+  kbIndexingOptions?: Partial<KbIndexingOptions>;
 }): CommandHarness {
   const commands = new Map<string, (...args: any[]) => any>();
   const subscriptions: vscode.Disposable[] = [];
@@ -67,6 +74,9 @@ function createCommandHarness(options?: {
   const errorMessages: string[] = [];
   const executedCommands: Array<{ command: string; args: any[] }> = [];
   const createdChannels: FakeOutputChannel[] = [];
+  const progressOptions: vscode.ProgressOptions[] = [];
+  const progressReports: Array<{ message?: string; increment?: number }> = [];
+  let treeRefreshes = 0;
 
   const origRegisterCommand = vscode.commands.registerCommand;
   const origExecuteCommand = vscode.commands.executeCommand;
@@ -108,12 +118,21 @@ function createCommandHarness(options?: {
   };
 
   (vscode.window as any).withProgress = async (
-    _opts: unknown,
+    opts: vscode.ProgressOptions,
     task: (progress: any, token: any) => Promise<any>,
   ) => {
+    progressOptions.push(opts);
+    const token = options?.cancellationToken ?? {
+      isCancellationRequested: false,
+      onCancellationRequested: () => ({ dispose: () => {} }),
+    };
     return task(
-      { report: () => {} },
-      { isCancellationRequested: false, onCancellationRequested: () => ({ dispose: () => {} }) },
+      {
+        report: (value: { message?: string; increment?: number }) => {
+          progressReports.push(value);
+        },
+      },
+      token,
     );
   };
 
@@ -159,12 +178,18 @@ function createCommandHarness(options?: {
   const manager = new CommandManager(
     fakeContext,
     fsProvider,
-    {} as any,
+    {
+      refresh: () => {
+        treeRefreshes += 1;
+      },
+    } as any,
     diagnosticProvider as any,
     { setStatusBarMessage: () => {}, updateActiveContext: () => {} } as any,
     {} as any,
     undefined,
     referenceProvider,
+    undefined,
+    options?.kbIndexingOptions,
   );
   manager.register();
 
@@ -179,6 +204,11 @@ function createCommandHarness(options?: {
     errorMessages,
     executedCommands,
     createdChannels,
+    progressOptions,
+    progressReports,
+    get treeRefreshes() {
+      return treeRefreshes;
+    },
     restore: () => {
       (vscode.commands as any).registerCommand = origRegisterCommand;
       (vscode.commands as any).executeCommand = origExecuteCommand;
@@ -621,5 +651,195 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
     } finally {
       harness.restore();
     }
+  });
+
+  test("nexus-ide.indexKb enables cancellation, reports progress, completes, and resets isBulkIndexing", async () => {
+    let observedBulkIndexingDuringPoll = false;
+    const harness = createCommandHarness({
+      kbIndexingOptions: {
+        pollIntervalMs: 1,
+        delay: async () => {},
+      },
+    });
+    try {
+      const replies = [
+        { status: "Indexing" },
+        { isIndexing: true, processed: 5, total: 10, status: "Indexing" },
+        { isIndexing: false, processed: 10, total: 10, status: "Complete" },
+      ];
+      let callIndex = 0;
+      (harness.fsProvider as any).callMcpTool = async () => {
+        if (callIndex > 0) {
+          observedBulkIndexingDuringPoll = harness.fsProvider.isBulkIndexing;
+        }
+        return replies[callIndex++];
+      };
+
+      const handler = harness.commands.get("nexus-ide.indexKb")!;
+      await handler();
+
+      assert.strictEqual(harness.progressOptions.length, 1);
+      assert.strictEqual(harness.progressOptions[0].cancellable, true);
+      assert.strictEqual(observedBulkIndexingDuringPoll, true);
+      assert.strictEqual(harness.fsProvider.isBulkIndexing, false);
+      assert.strictEqual(harness.progressReports.length, 1);
+      assert.ok(harness.progressReports[0].message?.includes("[50%]"));
+      assert.strictEqual(harness.treeRefreshes, 1);
+      assert.deepStrictEqual(harness.infoMessages, [
+        "GeneXus KB Indexed! Hierarchy and Search are now ready.",
+      ]);
+      assert.deepStrictEqual(harness.errorMessages, []);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.indexKb aborts with error when initial index response returns { error }", async () => {
+    const harness = createCommandHarness({
+      kbIndexingOptions: {
+        pollIntervalMs: 1,
+        delay: async () => {},
+      },
+    });
+    try {
+      const calls: any[] = [];
+      (harness.fsProvider as any).callMcpTool = async (_name: string, args: any) => {
+        calls.push(args);
+        return { error: "KB is locked by another process" };
+      };
+
+      const handler = harness.commands.get("nexus-ide.indexKb")!;
+      await handler();
+
+      assert.strictEqual(calls.length, 1, "must not poll after initial index error");
+      assert.strictEqual(harness.fsProvider.isBulkIndexing, false);
+      assert.strictEqual(harness.treeRefreshes, 0);
+      assert.deepStrictEqual(harness.infoMessages, []);
+      assert.strictEqual(harness.errorMessages.length, 1);
+      assert.ok(harness.errorMessages[0].includes("KB is locked by another process"));
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.indexKb fails fast when polling returns status Error", async () => {
+    const harness = createCommandHarness({
+      kbIndexingOptions: {
+        pollIntervalMs: 1,
+        delay: async () => {},
+      },
+    });
+    try {
+      const calls: any[] = [];
+      (harness.fsProvider as any).callMcpTool = async (_name: string, args: any) => {
+        calls.push(args);
+        if (args.action === "index") {
+          return { status: "Indexing" };
+        }
+        return { isIndexing: false, status: "Error", message: "Index database corrupted" };
+      };
+
+      const handler = harness.commands.get("nexus-ide.indexKb")!;
+      await handler();
+
+      assert.strictEqual(calls.length, 2);
+      assert.strictEqual(harness.fsProvider.isBulkIndexing, false);
+      assert.strictEqual(harness.treeRefreshes, 0);
+      assert.deepStrictEqual(harness.infoMessages, []);
+      assert.strictEqual(harness.errorMessages.length, 1);
+      assert.ok(harness.errorMessages[0].includes("Index database corrupted"));
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.indexKb exits cleanly on user cancellation without success or error toast", async () => {
+    const tokenSource = new vscode.CancellationTokenSource();
+    const harness = createCommandHarness({
+      cancellationToken: tokenSource.token,
+      kbIndexingOptions: {
+        pollIntervalMs: 1,
+        delay: async () => {
+          tokenSource.cancel();
+        },
+      },
+    });
+    try {
+      const calls: any[] = [];
+      (harness.fsProvider as any).callMcpTool = async (_name: string, args: any) => {
+        calls.push(args);
+        return { status: "Indexing", isIndexing: true, processed: 1, total: 10 };
+      };
+
+      const handler = harness.commands.get("nexus-ide.indexKb")!;
+      await handler();
+
+      assert.strictEqual(calls.length, 1);
+      assert.strictEqual(harness.fsProvider.isBulkIndexing, false);
+      assert.strictEqual(harness.treeRefreshes, 0);
+      assert.deepStrictEqual(harness.infoMessages, []);
+      assert.deepStrictEqual(harness.errorMessages, []);
+    } finally {
+      tokenSource.dispose();
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.indexKb times out after the configured limit and resets isBulkIndexing", async () => {
+    let clock = 1000;
+    const harness = createCommandHarness({
+      kbIndexingOptions: {
+        pollIntervalMs: 10,
+        timeoutMs: 25,
+        now: () => clock,
+        delay: async (ms: number) => {
+          clock += ms;
+        },
+      },
+    });
+    try {
+      (harness.fsProvider as any).callMcpTool = async (_name: string, args: any) => {
+        if (args.action === "index") {
+          return { status: "Indexing" };
+        }
+        return { isIndexing: true, processed: 1, total: 100, status: "Indexing" };
+      };
+
+      const handler = harness.commands.get("nexus-ide.indexKb")!;
+      await handler();
+
+      assert.strictEqual(harness.fsProvider.isBulkIndexing, false);
+      assert.strictEqual(harness.treeRefreshes, 0);
+      assert.deepStrictEqual(harness.infoMessages, []);
+      assert.strictEqual(harness.errorMessages.length, 1);
+      assert.ok(harness.errorMessages[0].includes("Timed out"));
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("rebuildSearchIndex fails immediately on status Error instead of polling until timeout", async () => {
+    const provider = new GxFileSystemProvider();
+    let statusPolls = 0;
+    (provider as any).callMcpTool = async (_name: string, args: any) => {
+      if (args.action === "index") {
+        return { status: "Indexing" };
+      }
+      statusPolls++;
+      return { isIndexing: false, processed: 0, total: 10, status: "Error" };
+    };
+
+    await assert.rejects(
+      () =>
+        rebuildSearchIndex(provider, undefined, {
+          pollIntervalMs: 1,
+          timeoutMs: 60_000,
+          delay: async () => {},
+        }),
+      /error/i,
+    );
+
+    assert.strictEqual(statusPolls, 1, "rebuildSearchIndex must fail on the first Error poll");
+    assert.strictEqual(provider.isBulkIndexing, false);
   });
 });

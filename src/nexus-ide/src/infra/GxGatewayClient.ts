@@ -702,7 +702,7 @@ export class GxGatewayClient {
 
     const suffix = requestLabel ? ` ${requestLabel}` : "";
     GxGatewayClient.statusBarItem.text = `$(sync~spin) GeneXus MCP: ${GxGatewayClient.activeRequests} op${GxGatewayClient.activeRequests === 1 ? "" : "s"}${suffix}`;
-    GxGatewayClient.statusBarItem.tooltip = "Operacoes MCP em andamento";
+    GxGatewayClient.statusBarItem.tooltip = "MCP operations in progress";
     GxGatewayClient.statusBarItem.show();
   }
 
