@@ -16,6 +16,10 @@ import { GxReferenceProvider } from "../referenceProvider";
 import { GxCallHierarchyProvider } from "../callHierarchyProvider";
 import { GxInlayHintsProvider } from "../inlayHintsProvider";
 import { GxFoldingRangeProvider } from "../foldingRangeProvider";
+import {
+  GX_SEMANTIC_TOKENS_LEGEND,
+  GxSemanticTokensProvider,
+} from "../semanticTokensProvider";
 import { NavigationErrorNotifier } from "../utils/NavigationErrorNotifier";
 import {
   AUTO_FIX_PREVIEW_SCHEME,
@@ -28,6 +32,7 @@ export class ProviderManager {
   public referenceProvider: GxReferenceProvider;
   public callHierarchyProvider: GxCallHierarchyProvider;
   public inlayHintsProvider: GxInlayHintsProvider;
+  public semanticTokensProvider: GxSemanticTokensProvider;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -46,6 +51,7 @@ export class ProviderManager {
       this.navigationErrorNotifier,
     );
     this.inlayHintsProvider = new GxInlayHintsProvider(this.provider);
+    this.semanticTokensProvider = new GxSemanticTokensProvider(this.provider);
   }
 
   register() {
@@ -130,6 +136,17 @@ export class ProviderManager {
         "genexus",
         new GxFoldingRangeProvider(),
       ),
+      vscode.languages.registerDocumentSemanticTokensProvider(
+        "genexus",
+        this.semanticTokensProvider,
+        GX_SEMANTIC_TOKENS_LEGEND,
+      ),
+      vscode.languages.registerDocumentRangeSemanticTokensProvider(
+        "genexus",
+        this.semanticTokensProvider,
+        GX_SEMANTIC_TOKENS_LEGEND,
+      ),
+      this.semanticTokensProvider,
     );
 
     this.registerHistoryProvider();

@@ -209,7 +209,20 @@ namespace GxMcp.Gateway.Routers
                     }
 
                 case "genexus_test":
-                    return new { module = "Test", action = "Run", target = args?["name"]?.ToString() };
+                {
+                    var targetsArray = args?["targets"] as JArray;
+                    string[]? targets = targetsArray?
+                        .Select(t => t?.ToString() ?? string.Empty)
+                        .Where(s => !string.IsNullOrWhiteSpace(s))
+                        .ToArray();
+                    return new
+                    {
+                        module = "Test",
+                        action = "Run",
+                        target = args?["name"]?.ToString(),
+                        targets = targets != null && targets.Length > 0 ? targets : null
+                    };
+                }
 
                 // genexus_kb set_startup / get_startup and environment selection —
                 // SDK-bound operations. The other actions (list/open/close/
