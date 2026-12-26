@@ -358,9 +358,9 @@ namespace GxMcp.Worker.Services
             // Dispatcher.Invoke can reach ANY registered tool, and several producers still
             // hand-roll legacy PascalCase envelopes instead of going through McpResponse —
             // confirmed still alive as of this writing: ForgeService ("Success"),
-            // VersionControlService ("Success"), ObjectService.WorkerReload/CreateObject's
-            // catch path ("Accepted"/"Error"), Program.cs soft-reload ("Accepted"). Do not
-            // drop the legacy branch until those are migrated to McpResponse.Ok/Err.
+            // ObjectService.WorkerReload/CreateObject's catch path ("Accepted"/"Error"),
+            // Program.cs soft-reload ("Accepted"). Do not drop the legacy branch until
+            // those are migrated to McpResponse.Ok/Err.
             return string.Equals(s, "ok", StringComparison.OrdinalIgnoreCase)       // canonical v2.8.0
                 || string.Equals(s, "accepted", StringComparison.OrdinalIgnoreCase)  // canonical v2.8.0
                 || string.Equals(s, "Ok", StringComparison.OrdinalIgnoreCase)        // legacy
