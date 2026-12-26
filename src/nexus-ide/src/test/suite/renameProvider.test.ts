@@ -339,4 +339,56 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
     assert.strictEqual(receivedArgs.action, "RenameAttribute");
     assert.strictEqual(receivedArgs.target, "AttributeBlue");
   });
+
+  test("formats canonical McpResponse.Err with message and hint without [object Object] on rename failure", async () => {
+    const shadowRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-rename-struct-err-"));
+    const shadowService = new GxShadowService("http://127.0.0.1:1", shadowRoot);
+    const filePath = path.join(shadowRoot, "Total.gx");
+    fs.writeFileSync(filePath, "&Total = 1");
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+
+    const fsProvider = new GxFileSystemProvider();
+    (fsProvider as any).refactor = async () => ({
+      status: "error",
+      target: "Total",
+      error: {
+        code: "InvalidIdentifier",
+        message: "New variable name '123Bad' is not valid.",
+        hint: "Start variable names with a letter.",
+      },
+    });
+
+    let hydrateCalled = false;
+    (shadowService as any).hydrateOpenedFile = async () => {
+      hydrateCalled = true;
+      return true;
+    };
+
+    const shownErrors: string[] = [];
+    const origShowError = vscode.window.showErrorMessage;
+    (vscode.window as any).showErrorMessage = async (msg: string) => {
+      shownErrors.push(msg);
+      return undefined;
+    };
+
+    try {
+      const provider = new GxRenameProvider(fsProvider, shadowService);
+      const wordStart = doc.getText().indexOf("Total");
+      const position = new vscode.Position(0, wordStart + 1);
+
+      const edit = await withStubbedReorgPrompt(() =>
+        provider.provideRenameEdits(doc, position, "123Bad", NO_TOKEN),
+      );
+
+      assert.strictEqual(edit, undefined);
+      assert.strictEqual(hydrateCalled, false);
+      assert.strictEqual(shownErrors.length, 1);
+      assert.ok(shownErrors[0].includes("New variable name '123Bad' is not valid."));
+      assert.ok(shownErrors[0].includes("Hint: Start variable names with a letter."));
+      assert.ok(!shownErrors[0].includes("[object Object]"));
+    } finally {
+      (vscode.window as any).showErrorMessage = origShowError;
+      fs.rmSync(shadowRoot, { recursive: true, force: true });
+    }
+  });
 });

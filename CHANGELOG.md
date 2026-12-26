@@ -11,6 +11,7 @@
 
 ### Fixed
 
+- **Nexus IDE save, shadow sync, rename, and read/discovery workflows now use a shared typed MCP error helper (`GxMcpToolError`, `hasMcpError`, `throwIfMcpError`).** Added `GxMcpToolError`, `hasMcpError`, and `throwIfMcpError` to `src/nexus-ide/src/utils/McpErrorFormatter.ts` and updated `extractMcpError` to read `GxMcpToolError` payloads directly without JSON string parsing. Replaced `new Error(result?.error || ...)` in `GxFileSystemProvider._writeFile` (preserving `result.issues` diagnostic updates before throwing), `GxShadowService.syncToKB`, and `GxRenameProvider.provideRenameEdits`, eliminating `[object Object]` error notifications when the worker returns canonical `McpResponse.Err` objects. Replaced string-only error guards in `runBoundedTypedQueries`, `readFile`, `listObjects`, `browseObjects` (preserving the root timeout fallback against extracted message text), `GxShadowService.normalizeCatalogPage`, and `readIndexStatus` so structured error objects surface readable failures instead of returning empty lists.
 - **`genexus_structure action=update_visual` reported a removal as saved and left the member in the Transaction.** An attribute or sub-level left out of the payload is now removed, and only with `payload.allowRemoval=true`: without it the write is refused (`RemovalRequiresConfirmation`, the same as for SDTs) and `dryRun` lists what would go. The Nexus IDE Structure panel sends it when you delete a row. When the SDK refuses a removal, the answer carries its error and `persisted: false`.
 
 ### Internal

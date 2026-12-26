@@ -5,7 +5,13 @@ import { GxShadowService } from "./gxShadowService";
 import { GxDiagnosticProvider } from "./diagnosticProvider";
 import { GxGatewayClient } from "./infra/GxGatewayClient";
 import { GxUriParser } from "./utils/GxUriParser";
-import { formatMcpErrorMessage } from "./utils/McpErrorFormatter";
+import {
+  GxMcpToolError,
+  extractMcpError,
+  formatMcpErrorMessage,
+  hasMcpError,
+  throwIfMcpError,
+} from "./utils/McpErrorFormatter";
 import { GxPartMapper, TYPE_SUFFIX, VALID_TYPES } from "./utils/GxPartMapper";
 import { GxCacheManager } from "./managers/GxCacheManager";
 import {
@@ -221,9 +227,7 @@ export async function runBoundedTypedQueries(
         const typedResult = await executeTypeQuery(typeFilter, signal);
         throwIfCancelled(signal);
 
-        if (typeof typedResult?.error === "string" && typedResult.error.length > 0) {
-          throw new Error(typedResult.error);
-        }
+        throwIfMcpError(typedResult);
 
         const entries = normalizeResults(typedResult);
         if (entries.length > 0) {
@@ -718,8 +722,7 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
         );
         if (
           result &&
-          !result.isError &&
-          !result.error &&
+          !hasMcpError(result) &&
           typeof result.source === "string"
         ) {
           const data = result.isBase64
@@ -732,13 +735,15 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
           return data;
         }
 
-        const errorDetail =
-          result && typeof result.error === "string" && result.error.length > 0
-            ? result.error
-            : result?.isError
-              ? "Gateway returned an error"
-              : undefined;
-        if (errorDetail) {
+        if (hasMcpError(result)) {
+          const payload = extractMcpError(result);
+          const baseError =
+            payload.error ||
+            payload.message ||
+            "Gateway returned an error";
+          const errorDetail = payload.hint
+            ? `${baseError} (Hint: ${payload.hint})`
+            : baseError;
           Logger.warn(
             `[GxFS] Failed to read part '${partName}' for ${target}: ${errorDetail}`,
           );
@@ -804,7 +809,7 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
         },
         120000,
       );
-      if (!result || result.error || result.status === "Error") {
+      if (!result || hasMcpError(result)) {
         if (result?.issues && this._diagnosticProvider) {
           const editor = vscode.window.visibleTextEditors.find(
             (e: vscode.TextEditor) =>
@@ -816,7 +821,8 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
               result.issues,
             );
         }
-        throw new Error(result?.error || "Save failed");
+        throwIfMcpError(result, "Save failed");
+        throw new GxMcpToolError(result, "Save failed");
       }
 
       this._cache.commitWrite(uri, partName);
@@ -957,9 +963,7 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
       );
       throwIfCancelled(signal);
 
-      if (typeof result?.error === "string" && result.error.length > 0) {
-        throw new Error(result.error);
-      }
+      throwIfMcpError(result);
 
       const entries = Array.isArray(result)
         ? result
@@ -1255,8 +1259,10 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
         throw error;
       }
 
-      if (typeof result?.error === "string" && result.error.length > 0) {
-        if (parentPath.length === 0 && /timeout gateway/i.test(result.error)) {
+      if (hasMcpError(result)) {
+        const extracted = extractMcpError(result);
+        const errorMessage = extracted.error || extracted.message || "";
+        if (parentPath.length === 0 && /timeout gateway/i.test(errorMessage)) {
           const fallbackObjects = await runRootFallbackOnce();
           if (fallbackObjects.length > 0) {
             Logger.warn(
@@ -1265,7 +1271,7 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
             return fallbackObjects;
           }
         }
-        throw new Error(result.error);
+        throwIfMcpError(result);
       }
 
       const objects = parentPath.length === 0

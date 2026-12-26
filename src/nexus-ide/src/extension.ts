@@ -24,6 +24,7 @@ import { McpDiscoveryManager } from "./managers/McpDiscoveryManager";
 import { SyncManager } from "./managers/SyncManager";
 import { GxUriParser, MirrorIndexEntry } from "./utils/GxUriParser";
 import { resolveGatewayHttpPort, tryReadGatewayConfig } from "./utils/GatewayConfig";
+import { throwIfMcpError } from "./utils/McpErrorFormatter";
 import { Logger } from "./utils/Logger";
 import { 
   GX_SCHEME, 
@@ -135,16 +136,14 @@ function containsReplacementCharacter(text: string | undefined): boolean {
   return typeof text === "string" && text.includes("\uFFFD");
 }
 
-async function readIndexStatus(provider: GxFileSystemProvider): Promise<any> {
+export async function readIndexStatus(provider: GxFileSystemProvider): Promise<any> {
   const status = await provider.callMcpTool(
     "genexus_lifecycle",
     { action: "status", _ts: Date.now() },
     60000,
   );
 
-  if (typeof status?.error === "string" && status.error.length > 0) {
-    throw new Error(status.error);
-  }
+  throwIfMcpError(status);
 
   return status;
 }
