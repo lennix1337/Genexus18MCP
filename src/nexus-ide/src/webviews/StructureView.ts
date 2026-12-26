@@ -611,6 +611,7 @@ export class StructureView {
               setStatus('Error', 'error', 'Error: ' + errorText);
               showSaveError(errorText);
             } else if (data.type === 'success') {
+              forgetPendingRemovals();
               hideSaveError();
               hideDeleteConfirm();
               hideUndoBanner();
@@ -618,6 +619,17 @@ export class StructureView {
               setStatus('Saved', 'success', 'Structure saved');
             }
           });
+
+          // After a save the structure on screen is the saved one.
+          function forgetPendingRemovals() {
+            if (!currentData) return;
+            delete currentData.allowRemoval;
+            const markSaved = items => (items || []).forEach(item => {
+              delete item.isNew;
+              markSaved(item.children);
+            });
+            markSaved(currentData.children);
+          }
 
           // Handlers are wired here (the CSP forbids inline onclick/oninput/...).
           // Row events are delegated because the table is re-rendered on change.
@@ -964,7 +976,7 @@ export class StructureView {
               name: isLevel ? 'NewLevel' : 'NewAttribute',
               isLevel: isLevel, isKey: false,
               type: isLevel ? '' : 'Character(20)',
-              description: '', formula: '', nullable: 'No', children: []
+              description: '', formula: '', nullable: 'No', children: [], isNew: true
             };
             currentData.children.push(newItem);
             markDirty();
@@ -1036,9 +1048,12 @@ export class StructureView {
               index: removeAt,
               wasDirty: wasDirty,
               rowId: id,
+              allowRemoval: currentData.allowRemoval,
             };
 
             current.splice(removeAt, 1);
+            // The server only drops a saved member when the save says so.
+            if (!removed.isNew) currentData.allowRemoval = true;
             markDirty();
 
             const itemLabel = removed.name || (removed.isLevel ? 'Level' : 'Attribute');
@@ -1076,6 +1091,7 @@ export class StructureView {
             }
             const insertAt = Math.min(snapshot.index, targetList.length);
             targetList.splice(insertAt, 0, snapshot.item);
+            currentData.allowRemoval = snapshot.allowRemoval;
 
             const restoredName = snapshot.item.name || (snapshot.item.isLevel ? 'Level' : 'Attribute');
             if (snapshot.wasDirty) {

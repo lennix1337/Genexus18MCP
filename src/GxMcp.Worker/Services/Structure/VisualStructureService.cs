@@ -7,6 +7,7 @@ using Artech.Architecture.Common.Objects;
 using Artech.Genexus.Common.Objects;
 using Artech.Genexus.Common.Parts;
 using GxMcp.Worker.Helpers;
+using GxMcp.Worker.Parsers;
 
 namespace GxMcp.Worker.Services.Structure
 {
@@ -143,22 +144,28 @@ namespace GxMcp.Worker.Services.Structure
             }
         }
 
+        // GeneXus 18 has no Remove on these collections, so this uses the same removal as
+        // the DSL write, which also marks the level's native item storage as changed.
+        private void RemoveUnrequested(TransactionLevel sdkLevel, object members, HashSet<string> requested)
+        {
+            var toRemove = ((System.Collections.IEnumerable)members).Cast<dynamic>()
+                .Where(member => !requested.Contains((string)member.Name)).ToList();
+            foreach (dynamic dead in toRemove)
+            {
+                string name = dead.Name;
+                if (TransactionDslParser.TryRemoveAttribute(members, (object)sdkLevel, (object)dead, name, out _, out string error))
+                    sdkLevel.Structure.Dirty = true;
+                else
+                    _problems.Add($"'{name}' was not removed from the level '{sdkLevel.Name}': {error ?? "the SDK kept it"}");
+            }
+        }
+
         private void SyncVisualLevel(TransactionLevel sdkLevel, JArray visualItems)
         {
             var visualNames = new HashSet<string>(visualItems.Select(v => v["name"]?.ToString()), StringComparer.OrdinalIgnoreCase);
             
-            if (sdkLevel.Attributes != null)
-            {
-                var toRemove = new List<dynamic>();
-                foreach (dynamic attr in sdkLevel.Attributes) { if (!visualNames.Contains(attr.Name)) toRemove.Add(attr); }
-                foreach (dynamic dead in toRemove) { try { sdkLevel.Attributes.Remove(dead); } catch { } }
-            }
-            if (sdkLevel.Levels != null)
-            {
-                var toRemove = new List<dynamic>();
-                foreach (dynamic lvl in sdkLevel.Levels) { if (!visualNames.Contains(lvl.Name)) toRemove.Add(lvl); }
-                foreach (dynamic dead in toRemove) { try { sdkLevel.Levels.Remove(dead); } catch { } }
-            }
+            if (sdkLevel.Attributes != null) RemoveUnrequested(sdkLevel, sdkLevel.Attributes, visualNames);
+            if (sdkLevel.Levels != null) RemoveUnrequested(sdkLevel, sdkLevel.Levels, visualNames);
 
             foreach (var vItem in visualItems)
             {
