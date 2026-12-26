@@ -618,4 +618,22 @@ suite("GxGatewayClient", () => {
       server.close();
     }
   });
+
+  test("updateBusyStatus displays an English tooltip matching its English status bar label", () => {
+    const client = makeClient("http://127.0.0.1:1") as any;
+    const prevActive = (GxGatewayClient as any).activeRequests;
+    try {
+      (GxGatewayClient as any).activeRequests = 2;
+      client.updateBusyStatus("tool:genexus_read");
+      const statusBarItem = (GxGatewayClient as any).statusBarItem;
+      assert.strictEqual(
+        statusBarItem.text,
+        "$(sync~spin) GeneXus MCP: 2 ops tool:genexus_read",
+      );
+      assert.strictEqual(statusBarItem.tooltip, "MCP operations in progress");
+    } finally {
+      (GxGatewayClient as any).activeRequests = prevActive;
+      client.updateBusyStatus();
+    }
+  });
 });

@@ -344,34 +344,32 @@ namespace GxMcp.Worker.Services
             {
                 if (ModuleInstallPackage.Read(package.FilePath).Sha256 != package.Sha256)
                     throw new InvalidOperationException("ModulePackageChanged");
-                using (var cached = PinCachedPackage(TryGetModuleCachePath(manager), package))
+                bool cached = VerifyCachedPackage(TryGetModuleCachePath(manager), package);
+                CacheDiagnostics.Add(new JObject { ["module"] = package.Metadata.Name, ["cacheVerified"] = cached,
+                    ["cacheProbedPath"] = package.Metadata.Name + "_" + package.Metadata.ID + "/" + package.Metadata.Version + "/" + package.Metadata.GetStorageName(),
+                    ["scope"] = "existing OPC bytes; SDK owns cache creation and extraction" });
+                try { return manager.Install(model, new PinnedPackageServer(package), package.Metadata); }
+                catch (ArgumentNullException ex) when ((ex.StackTrace ?? "").Contains("ModuleManagerService.InstallOPC"))
                 {
-                    CacheDiagnostics.Add(new JObject { ["module"] = package.Metadata.Name, ["cachePinned"] = cached != null,
-                        ["cacheProbedPath"] = package.Metadata.Name + "_" + package.Metadata.ID + "/" + package.Metadata.Version + "/" + package.Metadata.GetStorageName(),
-                        ["scope"] = "existing OPC bytes; SDK owns cache creation and extraction" });
-                    try { return manager.Install(model, new PinnedPackageServer(package), package.Metadata); }
-                    catch (ArgumentNullException ex) when ((ex.StackTrace ?? "").Contains("ModuleManagerService.InstallOPC"))
+                    throw new ModuleInstallPlanException("ModuleCacheStagingFailed",
+                        "SDK InstallOPC received a null cached package path. Inspect cache permissions and extraction diagnostics; no cache deletion or automatic retry was attempted.");
+                }
+                finally
+                {
+                    // Refresh objects that exist even if the SDK threw after a partial import.
+                    if (index != null)
                     {
-                        throw new ModuleInstallPlanException("ModuleCacheStagingFailed",
-                            "SDK InstallOPC received a null cached package path. Inspect cache permissions and extraction diagnostics; no cache deletion or automatic retry was attempted.");
-                    }
-                    finally
-                    {
-                        // Refresh objects that exist even if the SDK threw after a partial import.
-                        if (index != null)
+                        try
                         {
-                            try
+                            foreach (var expected in package.Objects)
                             {
-                                foreach (var expected in package.Objects)
-                                {
-                                    KBObject obj = model.Objects.Get(expected.Guid);
-                                    if (obj != null) index.UpdateEntry(obj);
-                                }
+                                KBObject obj = model.Objects.Get(expected.Guid);
+                                if (obj != null) index.UpdateEntry(obj);
                             }
-                            catch (Exception ex)
-                            {
-                                Helpers.Logger.Warn("Module inventory index refresh failed (" + ex.GetType().Name + "); SDK readback remains authoritative.");
-                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Helpers.Logger.Warn("Module inventory index refresh failed (" + ex.GetType().Name + "); SDK readback remains authoritative.");
                         }
                     }
                 }
@@ -406,22 +404,20 @@ namespace GxMcp.Worker.Services
             }
         }
 
-        internal static FileStream PinCachedPackage(string cachePath, ModuleInstallPackage package)
+        // No handle stays open: the SDK deletes and recopies this file from the pinned
+        // source during the install, and a lock here makes its cache upload return null.
+        internal static bool VerifyCachedPackage(string cachePath, ModuleInstallPackage package)
         {
             if (string.IsNullOrWhiteSpace(cachePath))
                 throw new ModuleInstallPlanException("ModuleCacheUnavailable", "The SDK module manager did not expose its cache directory.");
             string bucket = Path.Combine(cachePath, package.Metadata.Name + "_" + package.Metadata.ID, package.Metadata.Version);
             string path = Path.Combine(bucket, package.Metadata.GetStorageName());
-            if (!File.Exists(path)) return null;
-            var pinned = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            try
-            {
-                using (var sha = SHA256.Create())
-                    if (BitConverter.ToString(sha.ComputeHash(pinned)).Replace("-", "").ToLowerInvariant() != package.Sha256)
-                        throw new ModuleInstallPlanException("ModuleCacheConflict", "The SDK cache contains different bytes for this module version. Reconcile it through the GeneXus Module Manager before installation.");
-                return pinned;
-            }
-            catch { pinned.Dispose(); throw; }
+            if (!File.Exists(path)) return false;
+            using (var sha = SHA256.Create())
+            using (var cached = File.OpenRead(path))
+                if (BitConverter.ToString(sha.ComputeHash(cached)).Replace("-", "").ToLowerInvariant() != package.Sha256)
+                    throw new ModuleInstallPlanException("ModuleCacheConflict", "The SDK cache contains different bytes for this module version. Reconcile it through the GeneXus Module Manager before installation.");
+            return true;
         }
 
         private sealed class PinnedPackageServer : IModuleManagerServer

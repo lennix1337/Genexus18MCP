@@ -67,7 +67,6 @@
             **/Services/ValidatePayloadService.cs,
             **/Services/ValidationService.cs,
             **/Services/VectorService.cs,
-            **/Services/VersionControlService.cs,
             **/Services/VisualizerService.cs,
             **/Services/VisualSnapshotService.cs,
             **/Services/WikiService.cs,

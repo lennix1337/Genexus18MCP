@@ -20,6 +20,7 @@ namespace GxMcp.SharedHost.TestHost
         internal const int MaxWorkingSetMb = 1024;
 
         internal int ReadyDelayMs { get; private set; }
+        internal string ReadyGateFile { get; private set; }
         internal bool Handshake { get; private set; } = true;
         internal int WorkingSetMb { get; private set; }
         internal int DefaultDurationMs { get; private set; }
@@ -96,6 +97,10 @@ namespace GxMcp.SharedHost.TestHost
                     case "readyDelayMs":
                         if (!TryReadInt(property, 0, MaxDelayMs, out int ready, out error)) { error = source + ": " + error; return false; }
                         parsed.ReadyDelayMs = ready;
+                        break;
+                    case "readyGateFile":
+                        if (property.Value.Type != JTokenType.String) { error = source + ": readyGateFile must be a path."; return false; }
+                        parsed.ReadyGateFile = property.Value.Value<string>();
                         break;
                     case "handshake":
                         if (property.Value.Type != JTokenType.Boolean) { error = source + ": handshake must be true or false."; return false; }
