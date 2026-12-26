@@ -91,9 +91,9 @@ export class ProviderManager {
       ),
       vscode.languages.registerCodeActionsProvider(
         "genexus",
-        new GxCodeActionProvider(),
+        new GxCodeActionProvider((uri) => this.provider.getPart(uri)),
         {
-          providedCodeActionKinds: [GxCodeActionProvider.kind],
+          providedCodeActionKinds: GxCodeActionProvider.providedCodeActionKinds,
         },
       ),
       vscode.languages.registerRenameProvider(
