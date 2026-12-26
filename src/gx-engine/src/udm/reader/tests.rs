@@ -2445,3 +2445,584 @@ fn nested_level_propagates_root_collection_database_errors() {
         "failed DB lookup must not cache None in decoded_sdt_structures"
     );
 }
+
+fn tx_attr_numeric_props(name: &str, primary: bool) -> String {
+    let class = if primary {
+        "<Property><Name>Class</Name><Value>PRIMARY</Value></Property>"
+    } else {
+        ""
+    };
+    format!(
+        r#"<Properties><Property><Name>Name</Name><Value>{name}</Value></Property>{class}<Property><Name>OBJ_TYPE</Name><Value>id_OTYPE_ATT</Value></Property><Property><Name>ATTCUSTOMTYPE</Name><Value>&lt;AttCustomType&gt;&lt;DataType&gt;4&lt;/DataType&gt;&lt;/AttCustomType&gt;</Value></Property><Property><Name>Length</Name><Value>4</Value></Property><Property><Name>Decimals</Name><Value>0</Value></Property><Property><Name>AttMaxLen</Name><Value>4</Value></Property><Property><Name>AttAvgLen</Name><Value>0</Value></Property><Property><Name>IsDefault</Name><Value>False</Value></Property></Properties>"#
+    )
+}
+
+fn tx_attr_char_props(name: &str) -> String {
+    format!(
+        r#"<Properties><Property><Name>Name</Name><Value>{name}</Value></Property><Property><Name>OBJ_TYPE</Name><Value>id_OTYPE_ATT</Value></Property><Property><Name>ATTCUSTOMTYPE</Name><Value>&lt;AttCustomType&gt;&lt;DataType&gt;5&lt;/DataType&gt;&lt;/AttCustomType&gt;</Value></Property><Property><Name>IsDefault</Name><Value>False</Value></Property></Properties>"#
+    )
+}
+
+fn tx_attr_super_key_props(name: &str, super_id: i32) -> String {
+    format!(
+        r#"<Properties><Property><Name>Name</Name><Value>{name}</Value></Property><Property><Name>Class</Name><Value>PRIMARY</Value></Property><Property><Name>OBJ_TYPE</Name><Value>id_OTYPE_ATT</Value></Property><Property><Name>SuperTypeKey</Name><Value>{super_id}</Value></Property><Property><Name>IsDefault</Name><Value>False</Value></Property></Properties>"#
+    )
+}
+
+fn tx_structure_xml(attrs: &[(i32, bool)]) -> String {
+    let mut xml =
+        String::from(r#"<?xml version="1.0" encoding="utf-16"?><Level Id="1"><Properties />"#);
+    for (id, is_key) in attrs {
+        let key_str = if *is_key { "True" } else { "False" };
+        xml.push_str(&format!(
+            r#"<Attribute Id="{id}" IsKey="{key_str}"><Properties /></Attribute>"#
+        ));
+    }
+    xml.push_str("</Level>");
+    xml
+}
+
+fn parse_values_tuples(sql: &str) -> Vec<(i32, i32, i32)> {
+    let Some(values_start) = sql.find("VALUES ") else {
+        return Vec::new();
+    };
+    let rest = &sql[values_start + "VALUES ".len()..];
+    let Some(values_end) = rest.find(") AS k") else {
+        return Vec::new();
+    };
+    rest[..values_end]
+        .split("), (")
+        .map(|tuple| {
+            let clean = tuple.trim_matches(|c| c == '(' || c == ')' || c == ' ');
+            let parts: Vec<i32> = clean
+                .split(',')
+                .map(|p| p.trim().parse::<i32>().expect("numeric tuple part"))
+                .collect();
+            (parts[0], parts[1], parts[2])
+        })
+        .collect()
+}
+
+fn make_live_transaction_client(
+    tx_name: &str,
+    structure_xml: &str,
+    catalog_attrs: Vec<(i32, String)>,
+    attr_props: BTreeMap<i32, Option<String>>,
+) -> (Arc<UdmClient>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let entity_types_raw = InMemoryDatabase::new()
+        .entity_types
+        .iter()
+        .map(|et| format!("{}\t{}\t{}", et.entity_type_id, et.name, et.namespace))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut active_lines = vec![format!("43\t500\t1\t{tx_name}")];
+    for (id, name) in &catalog_attrs {
+        active_lines.push(format!("27\t{id}\t1\t{name}"));
+    }
+    let active_objects_raw = active_lines.join("\n");
+    let structure_blob = encode_blob(structure_xml, true).unwrap();
+    let captured: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured_hook = Arc::clone(&captured);
+
+    let client = UdmClient::from_connection_info(live_test_connection_info()).with_live_sql_hook(
+        move |sql| {
+            captured_hook.lock().unwrap().push(sql.to_string());
+            if sql.contains("FROM EntityType") {
+                return Ok(entity_types_raw.clone());
+            }
+            if sql.contains("FROM ModelEntityVersion") && sql.contains("EntityGuid") {
+                return Ok(String::new());
+            }
+            if sql.contains("FROM ModelEntityVersion") && sql.contains("ModelEntityVersionName") {
+                return Ok(active_objects_raw.clone());
+            }
+            if sql.contains("FROM EntityVersionComposition")
+                && sql.contains("CompoundEntityTypeId = 43")
+                && sql.contains("CompoundEntityId = 500")
+            {
+                return Ok("104\t5001\t1".to_string());
+            }
+            if sql.contains("FROM EntityVersion")
+                && sql.contains("EntityVersionData")
+                && sql.contains("EntityTypeId = 104")
+                && sql.contains("EntityId = 5001")
+            {
+                return Ok(format!(
+                    "PRESENT\t{}\t{}\t0\t",
+                    structure_blob.len(),
+                    hex_upper(&structure_blob)
+                ));
+            }
+            if sql.contains("SELECT 'PRESENT'")
+                && sql.contains("EntityVersionData")
+                && sql.contains("EntityTypeId = 27")
+                && let Some(id_start) = sql.find("EntityId = ")
+            {
+                let rest = &sql[id_start + "EntityId = ".len()..];
+                let id_str = rest.split_whitespace().next().unwrap_or("");
+                if let Ok(id) = id_str.parse::<i32>()
+                    && let Some(maybe_props) = attr_props.get(&id)
+                {
+                    let data = b"BLOB";
+                    return match maybe_props {
+                        Some(props) => {
+                            let bytes = props.as_bytes();
+                            Ok(format!(
+                                "PRESENT\t{}\t{}\t{}\t{}\r\n",
+                                data.len(),
+                                hex_upper(data),
+                                bytes.len(),
+                                hex_upper(bytes)
+                            ))
+                        }
+                        None => Ok(format!(
+                            "PRESENT\t{}\t{}\t0\tNULL\r\n",
+                            data.len(),
+                            hex_upper(data)
+                        )),
+                    };
+                }
+            }
+            if sql.contains("FROM EntityVersion e JOIN (VALUES")
+                && !sql.contains("EntityVersionData")
+            {
+                let mut out = String::new();
+                for (ty, id, ver) in parse_values_tuples(sql) {
+                    if ty != 27 {
+                        continue;
+                    }
+                    if let Some(maybe_props) = attr_props.get(&id) {
+                        match maybe_props {
+                            Some(props) => {
+                                let bytes = props.as_bytes();
+                                out.push_str(&format!(
+                                    "{ty}\t{id}\t{ver}\t{}\t{}\r\n",
+                                    bytes.len(),
+                                    hex_upper(bytes)
+                                ));
+                            }
+                            None => {
+                                out.push_str(&format!("{ty}\t{id}\t{ver}\t0\tNULL\r\n"));
+                            }
+                        }
+                    }
+                }
+                return Ok(out);
+            }
+            Ok(String::new())
+        },
+    );
+    (Arc::new(client), captured)
+}
+
+#[test]
+fn transaction_structure_batches_attribute_properties_by_supertype_wave_without_data_blobs() {
+    // 60 direct attributes:
+    // - 1001 (key) -> SuperTypeKey 2001 -> SuperTypeKey 3001 (depth 2)
+    // - 1002 (key) -> SuperTypeKey 2002 (depth 1)
+    // - 1003..=1060 (non-key Character attributes)
+    let mut structure_attrs = vec![(1001, true), (1002, true)];
+    for id in 1003..=1060 {
+        structure_attrs.push((id, false));
+    }
+    let structure_xml = tx_structure_xml(&structure_attrs);
+
+    let mut catalog_attrs = vec![
+        (1001, "OrderKeyA".to_string()),
+        (1002, "OrderKeyB".to_string()),
+        (2001, "MidKeyA".to_string()),
+        (2002, "RootKeyB".to_string()),
+        (3001, "RootKeyA".to_string()),
+    ];
+    let mut attr_props: BTreeMap<i32, Option<String>> = BTreeMap::from([
+        (1001, Some(tx_attr_super_key_props("OrderKeyA", 2001))),
+        (1002, Some(tx_attr_super_key_props("OrderKeyB", 2002))),
+        (2001, Some(tx_attr_super_key_props("MidKeyA", 3001))),
+        (2002, Some(tx_attr_numeric_props("RootKeyB", true))),
+        (3001, Some(tx_attr_numeric_props("RootKeyA", true))),
+    ]);
+    for id in 1003..=1060 {
+        let name = format!("OrderField{id}");
+        attr_props.insert(id, Some(tx_attr_char_props(&name)));
+        catalog_attrs.push((id, name));
+    }
+
+    // Live SQL path
+    let (live_client, captured) = make_live_transaction_client(
+        "TWideOrder",
+        &structure_xml,
+        catalog_attrs.clone(),
+        attr_props.clone(),
+    );
+    let live_reader = UdmReader::new(Arc::clone(&live_client));
+    let live_loaded = live_reader
+        .load_object_by_name("TWideOrder", None)
+        .expect("live load_object_by_name")
+        .expect("TWideOrder exists");
+    assert!(
+        live_loaded.object.refusal.is_none(),
+        "unexpected refusal: {:?}",
+        live_loaded.object.refusal
+    );
+    let live_json = live_loaded
+        .object
+        .source_parts
+        .iter()
+        .find(|p| p.name == "STRUCTURE")
+        .expect("STRUCTURE part")
+        .source
+        .clone();
+
+    // Verify SQL behavior: exactly 3 batched properties-only waves (depth 0, 1, 2), zero EntityVersionData reads for attributes.
+    let sqls = captured.lock().unwrap();
+    let attr_ev_queries: Vec<&String> = sqls
+        .iter()
+        .filter(|s| {
+            s.contains("FROM EntityVersion")
+                && (s.contains("(27,") || s.contains("EntityTypeId = 27"))
+        })
+        .collect();
+    assert_eq!(
+        attr_ev_queries.len(),
+        3,
+        "expected exactly 3 BFS wave queries for depth-2 SuperTypeKey chain, got {}: {attr_ev_queries:#?}",
+        attr_ev_queries.len()
+    );
+    for query in &attr_ev_queries {
+        assert!(
+            query.contains("EntityVersionProperties") && !query.contains("EntityVersionData"),
+            "attribute query must select only EntityVersionProperties without EntityVersionData: {query}"
+        );
+    }
+    assert_eq!(parse_values_tuples(attr_ev_queries[0]).len(), 60);
+    assert_eq!(
+        parse_values_tuples(attr_ev_queries[1]),
+        vec![(27, 2001, 1), (27, 2002, 1)]
+    );
+    assert_eq!(parse_values_tuples(attr_ev_queries[2]), vec![(27, 3001, 1)]);
+
+    // Cache integrity: properties-only batch must never insert partial Attribute records into
+    // storage.entity_versions, so a subsequent full `get_entity_version` still queries SQL.
+    drop(sqls);
+    let _ = live_client.get_entity_version(27, 1001, 1);
+    let post_sqls = captured.lock().unwrap();
+    assert!(
+        post_sqls.iter().any(|s| {
+            s.contains("SELECT 'PRESENT'")
+                && s.contains("EntityVersionData")
+                && s.contains("EntityTypeId = 27")
+                && s.contains("EntityId = 1001")
+        }),
+        "partial Attribute EntityVersion records must not be inserted into storage.entity_versions"
+    );
+
+    // In-memory parity: identical JSON output with zero SQL.
+    let mem_client = Arc::new(UdmClient::new_in_memory());
+    mem_client
+        .insert_model_entity_version(ModelEntityVersionRecord {
+            model_id: 1,
+            entity_type_id: 43,
+            entity_id: 500,
+            entity_version_id: 1,
+            name: "TWideOrder".to_string(),
+        })
+        .unwrap();
+    mem_client
+        .insert_entity_version(EntityVersionRecord {
+            entity_type_id: 104,
+            entity_id: 5001,
+            entity_version_id: 1,
+            data: encode_blob(&structure_xml, true).unwrap(),
+            properties: None,
+        })
+        .unwrap();
+    mem_client
+        .insert_composition(EntityVersionCompositionRecord {
+            compound_entity_type_id: 43,
+            compound_entity_id: 500,
+            compound_entity_version_id: 1,
+            component_entity_type_id: 104,
+            component_entity_id: 5001,
+            component_entity_version_id: 1,
+        })
+        .unwrap();
+    for (id, name) in &catalog_attrs {
+        mem_client
+            .insert_model_entity_version(ModelEntityVersionRecord {
+                model_id: 1,
+                entity_type_id: 27,
+                entity_id: *id,
+                entity_version_id: 1,
+                name: name.clone(),
+            })
+            .unwrap();
+        mem_client
+            .insert_entity_version(EntityVersionRecord {
+                entity_type_id: 27,
+                entity_id: *id,
+                entity_version_id: 1,
+                data: Vec::new(),
+                properties: attr_props.get(id).cloned().flatten(),
+            })
+            .unwrap();
+    }
+    let mem_reader = UdmReader::new(mem_client);
+    let mem_loaded = mem_reader
+        .load_object_by_name("TWideOrder", None)
+        .expect("in-memory load")
+        .expect("TWideOrder exists");
+    let mem_json = mem_loaded
+        .object
+        .source_parts
+        .iter()
+        .find(|p| p.name == "STRUCTURE")
+        .expect("STRUCTURE part")
+        .source
+        .clone();
+    assert_eq!(live_json, mem_json);
+
+    let parsed: crate::transaction::TransactionStructure =
+        serde_json::from_str(&live_json).expect("valid TransactionStructure JSON");
+    assert_eq!(parsed.root.attributes.len(), 60);
+    assert_eq!(
+        parsed.root.attributes[0].data_type,
+        Some(DataType::Numeric {
+            precision: 4,
+            scale: 0
+        })
+    );
+    assert_eq!(
+        parsed.root.attributes[1].data_type,
+        Some(DataType::Numeric {
+            precision: 4,
+            scale: 0
+        })
+    );
+    assert_eq!(parsed.key_references.len(), 2);
+}
+
+#[test]
+fn transaction_structure_prefetched_attributes_issue_zero_sql() {
+    let structure_xml = tx_structure_xml(&[(1001, true), (1002, false)]);
+    let catalog_attrs = vec![
+        (1001, "PrefKey".to_string()),
+        (1002, "PrefCode".to_string()),
+        (2001, "PrefRootKey".to_string()),
+    ];
+    let attr_props: BTreeMap<i32, Option<String>> = BTreeMap::from([
+        (1001, Some(tx_attr_super_key_props("PrefKey", 2001))),
+        (1002, Some(tx_attr_char_props("PrefCode"))),
+        (2001, Some(tx_attr_numeric_props("PrefRootKey", true))),
+    ]);
+
+    let (client, captured) = make_live_transaction_client(
+        "TPrefetched",
+        &structure_xml,
+        catalog_attrs,
+        BTreeMap::new(), // Live hook has NO attribute rows; all must be served from storage.
+    );
+    // Pre-seed storage.entity_versions as full-model prefetch would.
+    for (id, props) in &attr_props {
+        client
+            .insert_entity_version(EntityVersionRecord {
+                entity_type_id: 27,
+                entity_id: *id,
+                entity_version_id: 1,
+                data: vec![1, 2, 3],
+                properties: props.clone(),
+            })
+            .unwrap();
+    }
+
+    let reader = UdmReader::new(Arc::clone(&client));
+    let loaded = reader
+        .load_object_by_name("TPrefetched", None)
+        .expect("load_object_by_name")
+        .expect("TPrefetched exists");
+    assert!(loaded.object.refusal.is_none());
+
+    let sqls = captured.lock().unwrap();
+    let attr_sql_count = sqls
+        .iter()
+        .filter(|s| {
+            s.contains("FROM EntityVersion")
+                && (s.contains("(27,") || s.contains("EntityTypeId = 27"))
+        })
+        .count();
+    assert_eq!(
+        attr_sql_count, 0,
+        "prefetched attributes must issue zero SQL queries"
+    );
+}
+
+#[test]
+fn transaction_structure_refusals_and_edge_cases_preserve_errors_and_document_order() {
+    // 1. Missing EntityVersion row for attribute
+    let structure_xml = tx_structure_xml(&[(1001, true), (1002, false)]);
+    let (client, _) = make_live_transaction_client(
+        "TMissingRow",
+        &structure_xml,
+        vec![(1001, "KeyA".into()), (1002, "FieldB".into())],
+        BTreeMap::from([(1001, Some(tx_attr_numeric_props("KeyA", true)))]),
+    );
+    let loaded = UdmReader::new(client)
+        .load_object_by_name("TMissingRow", None)
+        .unwrap()
+        .unwrap();
+    let refusal = loaded.object.refusal.as_deref().expect("refusal");
+    assert!(
+        refusal.contains("attribute 1002 ('FieldB') of 'TMissingRow': its Attribute row is not stored at the composed version"),
+        "{refusal}"
+    );
+
+    // 2. Attribute row with None properties
+    let (client, _) = make_live_transaction_client(
+        "TNoneProps",
+        &structure_xml,
+        vec![(1001, "KeyA".into()), (1002, "FieldB".into())],
+        BTreeMap::from([
+            (1001, Some(tx_attr_numeric_props("KeyA", true))),
+            (1002, None),
+        ]),
+    );
+    let loaded = UdmReader::new(client)
+        .load_object_by_name("TNoneProps", None)
+        .unwrap()
+        .unwrap();
+    let refusal = loaded.object.refusal.as_deref().expect("refusal");
+    assert!(
+        refusal.contains(
+            "attribute 1002 ('FieldB') of 'TNoneProps': its Attribute row stores no properties"
+        ),
+        "{refusal}"
+    );
+
+    // 3. Document-order preservation: attribute 1001 has no stored name, while attribute 1002 has
+    // malformed XML. Prefetch must not fail early on 1002; decode must report 1001's missing name.
+    let (client, _) = make_live_transaction_client(
+        "TDocOrder",
+        &structure_xml,
+        vec![(1002, "FieldB".into())],
+        BTreeMap::from([(1002, Some("<Properties><Broken".to_string()))]),
+    );
+    let loaded = UdmReader::new(client)
+        .load_object_by_name("TDocOrder", None)
+        .unwrap()
+        .unwrap();
+    let refusal = loaded.object.refusal.as_deref().expect("refusal");
+    assert!(
+        refusal.contains("attribute 1001 of 'TDocOrder' has no stored name"),
+        "{refusal}"
+    );
+
+    // 4. Cyclic SuperTypeKey chain (1001 -> 2001 -> 1001): prefetch terminates and emits cycle refusal.
+    let cycle_xml = tx_structure_xml(&[(1001, true)]);
+    let (client, captured) = make_live_transaction_client(
+        "TCycle",
+        &cycle_xml,
+        vec![(1001, "CycleA".into()), (2001, "CycleB".into())],
+        BTreeMap::from([
+            (1001, Some(tx_attr_super_key_props("CycleA", 2001))),
+            (2001, Some(tx_attr_super_key_props("CycleB", 1001))),
+        ]),
+    );
+    let loaded = UdmReader::new(client)
+        .load_object_by_name("TCycle", None)
+        .unwrap()
+        .unwrap();
+    let refusal = loaded.object.refusal.as_deref().expect("cycle refusal");
+    assert!(
+        refusal.contains("its SuperTypeKey chain is cyclic: attribute 1001 is reached twice"),
+        "{refusal}"
+    );
+    let attr_queries = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.contains("FROM EntityVersion") && s.contains("(27,"))
+        .count();
+    assert_eq!(attr_queries, 2, "2-node cycle should terminate in 2 waves");
+
+    // 5. Non-native XML is held unchanged with zero attribute SQL queries.
+    let non_native = r#"<Structure><Level Name="TNonNative"><Attribute Name="TNonNativeId" Key="True"/></Level></Structure>"#;
+    let (client, captured) =
+        make_live_transaction_client("TNonNative", non_native, Vec::new(), BTreeMap::new());
+    let loaded = UdmReader::new(client)
+        .load_object_by_name("TNonNative", None)
+        .unwrap()
+        .unwrap();
+    assert!(loaded.object.refusal.is_none());
+    let held = &loaded
+        .object
+        .source_parts
+        .iter()
+        .find(|p| p.name == "STRUCTURE")
+        .unwrap()
+        .source;
+    assert_eq!(held, non_native);
+    let attr_queries = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.contains("FROM EntityVersion") && s.contains("(27,"))
+        .count();
+    assert_eq!(attr_queries, 0);
+}
+
+#[test]
+fn transaction_structure_over_500_attributes_chunks_properties_batch_queries() {
+    let mut structure_attrs = vec![(1, true)];
+    for id in 2..=520 {
+        structure_attrs.push((id, false));
+    }
+    let structure_xml = tx_structure_xml(&structure_attrs);
+    let mut catalog_attrs = Vec::with_capacity(520);
+    let mut attr_props = BTreeMap::new();
+    for id in 1..=520 {
+        let name = format!("WideAttr{id}");
+        let props = if id == 1 {
+            tx_attr_numeric_props(&name, true)
+        } else {
+            tx_attr_char_props(&name)
+        };
+        catalog_attrs.push((id, name));
+        attr_props.insert(id, Some(props));
+    }
+
+    let (client, captured) =
+        make_live_transaction_client("T520Attrs", &structure_xml, catalog_attrs, attr_props);
+    let loaded = UdmReader::new(client)
+        .load_object_by_name("T520Attrs", None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        loaded.object.refusal.is_none(),
+        "unexpected refusal: {:?}",
+        loaded.object.refusal
+    );
+    let json = &loaded
+        .object
+        .source_parts
+        .iter()
+        .find(|p| p.name == "STRUCTURE")
+        .unwrap()
+        .source;
+    let parsed: crate::transaction::TransactionStructure = serde_json::from_str(json).unwrap();
+    assert_eq!(parsed.root.attributes.len(), 520);
+
+    let sqls = captured.lock().unwrap();
+    let attr_queries: Vec<&String> = sqls
+        .iter()
+        .filter(|s| s.contains("FROM EntityVersion") && s.contains("(27,"))
+        .collect();
+    assert_eq!(
+        attr_queries.len(),
+        2,
+        "520 attributes must chunk into 2 VALUES queries (500 + 20)"
+    );
+    assert_eq!(parse_values_tuples(attr_queries[0]).len(), 500);
+    assert_eq!(parse_values_tuples(attr_queries[1]).len(), 20);
+    for query in &attr_queries {
+        assert!(query.contains("EntityVersionProperties") && !query.contains("EntityVersionData"));
+    }
+}

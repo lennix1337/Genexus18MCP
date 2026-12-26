@@ -1,6 +1,28 @@
 {
 	"name": "GeneXus Dark",
 	"type": "dark",
+	"semanticHighlighting": true,
+	"semanticTokenColors": {
+		"parameter": "#9CDCFE",
+		"parameter.readonly": {
+			"foreground": "#9CDCFE",
+			"italic": true
+		},
+		"variable": "#B5CEA8",
+		"property": "#C586C0",
+		"method": "#DCDCAA",
+		"function": "#DCDCAA",
+		"function.defaultLibrary": "#4FC1FF",
+		"class": "#4EC9B0",
+		"namespace": "#4EC9B0",
+		"enumMember": "#4FC1FF",
+		"attribute": "#CE9178",
+		"kbObject": "#3DC9B0",
+		"subroutine": {
+			"foreground": "#E5A00D",
+			"bold": true
+		}
+	},
 	"colors": {
 		"editor.background": "#1E1E1E",
 		"editor.foreground": "#D4D4D4",

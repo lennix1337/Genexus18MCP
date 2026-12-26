@@ -17,7 +17,7 @@ interface SymbolBlockFrame {
 const RULE_REGEX = /^(\s*)(parm|order|where)\s*\(.*\)/i;
 const UNQUOTED_IDENT_REGEX = /^[&a-zA-Z0-9_.]+/;
 
-function parseNamedBlock(
+export function parseNamedBlock(
   nonCommentText: string,
   lineIndex: number,
   keywordStart: number,

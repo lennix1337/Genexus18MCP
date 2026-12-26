@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Text;
 
@@ -63,6 +64,63 @@ namespace GxMcp.Worker
     /// </summary>
     internal static class ProcessLauncher
     {
+        /// <summary>
+        /// 30 s cap for git invocations: `git log` on a large repo with many commits
+        /// and GIT_PAGER=cat can take double-digit seconds on first invocation while
+        /// git refreshes its packed-refs cache.
+        /// </summary>
+        internal const int DefaultGitTimeoutMs = 30000;
+
+        /// <summary>
+        /// Prepended to every worker git invocation so a configured paginator cannot
+        /// block on a terminal-detect probe and ANSI color sequences stay out of
+        /// parsed output.
+        /// </summary>
+        internal const string NonInteractiveGitPrefix = "--no-pager -c color.ui=false";
+
+        /// <summary>
+        /// Blocks credential/GPG prompts that would otherwise wedge on the inherited
+        /// stdio pipe, and prevents a configured paginator from holding a
+        /// terminal-detect probe open.
+        /// </summary>
+        internal static readonly ReadOnlyDictionary<string, string> NonInteractiveGitEnv =
+            new ReadOnlyDictionary<string, string>(new Dictionary<string, string>
+            {
+                { "GIT_TERMINAL_PROMPT", "0" },
+                { "GIT_PAGER", "cat" },
+            });
+
+        /// <summary>
+        /// Prepends <see cref="NonInteractiveGitPrefix"/> to <paramref name="arguments"/>
+        /// without adding a trailing space when <paramref name="arguments"/> is empty.
+        /// </summary>
+        internal static string BuildGitArguments(string arguments)
+        {
+            return string.IsNullOrWhiteSpace(arguments)
+                ? NonInteractiveGitPrefix
+                : NonInteractiveGitPrefix + " " + arguments;
+        }
+
+        /// <summary>
+        /// Runs <c>git</c> with the shared non-interactive flags, environment, and
+        /// default timeout while letting each caller choose its own output encoding
+        /// and outcome mapping.
+        /// </summary>
+        internal static ProcessOutcome RunGit(
+            string arguments,
+            string workingDirectory,
+            Encoding outputEncoding = null,
+            int timeoutMs = DefaultGitTimeoutMs)
+        {
+            return Run(
+                "git",
+                BuildGitArguments(arguments),
+                workingDirectory,
+                timeoutMs,
+                outputEncoding,
+                NonInteractiveGitEnv);
+        }
+
         /// <summary>
         /// Starts <paramref name="executable"/>, waits up to
         /// <paramref name="timeoutMs"/>, and returns what it produced.

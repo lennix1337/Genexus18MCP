@@ -164,33 +164,93 @@ impl UdmReader {
         targets: &BTreeMap<(i32, i32), Target>,
         resolver: &EntityTypeResolver,
     ) -> Option<String> {
-        if !stored_transaction::is_native_level(&stored) {
-            return Some(stored);
-        }
+        let transaction = object.name.clone();
+        let parsed = match stored_transaction::parse_structure(&stored, &transaction) {
+            stored_transaction::ParsedStructure::NonNative => return Some(stored),
+            stored_transaction::ParsedStructure::Invalid(error) => {
+                object.refusal.get_or_insert(format!("STRUCTURE: {error}"));
+                return None;
+            }
+            stored_transaction::ParsedStructure::Native(parsed) => parsed,
+        };
         let attribute_type = resolver.object_type_id(ObjectKind::Attribute).ok();
         let attribute_name = |id: i32| {
             attribute_type
                 .and_then(|ty| targets.get(&(ty, id)))
                 .map(|target| target.name.clone())
         };
+
+        // Prefetch referenced Attribute properties in breadth-first waves (direct attributes first,
+        // then unseen SuperTypeKey ancestors of untyped attributes) using properties-only batch
+        // queries, and memoize each parsed AttributeRow so each row's XML is parsed once.
+        let mut attribute_rows: BTreeMap<i32, Result<stored_variables::AttributeRow, String>> =
+            BTreeMap::new();
+        if let Some(ty) = attribute_type {
+            let mut visited: BTreeSet<i32> = BTreeSet::new();
+            let mut frontier: Vec<i32> = parsed.attribute_ids();
+            while !frontier.is_empty() {
+                let mut wave_ids: Vec<(i32, (i32, i32, i32))> = Vec::new();
+                for id in std::mem::take(&mut frontier) {
+                    if !visited.insert(id) {
+                        continue;
+                    }
+                    match targets.get(&(ty, id)) {
+                        Some(target) => {
+                            wave_ids
+                                .push((id, (target.entity_type_id, id, target.entity_version_id)));
+                        }
+                        None => {
+                            attribute_rows.insert(
+                                id,
+                                Err("its Attribute object is not in the catalog".to_string()),
+                            );
+                        }
+                    }
+                }
+                if wave_ids.is_empty() {
+                    break;
+                }
+                let keys: Vec<(i32, i32, i32)> = wave_ids.iter().map(|(_, key)| *key).collect();
+                let fetched = match self.client.get_entity_version_properties_batch(&keys) {
+                    Ok(fetched) => fetched,
+                    Err(error) => {
+                        for (id, _) in wave_ids {
+                            attribute_rows.insert(id, Err(error.clone()));
+                        }
+                        break;
+                    }
+                };
+                for (id, key) in wave_ids {
+                    let parsed_row =
+                        match fetched.get(&key) {
+                            None => Err("its Attribute row is not stored at the composed version"
+                                .to_string()),
+                            Some(None) => Err("its Attribute row stores no properties".to_string()),
+                            Some(Some(properties)) => stored_variables::attribute_row(properties),
+                        };
+                    if let Ok(ref row) = parsed_row
+                        && row.data_type.is_none()
+                        && let Some(super_id) = row.super_type_key
+                        && !visited.contains(&super_id)
+                    {
+                        frontier.push(super_id);
+                    }
+                    attribute_rows.insert(id, parsed_row);
+                }
+            }
+        }
+
         // An attribute's row is read at the version the model serves, and decoded by the attribute allowlist.
         // Every other attribute the type or the link needs is read the same way; none falls back to an older
         // version, so a missing or unreadable row refuses the Transaction.
         let attribute_row_of = |id: i32| -> Result<stored_variables::AttributeRow, String> {
-            let ty =
-                attribute_type.ok_or("the Attribute object type is not in this Knowledge Base")?;
-            let target = targets
-                .get(&(ty, id))
-                .ok_or("its Attribute object is not in the catalog")?;
-            let row = self
-                .client
-                .get_entity_version(target.entity_type_id, id, target.entity_version_id)?
-                .ok_or("its Attribute row is not stored at the composed version")?;
-            let properties = row
-                .properties
-                .as_deref()
-                .ok_or("its Attribute row stores no properties")?;
-            stored_variables::attribute_row(properties)
+            if let Some(cached) = attribute_rows.get(&id) {
+                return cached.clone();
+            }
+            if attribute_type.is_none() {
+                return Err("the Attribute object type is not in this Knowledge Base".to_string());
+            }
+            Err("its Attribute object is not in the catalog".to_string())
         };
         // A key that stores no type of its own inherits the type of the key its SuperTypeKey names, through the
         // chain of untyped keys that leads to a stored type (`stored_variables::resolve_attribute_type`).
@@ -216,8 +276,7 @@ impl UdmReader {
             attribute_type: &attribute_type_of,
             attribute_super_key: &attribute_super_key,
         };
-        let transaction = object.name.clone();
-        let decoded = stored_transaction::decode(&stored, &transaction, &lookup).and_then(|s| {
+        let decoded = parsed.decode(&transaction, &lookup).and_then(|s| {
             serde_json::to_string(&s)
                 .map_err(|e| format!("cannot write the Transaction structure: {e}"))
         });
