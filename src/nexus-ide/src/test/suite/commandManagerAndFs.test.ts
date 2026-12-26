@@ -3,7 +3,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
-import { GxFileSystemProvider } from "../../gxFileSystem";
+import { GxFileSystemProvider, runBoundedTypedQueries } from "../../gxFileSystem";
+import { GxMcpToolError } from "../../utils/McpErrorFormatter";
 import { rebuildSearchIndex } from "../../extension";
 import { GxShadowService } from "../../gxShadowService";
 import { CommandManager } from "../../managers/CommandManager";
@@ -1147,5 +1148,185 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
     } finally {
       errHarness.restore();
     }
+  });
+
+  test("_writeFile formats canonical McpResponse.Err with hint and updates diagnostics before throwing GxMcpToolError", async () => {
+    const provider = new GxFileSystemProvider();
+    const uri = vscode.Uri.parse("gxkb18:/Procedure/SaveStructuredErr.gx");
+    const issues = [{ line: 3, message: "Unknown variable &Foo" }];
+    const diagnosticCalls: Array<{ uri: string; issues: any[] }> = [];
+    provider.setDiagnosticProvider({
+      setDiagnostics: (doc: vscode.TextDocument, reportedIssues: any[]) => {
+        diagnosticCalls.push({ uri: doc.uri.toString(), issues: reportedIssues });
+      },
+    } as any);
+
+    const fakeEditor = {
+      document: { uri },
+    } as unknown as vscode.TextEditor;
+
+    const origVisibleDesc = Object.getOwnPropertyDescriptor(
+      vscode.window,
+      "visibleTextEditors",
+    );
+    const origShowError = vscode.window.showErrorMessage;
+    const shownErrors: string[] = [];
+
+    Object.defineProperty(vscode.window, "visibleTextEditors", {
+      configurable: true,
+      get: () => [fakeEditor],
+    });
+    (vscode.window as any).showErrorMessage = async (msg: string) => {
+      shownErrors.push(msg);
+      return undefined;
+    };
+
+    (provider as any).callMcpTool = async () => ({
+      status: "error",
+      target: "Procedure:SaveStructuredErr",
+      issues,
+      error: {
+        code: "ValidationFailed",
+        message: "Syntax error on line 3.",
+        hint: "Declare &Foo in Variables before saving.",
+      },
+    });
+
+    try {
+      await assert.rejects(
+        () => provider.writeFile(uri, Buffer.from("&Foo = 1", "utf8"), { create: false, overwrite: true }),
+        (err: unknown) =>
+          err instanceof GxMcpToolError &&
+          err.message === "Syntax error on line 3." &&
+          err.payload.hint === "Declare &Foo in Variables before saving.",
+      );
+
+      assert.strictEqual(diagnosticCalls.length, 1);
+      assert.strictEqual(diagnosticCalls[0].uri, uri.toString());
+      assert.deepStrictEqual(diagnosticCalls[0].issues, issues);
+
+      assert.strictEqual(shownErrors.length, 1);
+      assert.ok(shownErrors[0].includes("Syntax error on line 3."));
+      assert.ok(shownErrors[0].includes("Hint: Declare &Foo in Variables before saving."));
+      assert.ok(!shownErrors[0].includes("[object Object]"));
+    } finally {
+      (vscode.window as any).showErrorMessage = origShowError;
+      if (origVisibleDesc) {
+        Object.defineProperty(vscode.window, "visibleTextEditors", origVisibleDesc);
+      }
+    }
+  });
+
+  test("readFile, listObjects, browseObjects, and runBoundedTypedQueries handle structured MCP error objects", async () => {
+    const provider = new GxFileSystemProvider();
+
+    // 1. readFile formats structured error message and hint without [object Object]
+    (provider as any).callMcpTool = async (_name: string, args: any) => {
+      if (Array.isArray(args?.parts)) {
+        throw new Error("skip prefetch");
+      }
+      return {
+        status: "error",
+        error: {
+          code: "ObjectNotFound",
+          message: "Object MissingProc was not found.",
+          hint: "Refresh KB Explorer and retry.",
+        },
+      };
+    };
+    const readBytes = await provider.readFile(
+      vscode.Uri.parse("gxkb18:/Procedure/MissingProc.gx"),
+    );
+    const readText = Buffer.from(readBytes).toString("utf8");
+    assert.ok(readText.startsWith("// Error reading part:"));
+    assert.ok(readText.includes("Object MissingProc was not found."));
+    assert.ok(readText.includes("Hint: Refresh KB Explorer and retry."));
+    assert.ok(!readText.includes("[object Object]"));
+
+    // 2. listObjects throws GxMcpToolError on structured error and legacy string error
+    (provider as any).callMcpTool = async () => ({
+      status: "error",
+      error: {
+        code: "IndexNotReady",
+        message: "Search index is not ready.",
+        hint: "Run Index KB.",
+      },
+    });
+    await assert.rejects(
+      () => provider.listObjects({ limit: 50 }),
+      (err: unknown) =>
+        err instanceof GxMcpToolError &&
+        err.message === "Search index is not ready." &&
+        err.payload.hint === "Run Index KB.",
+    );
+
+    (provider as any).callMcpTool = async () => ({ error: "Legacy list error" });
+    await assert.rejects(
+      () => provider.listObjects({ limit: 50 }),
+      (err: unknown) =>
+        err instanceof GxMcpToolError && err.message === "Legacy list error",
+    );
+
+    // 3. runBoundedTypedQueries throws GxMcpToolError on structured error
+    await assert.rejects(
+      () =>
+        runBoundedTypedQueries(["Procedure"], async () => ({
+          status: "error",
+          error: {
+            code: "QueryFailed",
+            message: "Typed query failed.",
+            hint: "Check worker logs.",
+          },
+        })),
+      (err: unknown) =>
+        err instanceof GxMcpToolError &&
+        err.message === "Typed query failed." &&
+        err.payload.hint === "Check worker logs.",
+    );
+
+    // 4. browseObjects throws GxMcpToolError on non-timeout structured error
+    const browseProvider = new GxFileSystemProvider();
+    (browseProvider as any).listObjects = async () => {
+      throw new Error("skip listObjects");
+    };
+    (browseProvider as any).callMcpTool = async () => ({
+      status: "error",
+      error: {
+        code: "KbUnavailable",
+        message: "Knowledge Base is unavailable.",
+        hint: "Open the KB first.",
+      },
+    });
+    await assert.rejects(
+      () => browseProvider.browseObjects("ModuloA"),
+      (err: unknown) =>
+        err instanceof GxMcpToolError &&
+        err.message === "Knowledge Base is unavailable." &&
+        err.payload.hint === "Open the KB first.",
+    );
+
+    // 5. browseObjects preserves root timeout fallback when structured error message matches /timeout gateway/i
+    const timeoutProvider = new GxFileSystemProvider();
+    let fallbackCalls = 0;
+    (timeoutProvider as any).listObjects = async () => [];
+    (timeoutProvider as any).callMcpTool = async (_tool: string, args: any) => {
+      if (args?.typeFilter) {
+        fallbackCalls += 1;
+        return args.typeFilter === "Module"
+          ? { results: [{ name: "RootMod", type: "Module", parent: "Root Module", parentPath: "" }] }
+          : { results: [] };
+      }
+      return {
+        status: "error",
+        error: {
+          code: "GatewayTimeout",
+          message: "Timeout gateway while listing root objects",
+        },
+      };
+    };
+    const recovered = await timeoutProvider.browseObjects("");
+    assert.ok(fallbackCalls > 0, "expected root timeout fallback to execute");
+    assert.strictEqual(recovered.length, 1);
+    assert.strictEqual(recovered[0].name, "RootMod");
   });
 });
