@@ -74,6 +74,14 @@ async function main() {
 		// Per-run profile: isolates concurrent runs from the shared-profile
 		// `claimInstance` abort and is removed by cleanupProfile after a green run.
 		profile = resolveProfileDirs(cachePath, Date.now(), process.pid);
+		// VS Code runs `wsl.exe -l -q` to list terminal profiles. When WSL hangs, that
+		// child keeps the inherited output open and the finished run never returns.
+		const userSettingsDir = path.join(profile.userDataDir, 'User');
+		await fs.promises.mkdir(userSettingsDir, { recursive: true });
+		await fs.promises.writeFile(
+			path.join(userSettingsDir, 'settings.json'),
+			JSON.stringify({ 'terminal.integrated.useWslProfiles': false }),
+		);
 		launchArgs = [
 			`--user-data-dir=${profile.userDataDir}`,
 			`--extensions-dir=${profile.extensionsDir}`,
