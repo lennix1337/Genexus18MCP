@@ -682,11 +682,10 @@ fn targeted_reads_do_not_poison_subsequent_get_active_objects_full_model_cache()
     };
     let client = UdmClient::from_connection_info(info).with_live_sql_hook(move |sql| {
         captured_hook.lock().expect("lock").push(sql.to_string());
-        if sql.contains("EntityTypeId IN (38)") {
-            Ok("38\t1\t1\tOnlyProc\r\n".to_string())
-        } else if sql.contains("LOWER(ModelEntityVersionName)") {
-            Ok("38\t1\t1\tOnlyProc\r\n".to_string())
-        } else if sql.contains("EntityId = 1") {
+        if sql.contains("EntityTypeId IN (38)")
+            || sql.contains("LOWER(ModelEntityVersionName)")
+            || sql.contains("EntityId = 1")
+        {
             Ok("38\t1\t1\tOnlyProc\r\n".to_string())
         } else {
             // Full-model scan returns all 3 rows.
