@@ -624,7 +624,11 @@ export class StructureView {
           function forgetPendingRemovals() {
             if (!currentData) return;
             delete currentData.allowRemoval;
-            (currentData.children || []).forEach(item => delete item.isNew);
+            const markSaved = items => (items || []).forEach(item => {
+              delete item.isNew;
+              markSaved(item.children);
+            });
+            markSaved(currentData.children);
           }
 
           // Handlers are wired here (the CSP forbids inline onclick/oninput/...).
