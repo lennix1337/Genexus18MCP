@@ -24,6 +24,7 @@
 ### Internal
 
 - Extracted SDK lane liveness thresholds (`SdkStallAfterMs`, `NoProgressStallAfterMsDefault`, `GXMCP_SDK_NO_PROGRESS_STALL_MS`), five-state classification, stall-reason mapping, and stalled-state checks into `src/GxMcp.Shared/SharedHost/SdkLivenessClassifier.cs`, updating `WorkerLivenessClassifier` and `SharedWorkerHostRuntime` to delegate to it and replacing source-text constant scraping with direct classifier and single-source ownership tests.
+- Extracted shared `hasMcpErrorField` and `hasMcpFailureFlag` predicates into `src/nexus-ide/src/utils/McpResponseStatus.ts` and updated `isMcpSuccessResponse`, `McpResponseEnvelope.unwrapMcpResponsePayload`, `McpErrorFormatter.hasMcpError`, and `CommandManager.getGatewayFailureMessage` to delegate to them without changing runtime behavior.
 - Migrated the `rust` (`gxwire`) and `rust-engine` (`gx-engine`) CI jobs in `.github/workflows/ci.yml` from raw `actions/cache` (`target/` + `**/*.rs` keys) to SHA-pinned `Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0` (`v2.9.3`) with explicit `workspaces` mappings and `cache-bin: false`, and added `Test-RustCachePolicy` with negative mutation checks to `scripts/tests/test-ci-workflow-policy.ps1`.
 
 ## v4.11.0 - 2026-12-26
