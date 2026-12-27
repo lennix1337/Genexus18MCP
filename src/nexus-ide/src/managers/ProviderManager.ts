@@ -18,6 +18,7 @@ import { GxCallHierarchyProvider } from "../callHierarchyProvider";
 import { GxInlayHintsProvider } from "../inlayHintsProvider";
 import { GxFoldingRangeProvider } from "../foldingRangeProvider";
 import { GxDocumentHighlightProvider } from "../documentHighlightProvider";
+import { GxSelectionRangeProvider } from "../selectionRangeProvider";
 import {
   GX_SEMANTIC_TOKENS_LEGEND,
   GxSemanticTokensProvider,
@@ -147,6 +148,10 @@ export class ProviderManager {
       vscode.languages.registerDocumentHighlightProvider(
         "genexus",
         new GxDocumentHighlightProvider(),
+      ),
+      vscode.languages.registerSelectionRangeProvider(
+        "genexus",
+        new GxSelectionRangeProvider(),
       ),
       vscode.languages.registerDocumentSemanticTokensProvider(
         "genexus",
