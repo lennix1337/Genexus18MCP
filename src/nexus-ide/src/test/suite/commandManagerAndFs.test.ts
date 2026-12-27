@@ -381,16 +381,20 @@ suite("GxFileSystemProvider.readFile - active MCP migration & cache hygiene", ()
 });
 
 suite("CommandManager - migrated tools, references, error handling, and channel reuse", () => {
-  test("nexus-ide.getSQL invokes genexus_db(action=sql_ddl), renders ddl/dbms/source, and reuses GeneXus SQL channel", async () => {
+  test("nexus-ide.getSQL invokes genexus_db(action=sql_ddl), unwraps canonical McpResponse.Ok envelope, renders ddl/dbms/source, and reuses GeneXus SQL channel", async () => {
     const harness = createCommandHarness();
     try {
       const mcpCalls: Array<{ name: string; args: any }> = [];
       (harness.fsProvider as any).callMcpTool = async (name: string, args: any) => {
         mcpCalls.push({ name, args });
         return {
-          ddl: "CREATE TABLE Customer (CustomerId NUMBER);",
-          dbms: "Oracle",
-          source: "Native (reorg.sql)",
+          status: "ok",
+          code: "TableDDL",
+          result: {
+            ddl: "CREATE TABLE Customer (CustomerId NUMBER);",
+            dbms: "Oracle",
+            source: "Native (reorg.sql)",
+          },
         };
       };
 
@@ -417,6 +421,51 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
       assert.ok(joined.includes("Native (reorg.sql)"));
       assert.strictEqual(harness.infoMessages.length, 2);
       assert.strictEqual(harness.errorMessages.length, 0);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.getSQL surfaces canonical McpResponse.Err message and handles missing or truncated ddl", async () => {
+    const harness = createCommandHarness();
+    try {
+      let response: unknown = {
+        status: "error",
+        error: {
+          code: "TableDDLFailed",
+          message: "Table Customer not found in KB.",
+        },
+      };
+      (harness.fsProvider as any).callMcpTool = async () => response;
+
+      const handler = harness.commands.get("nexus-ide.getSQL")!;
+      await handler({ gxName: "Customer" });
+
+      assert.strictEqual(harness.infoMessages.length, 0);
+      assert.strictEqual(harness.errorMessages.length, 1);
+      assert.ok(
+        harness.errorMessages[0].includes("Table Customer not found in KB."),
+        `expected Worker error message, got: ${harness.errorMessages[0]}`,
+      );
+
+      response = {
+        status: "ok",
+        code: "TableDDL",
+        isTruncated: true,
+        result: {
+          ddl: "CREATE TABLE Customer (CustomerId NUMBER);",
+          dbms: "Oracle",
+          source: "Native (reorg.sql)",
+        },
+      };
+      await handler({ gxName: "Customer" });
+
+      assert.strictEqual(harness.infoMessages.length, 0);
+      assert.strictEqual(harness.errorMessages.length, 2);
+      assert.ok(
+        harness.errorMessages[1].includes("Unable to extract SQL."),
+        `expected fallback error for truncated payload, got: ${harness.errorMessages[1]}`,
+      );
     } finally {
       harness.restore();
     }
