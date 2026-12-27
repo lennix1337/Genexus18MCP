@@ -12,6 +12,7 @@ import {
   hasMcpError,
   throwIfMcpError,
 } from "./utils/McpErrorFormatter";
+import { unwrapMcpResponsePayload } from "./utils/McpResponseEnvelope";
 import { GxPartMapper, TYPE_SUFFIX, VALID_TYPES } from "./utils/GxPartMapper";
 import { GxCacheManager } from "./managers/GxCacheManager";
 import {
@@ -1320,7 +1321,14 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
       `genexus://objects/${name}/variables`,
       customTimeout,
     );
-    return Array.isArray(result) ? result : [];
+    if (Array.isArray(result)) {
+      return result;
+    }
+    const payload = unwrapMcpResponsePayload(result);
+    if (payload && Array.isArray(payload.variables)) {
+      return payload.variables;
+    }
+    return [];
   }
 
   public async readAttributeMetadata(name: string, customTimeout?: number): Promise<any> {

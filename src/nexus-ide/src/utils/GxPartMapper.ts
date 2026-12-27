@@ -25,6 +25,7 @@ export const VALID_TYPES = new Set([
   "SDT",
   "StructuredDataType",
   "Domain",
+  "ExternalObject",
   "Image",
 ]);
 

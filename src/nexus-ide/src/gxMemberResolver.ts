@@ -302,6 +302,38 @@ export async function getObjectVariables(
   return fetchPromise;
 }
 
+const PRIMITIVE_GX_TYPES = new Set([
+  "character",
+  "numeric",
+  "date",
+  "datetime",
+  "boolean",
+  "varchar",
+  "longvarchar",
+  "collection",
+  "unknown",
+  "none",
+]);
+
+/**
+ * Returns true when a GeneXus type name represents a built-in primitive (or
+ * bare Collection / Unknown) rather than a user-defined KB type.
+ * Mirrors the filtering rules used for structure member resolution.
+ */
+export function isPrimitiveGxType(typeName: string): boolean {
+  const trimmed = typeName.trim();
+  if (!trimmed) return true;
+  const base = trimmed.replace(/\(.*$/, "").trim().toLowerCase();
+  if (!base) return true;
+  return (
+    PRIMITIVE_GX_TYPES.has(base) ||
+    base.startsWith("character") ||
+    base.startsWith("numeric") ||
+    base.startsWith("varchar") ||
+    base.startsWith("longvarchar")
+  );
+}
+
 /**
  * Resolves the real members (structure fields + type methods) available on
  * `&varName.` inside `objName`, filtered by the text already typed after the

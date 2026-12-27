@@ -609,6 +609,62 @@ namespace GxMcp.Worker.Services
         }
 
 
+        internal static JObject BuildAttributeMetadataJson(object attrObj)
+        {
+            dynamic attr = attrObj;
+            var json = new JObject();
+            json["name"] = attr.Name;
+            json["description"] = attr.Description;
+            json["type"] = attr.Type.ToString();
+            json["length"] = (int)attr.Length;
+            json["decimals"] = (int)attr.Decimals;
+
+            try
+            {
+                if (attr.Table != null)
+                {
+                    json["table"] = attr.Table.Name;
+                }
+            }
+            catch { }
+
+            try
+            {
+                string domainName = GxMcp.Worker.Helpers.DomainPropertyApplier.GetDomainBasedOnName(attrObj);
+                if (!string.IsNullOrEmpty(domainName))
+                {
+                    json["domain"] = domainName;
+                }
+            }
+            catch { }
+
+            return json;
+        }
+
+        internal static void PopulateVariableBasedOnMetadata(JObject item, object variableObj)
+        {
+            if (item == null || variableObj == null) return;
+            try
+            {
+                string attrBasedOn = GxMcp.Worker.Helpers.DomainPropertyApplier.GetAttributeBasedOnName(variableObj);
+                string domBasedOn = null;
+                try { domBasedOn = ((dynamic)variableObj).DomainBasedOn?.Name; } catch { }
+                if (string.IsNullOrEmpty(domBasedOn))
+                {
+                    try { domBasedOn = GxMcp.Worker.Helpers.DomainPropertyApplier.GetDomainBasedOnName(variableObj); } catch { }
+                }
+                if (!string.IsNullOrEmpty(domBasedOn))
+                {
+                    item["basedOnDomain"] = domBasedOn;
+                }
+                if (!string.IsNullOrEmpty(attrBasedOn))
+                {
+                    item["basedOnAttribute"] = attrBasedOn;
+                }
+            }
+            catch { }
+        }
+
         public string GetAttributeMetadata(string name)
         {
             try
@@ -618,21 +674,7 @@ namespace GxMcp.Worker.Services
                 {
                     if (string.Equals(obj.TypeDescriptor.Name, "Attribute", StringComparison.OrdinalIgnoreCase))
                     {
-                        dynamic attr = obj;
-                        var json = new JObject();
-                        json["name"] = attr.Name;
-                        json["description"] = attr.Description;
-                        json["type"] = attr.Type.ToString();
-                        json["length"] = (int)attr.Length;
-                        json["decimals"] = (int)attr.Decimals;
-                        
-                        try {
-                            if (attr.Table != null) {
-                                json["table"] = attr.Table.Name;
-                            }
-                        } catch {}
-
-                        return json.ToString();
+                        return BuildAttributeMetadataJson(obj).ToString();
                     }
                 }
                 return Models.McpResponse.Err(code: "AttributeNotFound", message: "Attribute not found.", hint: "Confirm the attribute name is correct and exists in the active KB.", nextSteps: new JArray(Models.McpResponse.NextStep("genexus_list_objects", new JObject { ["typeFilter"] = "Attribute" }, "Lists all attributes in the KB so you can pick the right name.")));
@@ -666,6 +708,7 @@ namespace GxMcp.Worker.Services
                     try { item["type"] = variable.Type?.ToString() ?? "Unknown"; } catch { item["type"] = "Unknown"; }
                     try { item["isCollection"] = (bool)variable.IsCollection; } catch { }
                     VariableDimensionSupport.AddMetadata(item, var);
+                    PopulateVariableBasedOnMetadata(item, var);
                     // Layout XML uses AttID="var:N" — surface the internal id so agents don't grep the generated .cs.
                     int? internalId = VariableInjector.GetVariableInternalId(var, idx);
                     if (internalId.HasValue) item["internalId"] = internalId.Value;
