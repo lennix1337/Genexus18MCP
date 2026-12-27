@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import {
+  DEFAULT_TYPED_QUERY_CONCURRENCY,
   GxFileSystemProvider,
   getListObjectsPageMeta,
 } from "./gxFileSystem";
@@ -44,6 +45,22 @@ export interface GxDiscoveredTestObject {
   guid?: string;
   description?: string;
 }
+
+type SingleTypeDiscoveryOutcome =
+  | {
+      status: "ok";
+      typeFilter: string;
+      objects: GxDiscoveredTestObject[];
+    }
+  | {
+      status: "failed";
+      typeFilter: string;
+      errorMessage: string;
+    }
+  | {
+      status: "cancelled";
+      typeFilter: string;
+    };
 
 export interface GxTestItemMetadata {
   kind: "folder" | "test";
@@ -405,120 +422,165 @@ export class GxTestController implements vscode.Disposable {
     });
   }
 
+  private async discoverTestType(
+    typeFilter: string,
+    token?: vscode.CancellationToken,
+  ): Promise<SingleTypeDiscoveryOutcome> {
+    const typeDiscovered: GxDiscoveredTestObject[] = [];
+    const typeSeenKeys = new Set<string>();
+    let offset = 0;
+
+    for (let page = 0; page < MAX_DISCOVERY_PAGES_PER_TYPE; page++) {
+      if (token?.isCancellationRequested) {
+        return { status: "cancelled", typeFilter };
+      }
+
+      let entries: any[];
+      try {
+        entries = await this.provider.listObjects(
+          { typeFilter, limit: DEFAULT_LIST_PAGE_SIZE, offset },
+          30000,
+          token,
+        );
+      } catch (err) {
+        if (isAbortError(err) || token?.isCancellationRequested) {
+          return { status: "cancelled", typeFilter };
+        }
+        Logger.warn(`[Nexus IDE] Test discovery failed for type ${typeFilter}: ${err}`);
+        return {
+          status: "failed",
+          typeFilter,
+          errorMessage: formatMcpErrorMessage(
+            `GXtest discovery failed for ${typeFilter}`,
+            err,
+          ),
+        };
+      }
+
+      if (token?.isCancellationRequested) {
+        return { status: "cancelled", typeFilter };
+      }
+
+      if (!Array.isArray(entries) || entries.length === 0) {
+        break;
+      }
+
+      for (const entry of entries) {
+        const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+        if (!name) {
+          continue;
+        }
+        const type =
+          typeof entry?.type === "string" && entry.type.trim().length > 0
+            ? entry.type.trim()
+            : typeFilter;
+        const guid = typeof entry?.guid === "string" ? entry.guid.trim() : undefined;
+        const dedupeKey = (guid || `${type}:${name}`).toLowerCase();
+        if (typeSeenKeys.has(dedupeKey)) {
+          continue;
+        }
+        typeSeenKeys.add(dedupeKey);
+
+        typeDiscovered.push({
+          name,
+          type,
+          folderPath: extractFolderSegments(entry),
+          guid,
+          description:
+            typeof entry?.description === "string" ? entry.description.trim() : undefined,
+        });
+      }
+
+      const pageMeta = getListObjectsPageMeta(entries);
+      if (pageMeta?.hasMore && typeof pageMeta.nextOffset === "number" && pageMeta.nextOffset > offset) {
+        offset = pageMeta.nextOffset;
+      } else if (pageMeta?.hasMore && entries.length >= DEFAULT_LIST_PAGE_SIZE) {
+        offset += entries.length;
+      } else {
+        break;
+      }
+    }
+
+    return {
+      status: "ok",
+      typeFilter,
+      objects: typeDiscovered,
+    };
+  }
+
   private async discoverTests(
     token?: vscode.CancellationToken,
   ): Promise<GxTestDiscoveryResult> {
     const testTypes = this.options?.testTypes ?? GX_TEST_TYPES;
+    if (token?.isCancellationRequested) {
+      return {
+        status: "cancelled",
+        failedTypes: [],
+        discoveredCount: this._testItemsByName.size,
+      };
+    }
+
+    const outcomes: Array<SingleTypeDiscoveryOutcome | undefined> = new Array(testTypes.length);
+    const workerCount = Math.min(DEFAULT_TYPED_QUERY_CONCURRENCY, testTypes.length);
+    let nextIndex = 0;
+    let cancelled = false;
+
+    const worker = async (): Promise<void> => {
+      while (!cancelled && !token?.isCancellationRequested) {
+        const index = nextIndex++;
+        if (index >= testTypes.length) {
+          return;
+        }
+
+        const typeFilter = testTypes[index];
+        const outcome = await this.discoverTestType(typeFilter, token);
+        outcomes[index] = outcome;
+        if (outcome.status === "cancelled") {
+          cancelled = true;
+          return;
+        }
+      }
+    };
+
+    if (workerCount > 0) {
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    }
+
+    if (cancelled || token?.isCancellationRequested) {
+      return {
+        status: "cancelled",
+        failedTypes: [],
+        discoveredCount: this._testItemsByName.size,
+      };
+    }
+
     const nextByType = new Map<string, GxDiscoveredTestObject[]>();
     const failedTypes: string[] = [];
     let firstErrorMessage: string | undefined;
 
-    for (const typeFilter of testTypes) {
-      if (token?.isCancellationRequested) {
+    for (let index = 0; index < testTypes.length; index++) {
+      const typeFilter = testTypes[index];
+      const outcome = outcomes[index];
+      if (!outcome || outcome.status === "cancelled") {
         return {
           status: "cancelled",
-          failedTypes,
+          failedTypes: [],
           discoveredCount: this._testItemsByName.size,
         };
       }
 
-      const typeDiscovered: GxDiscoveredTestObject[] = [];
-      const typeSeenKeys = new Set<string>();
-      let typeFailed = false;
-      let offset = 0;
-
-      for (let page = 0; page < MAX_DISCOVERY_PAGES_PER_TYPE; page++) {
-        if (token?.isCancellationRequested) {
-          return {
-            status: "cancelled",
-            failedTypes,
-            discoveredCount: this._testItemsByName.size,
-          };
+      if (outcome.status === "failed") {
+        failedTypes.push(typeFilter);
+        if (!firstErrorMessage) {
+          firstErrorMessage = outcome.errorMessage;
         }
-
-        let entries: any[];
-        try {
-          entries = await this.provider.listObjects(
-            { typeFilter, limit: DEFAULT_LIST_PAGE_SIZE, offset },
-            30000,
-            token,
-          );
-        } catch (err) {
-          if (isAbortError(err) || token?.isCancellationRequested) {
-            return {
-              status: "cancelled",
-              failedTypes,
-              discoveredCount: this._testItemsByName.size,
-            };
-          }
-          Logger.warn(`[Nexus IDE] Test discovery failed for type ${typeFilter}: ${err}`);
-          typeFailed = true;
-          failedTypes.push(typeFilter);
-          if (!firstErrorMessage) {
-            firstErrorMessage = formatMcpErrorMessage(
-              `GXtest discovery failed for ${typeFilter}`,
-              err,
-            );
-          }
-          break;
-        }
-
-        if (!Array.isArray(entries) || entries.length === 0) {
-          break;
-        }
-
-        for (const entry of entries) {
-          const name = typeof entry?.name === "string" ? entry.name.trim() : "";
-          if (!name) {
-            continue;
-          }
-          const type =
-            typeof entry?.type === "string" && entry.type.trim().length > 0
-              ? entry.type.trim()
-              : typeFilter;
-          const guid = typeof entry?.guid === "string" ? entry.guid.trim() : undefined;
-          const dedupeKey = (guid || `${type}:${name}`).toLowerCase();
-          if (typeSeenKeys.has(dedupeKey)) {
-            continue;
-          }
-          typeSeenKeys.add(dedupeKey);
-
-          typeDiscovered.push({
-            name,
-            type,
-            folderPath: extractFolderSegments(entry),
-            guid,
-            description:
-              typeof entry?.description === "string" ? entry.description.trim() : undefined,
-          });
-        }
-
-        const pageMeta = getListObjectsPageMeta(entries);
-        if (pageMeta?.hasMore && typeof pageMeta.nextOffset === "number" && pageMeta.nextOffset > offset) {
-          offset = pageMeta.nextOffset;
-        } else if (pageMeta?.hasMore && entries.length >= DEFAULT_LIST_PAGE_SIZE) {
-          offset += entries.length;
-        } else {
-          break;
-        }
-      }
-
-      if (typeFailed) {
         const previousForType = this._discoveredByType.get(typeFilter);
         if (previousForType) {
           nextByType.set(typeFilter, previousForType);
         }
       } else {
-        nextByType.set(typeFilter, typeDiscovered);
+        nextByType.set(typeFilter, outcome.objects);
       }
-    }
-
-    if (token?.isCancellationRequested) {
-      return {
-        status: "cancelled",
-        failedTypes,
-        discoveredCount: this._testItemsByName.size,
-      };
     }
 
     if (testTypes.length > 0 && failedTypes.length === testTypes.length) {

@@ -8,7 +8,11 @@ import {
   isSafeTestTarget,
   parseStructuredTestResponse,
 } from "../../gxTestController";
-import { GxFileSystemProvider, LIST_OBJECTS_PAGE_META } from "../../gxFileSystem";
+import {
+  DEFAULT_TYPED_QUERY_CONCURRENCY,
+  GxFileSystemProvider,
+  LIST_OBJECTS_PAGE_META,
+} from "../../gxFileSystem";
 import { CommandManager, reportGxTestRunSummary } from "../../managers/CommandManager";
 import { GxUriParser } from "../../utils/GxUriParser";
 
@@ -769,6 +773,270 @@ suite("GxTestController - Native Test Explorer", () => {
       (vscode.window as any).showErrorMessage = origError;
       (vscode.window as any).createOutputChannel = origCreateChannel;
       GxUriParser.getActiveGxUri = origGetActive;
+    }
+  });
+
+  test("discovers all 4 default types concurrently, bounds concurrency for >4 types, and merges out-of-order results deterministically", async () => {
+    interface Deferred<T> {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+      reject: (reason?: unknown) => void;
+    }
+    const createDeferred = <T>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    // 1. All 4 default GX_TEST_TYPES must be in flight concurrently before any resolves,
+    //    and out-of-order completion/failures must yield deterministic failedTypes, errorMessage, and dedupe order.
+    const provider = new GxFileSystemProvider();
+    const deferredByType = new Map<string, Deferred<any[]>>();
+    const startedTypes: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    (provider as any).listObjects = async (options: { typeFilter?: string }) => {
+      const typeFilter = options.typeFilter ?? "";
+      startedTypes.push(typeFilter);
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const deferred = createDeferred<any[]>();
+      deferredByType.set(typeFilter, deferred);
+      try {
+        return await deferred.promise;
+      } finally {
+        inFlight--;
+      }
+    };
+
+    const testCtrl = new GxTestController(provider, {
+      controllerId: `nexus-ide.gxtest.test.${Date.now()}.parallel-default`,
+      isWorkspaceTrusted: () => true,
+    });
+
+    try {
+      const refreshPromise = testCtrl.refresh();
+      await Promise.resolve();
+
+      assert.strictEqual(
+        startedTypes.length,
+        4,
+        `Expected all 4 GX_TEST_TYPES in flight concurrently, got: ${JSON.stringify(startedTypes)}`,
+      );
+      assert.strictEqual(maxInFlight, 4);
+
+      // Complete out of order: RestTest fails first, then UITestSD resolves, then UITest fails, then UnitTest resolves.
+      deferredByType.get("RestTest")!.reject(new Error("RestTest timeout"));
+      await Promise.resolve();
+      deferredByType.get("UITestSD")!.resolve([
+        { name: "SharedDupTest", type: "UITestSD", parentPath: "Core", guid: "shared-guid", description: "from-uitestsd" },
+        { name: "SdOnlyTest", type: "UITestSD", parentPath: "Mobile", guid: "sd-1" },
+      ]);
+      await Promise.resolve();
+      deferredByType.get("UITest")!.reject(new Error("UITest timeout"));
+      await Promise.resolve();
+      deferredByType.get("UnitTest")!.resolve([
+        { name: "SharedDupTest", type: "UnitTest", parentPath: "Core", guid: "shared-guid", description: "from-unittest" },
+        { name: "UnitOnlyTest", type: "UnitTest", parentPath: "Core", guid: "u-1" },
+      ]);
+
+      const result = await refreshPromise;
+      assert.strictEqual(result.status, "partial");
+      assert.deepStrictEqual(
+        result.failedTypes,
+        ["UITest", "RestTest"],
+        "failedTypes must follow GX_TEST_TYPES order regardless of failure completion order",
+      );
+      assert.ok(
+        result.errorMessage?.includes("UITest"),
+        `Expected firstErrorMessage to come from UITest (earlier in GX_TEST_TYPES), got: ${result.errorMessage}`,
+      );
+
+      // Deduplication across types must keep the earlier type in GX_TEST_TYPES (UnitTest over UITestSD).
+      const sharedItem = testCtrl.findTestItemByName("SharedDupTest");
+      assert.ok(sharedItem, "Expected SharedDupTest in discovered items");
+      assert.strictEqual(sharedItem!.description, "from-unittest");
+      assert.strictEqual(testCtrl.getMetadata(sharedItem!)?.type, "UnitTest");
+      assert.strictEqual(testCtrl.getAllDiscoveredTests().length, 3);
+    } finally {
+      testCtrl.dispose();
+    }
+
+    // 2. Custom testTypes list larger than DEFAULT_TYPED_QUERY_CONCURRENCY must be bounded to 4 workers.
+    const boundedProvider = new GxFileSystemProvider();
+    const customTypes = ["TypeA", "TypeB", "TypeC", "TypeD", "TypeE", "TypeF", "TypeG"];
+    const boundedDeferred = new Map<string, Deferred<any[]>>();
+    let boundedInFlight = 0;
+    let boundedMaxInFlight = 0;
+
+    (boundedProvider as any).listObjects = async (options: { typeFilter?: string }) => {
+      const typeFilter = options.typeFilter ?? "";
+      boundedInFlight++;
+      boundedMaxInFlight = Math.max(boundedMaxInFlight, boundedInFlight);
+      const deferred = createDeferred<any[]>();
+      boundedDeferred.set(typeFilter, deferred);
+      try {
+        return await deferred.promise;
+      } finally {
+        boundedInFlight--;
+      }
+    };
+
+    const boundedCtrl = new GxTestController(boundedProvider, {
+      controllerId: `nexus-ide.gxtest.test.${Date.now()}.parallel-bounded`,
+      testTypes: customTypes,
+      isWorkspaceTrusted: () => true,
+    });
+
+    try {
+      const boundedRefresh = boundedCtrl.refresh();
+      await Promise.resolve();
+
+      assert.strictEqual(boundedInFlight, DEFAULT_TYPED_QUERY_CONCURRENCY);
+      assert.strictEqual(boundedMaxInFlight, DEFAULT_TYPED_QUERY_CONCURRENCY);
+      assert.strictEqual(boundedDeferred.size, DEFAULT_TYPED_QUERY_CONCURRENCY);
+
+      // Release in reverse order as each wave becomes available.
+      for (const typeFilter of ["TypeD", "TypeC", "TypeB", "TypeA"]) {
+        boundedDeferred.get(typeFilter)!.resolve([
+          { name: `${typeFilter}_Test`, type: typeFilter, parentPath: "Suite", guid: `g-${typeFilter}` },
+        ]);
+        await Promise.resolve();
+      }
+      // Wait a tick for remaining queued types to start.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      for (const typeFilter of ["TypeG", "TypeF", "TypeE"]) {
+        boundedDeferred.get(typeFilter)!.resolve([
+          { name: `${typeFilter}_Test`, type: typeFilter, parentPath: "Suite", guid: `g-${typeFilter}` },
+        ]);
+        await Promise.resolve();
+      }
+
+      const boundedResult = await boundedRefresh;
+      assert.strictEqual(boundedResult.status, "ok");
+      assert.strictEqual(boundedMaxInFlight, DEFAULT_TYPED_QUERY_CONCURRENCY);
+      assert.strictEqual(boundedCtrl.getAllDiscoveredTests().length, customTypes.length);
+    } finally {
+      boundedCtrl.dispose();
+    }
+  });
+
+  test("parallel discovery stops claiming remaining types on cancellation and preserves cached tests", async () => {
+    const provider = new GxFileSystemProvider();
+    const customTypes = ["Type1", "Type2", "Type3", "Type4", "Type5", "Type6"];
+    let firstPass = true;
+    const secondPassStarted: string[] = [];
+    const seenTokens: Array<vscode.CancellationToken | undefined> = [];
+    const pendingResolvers: Array<() => void> = [];
+
+    (provider as any).listObjects = async (
+      options: { typeFilter?: string },
+      _timeoutMs?: number,
+      token?: vscode.CancellationToken,
+    ) => {
+      if (firstPass) {
+        return options.typeFilter === "Type1"
+          ? [{ name: "CachedBeforeCancel", type: "Type1", parentPath: "Core", guid: "cached-1" }]
+          : [];
+      }
+      secondPassStarted.push(options.typeFilter ?? "");
+      seenTokens.push(token);
+      await new Promise<void>((resolve) => {
+        pendingResolvers.push(resolve);
+      });
+      return [{ name: `AfterCancel_${options.typeFilter}`, type: options.typeFilter ?? "UnitTest", parentPath: "Core" }];
+    };
+
+    const testCtrl = new GxTestController(provider, {
+      controllerId: `nexus-ide.gxtest.test.${Date.now()}.parallel-cancel`,
+      testTypes: customTypes,
+      isWorkspaceTrusted: () => true,
+    });
+
+    const cts = new vscode.CancellationTokenSource();
+    try {
+      const initial = await testCtrl.refresh();
+      assert.strictEqual(initial.status, "ok");
+      assert.ok(testCtrl.findTestItemByName("CachedBeforeCancel"));
+
+      firstPass = false;
+      const cancelledRefresh = testCtrl.refresh(cts.token);
+      await Promise.resolve();
+
+      assert.strictEqual(secondPassStarted.length, DEFAULT_TYPED_QUERY_CONCURRENCY);
+      assert.ok(seenTokens.every((t) => t === cts.token), "Every listObjects call must receive the CancellationToken");
+
+      cts.cancel();
+      const cancelResult = await cancelledRefresh;
+      assert.strictEqual(cancelResult.status, "cancelled");
+
+      // Resolve in-flight stubs after cancellation and verify remaining types are not claimed and tree is intact.
+      for (const resolve of pendingResolvers) {
+        resolve();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      assert.strictEqual(
+        secondPassStarted.length,
+        DEFAULT_TYPED_QUERY_CONCURRENCY,
+        "Workers must not claim new types after cancellation",
+      );
+      assert.ok(testCtrl.findTestItemByName("CachedBeforeCancel"), "Previously discovered tests must remain intact");
+      assert.strictEqual(testCtrl.getAllDiscoveredTests().length, 1);
+    } finally {
+      cts.dispose();
+      testCtrl.dispose();
+    }
+  });
+
+  test("parallel discovery latency tracks slowest type rather than sum of all 4 types", async () => {
+    const provider = new GxFileSystemProvider();
+    const perTypeDelayMs = 100;
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    (provider as any).listObjects = async (options: { typeFilter?: string }) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, perTypeDelayMs));
+        return [
+          {
+            name: `${options.typeFilter}_LatencyTest`,
+            type: options.typeFilter ?? "UnitTest",
+            parentPath: "Perf",
+            guid: `lat-${options.typeFilter}`,
+          },
+        ];
+      } finally {
+        inFlight--;
+      }
+    };
+
+    const testCtrl = new GxTestController(provider, {
+      controllerId: `nexus-ide.gxtest.test.${Date.now()}.parallel-latency`,
+      isWorkspaceTrusted: () => true,
+    });
+
+    try {
+      const startMs = Date.now();
+      const result = await testCtrl.refresh();
+      const elapsedMs = Date.now() - startMs;
+
+      assert.strictEqual(result.status, "ok");
+      assert.strictEqual(testCtrl.getAllDiscoveredTests().length, 4);
+      assert.strictEqual(maxInFlight, 4, "All 4 default GXtest types should run concurrently");
+      assert.ok(
+        elapsedMs < perTypeDelayMs * 2.5,
+        `Expected parallel discovery (~${perTypeDelayMs}ms) to finish well under sequential sum (${perTypeDelayMs * 4}ms), but took ${elapsedMs}ms`,
+      );
+    } finally {
+      testCtrl.dispose();
     }
   });
 });
