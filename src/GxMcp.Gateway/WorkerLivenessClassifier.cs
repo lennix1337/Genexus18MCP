@@ -1,4 +1,5 @@
 using System;
+using GxMcp.Common.SharedHost;
 using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Gateway
@@ -33,49 +34,11 @@ namespace GxMcp.Gateway
     /// </summary>
     internal static class WorkerLivenessClassifier
     {
-        /// <summary>
-        /// How long a busy SDK lane may go without reporting movement before it counts as
-        /// stalled. A build that emits progress every few seconds stays well inside this.
-        /// Generous on purpose: being wrong in the "stalled" direction recycles a Worker
-        /// that was about to finish, which costs the in-flight work.
-        /// </summary>
-        internal const int SdkStallAfterMs = 90_000;
+        internal static int SdkStallAfterMs => SdkLivenessClassifier.SdkStallAfterMs;
 
-        /// <summary>
-        /// Issue #371. How long a busy SDK lane that has never reported progress may run
-        /// before it counts as stalled.
-        ///
-        /// <para>
-        /// The progress marker is reset when each command starts and is only set by
-        /// <c>ProgressEmitter</c>, so it is set by builds and bulk indexing - the
-        /// operations that emit progress notifications. Most SDK calls never emit any: a
-        /// single object read, a save, an inspect, or a COM call blocked behind a modal
-        /// dialog. Those used to stay <c>busy-unproven</c> for as long as they lasted -
-        /// minutes or hours - and were therefore never recovered, by
-        /// <c>genexus_connection_recover</c> or by shared-host supervision, which applies
-        /// the same rule.
-        /// </para>
-        ///
-        /// <para>
-        /// This ceiling is deliberately several times <see cref="SdkStallAfterMs"/>: a
-        /// lane that has proved it reports progress is trusted to keep doing so on a much
-        /// shorter window, while one that has never spoken is given a long grace period
-        /// before being called stuck. Wrong in the "stalled" direction still costs the
-        /// in-flight work, so the default is minutes rather than seconds.
-        /// </para>
-        /// </summary>
-        internal const int NoProgressStallAfterMsDefault = 600_000;
+        internal static int NoProgressStallAfterMsDefault => SdkLivenessClassifier.NoProgressStallAfterMsDefault;
 
-        internal static readonly int NoProgressStallAfterMs = ResolveNoProgressStallAfterMs();
-
-        private const string NoProgressStallEnvVar = "GXMCP_SDK_NO_PROGRESS_STALL_MS";
-
-        private static int ResolveNoProgressStallAfterMs()
-        {
-            var raw = Environment.GetEnvironmentVariable(NoProgressStallEnvVar);
-            if (int.TryParse(raw, out int configured) && configured > 0) return configured;
-            return NoProgressStallAfterMsDefault;
-        }
+        internal static int NoProgressStallAfterMs => SdkLivenessClassifier.NoProgressStallAfterMs;
 
         /// <summary>
         /// Builds the qualified liveness record for one Worker.
@@ -115,34 +78,8 @@ namespace GxMcp.Gateway
                 lastProgressMs = busy["lastProgressMs"]?.ToObject<long?>();
                 bool sawProgress = busy["sawProgress"]?.ToObject<bool?>() == true;
 
-                if (!active)
-                {
-                    sdk = "idle";
-                }
-                else if (!sawProgress || lastProgressMs == null)
-                {
-                    // Busy, and we have never seen it move. Issue #371: one sample cannot
-                    // tell a healthy three-second SDK call from a wedged one, so a short
-                    // lane is left alone and named as unproven - calling it "stalled" would
-                    // recycle a Worker mid-call. Past the ceiling it is a different
-                    // question: this operation has had no way to prove progress in ten
-                    // minutes, and most operations that legitimately run that long are the
-                    // ones that emit progress. A distinct state, because it is a recovery
-                    // candidate while plain busy-unproven is not.
-                    sdk = elapsedMs != null && elapsedMs.Value >= NoProgressStallAfterMs
-                        ? "busy-stalled-unproven"
-                        : "busy-unproven";
-                    if (sdk == "busy-stalled-unproven") stallReason = "no-progress-ceiling";
-                }
-                else if (lastProgressMs.Value >= SdkStallAfterMs)
-                {
-                    sdk = "busy-stalled";
-                    stallReason = "progress-stopped";
-                }
-                else
-                {
-                    sdk = "busy-progressing";
-                }
+                sdk = SdkLivenessClassifier.Classify(active, sawProgress, lastProgressMs, elapsedMs);
+                stallReason = SdkLivenessClassifier.StallReason(sdk);
             }
 
             return new JObject
@@ -180,11 +117,7 @@ namespace GxMcp.Gateway
             bool transportAlive = string.Equals(diagnosis["transport"]?.ToString(), "alive", StringComparison.Ordinal);
             if (!transportAlive) return true;
             string? sdk = diagnosis["sdk"]?.ToString();
-            return string.Equals(sdk, "busy-stalled", StringComparison.Ordinal)
-                // Issue #371: a lane that has never reported progress is a recovery
-                // candidate once it passes the ceiling, otherwise a deadlocked SDK that
-                // emits nothing is never recovered at all.
-                || string.Equals(sdk, "busy-stalled-unproven", StringComparison.Ordinal);
+            return SdkLivenessClassifier.IsStalled(sdk);
         }
     }
 }

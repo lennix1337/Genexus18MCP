@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { Logger } from "./utils/Logger";
 import { GxFileSystemProvider } from "./gxFileSystem";
 import { GxUriParser } from "./utils/GxUriParser";
+import { unwrapMcpResponsePayload } from "./utils/McpResponseEnvelope";
 import { resolveVariableMembers } from "./gxMemberResolver";
 
 const AI_TIMEOUT_MS = 4000;
@@ -97,19 +98,21 @@ export class GxInlineCompletionItemProvider
         undefined,
         controller.signal,
       );
+      const payload = unwrapMcpResponsePayload(result);
 
       if (
         token.isCancellationRequested ||
-        !result ||
-        result.code === "AiEndpointNotConfigured" ||
-        !result.completion
+        !payload ||
+        payload.code === "AiEndpointNotConfigured" ||
+        typeof payload.completion !== "string" ||
+        payload.completion.length === 0
       ) {
         return [];
       }
 
       return [
         new vscode.InlineCompletionItem(
-          String(result.completion),
+          payload.completion,
           new vscode.Range(position, position),
         ),
       ];

@@ -34,7 +34,11 @@ import {
 import { GxUriParser } from "../utils/GxUriParser";
 import { Logger } from "../utils/Logger";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
-import { isMcpSuccessResponse } from "../utils/McpResponseStatus";
+import { unwrapMcpResponsePayload } from "../utils/McpResponseEnvelope";
+import {
+  hasMcpFailureFlag,
+  isMcpSuccessResponse,
+} from "../utils/McpResponseStatus";
 import { GxReferenceProvider } from "../referenceProvider";
 import {
   AUTO_FIX_PREVIEW_SCHEME,
@@ -223,20 +227,7 @@ export class CommandManager {
       status.startsWith("fail") ||
       status.startsWith("err");
 
-    const hasErrorField =
-      typeof payload.error === "string"
-        ? payload.error.trim().length > 0
-        : payload.error !== undefined &&
-          payload.error !== null &&
-          payload.error !== false;
-
-    if (
-      payload.isError === true ||
-      payload.success === false ||
-      payload.ok === false ||
-      hasErrorField ||
-      statusIndicatesFailure
-    ) {
+    if (hasMcpFailureFlag(payload) || statusIndicatesFailure) {
       if (
         (typeof payload.error === "string" && payload.error.trim().length > 0) ||
         (payload.error && typeof payload.error === "object")
@@ -553,23 +544,22 @@ export class CommandManager {
                   { action: "sql_ddl", name: objName },
                   30000,
                 );
+                const payload = unwrapMcpResponsePayload(result);
 
                 if (
-                  result &&
-                  !result.isError &&
-                  !result.error &&
-                  typeof result.ddl === "string" &&
-                  result.ddl.length > 0
+                  payload &&
+                  typeof payload.ddl === "string" &&
+                  payload.ddl.length > 0
                 ) {
                   outputChannel.clear();
                   outputChannel.appendLine(
-                    `-- SQL DDL for ${objName} (${result.dbms || "Oracle"})`,
+                    `-- SQL DDL for ${objName} (${payload.dbms || "Oracle"})`,
                   );
                   outputChannel.appendLine(
-                    `-- Source: ${result.source || "Unknown"}`,
+                    `-- Source: ${payload.source || "Unknown"}`,
                   );
                   outputChannel.appendLine("");
-                  outputChannel.appendLine(result.ddl);
+                  outputChannel.appendLine(payload.ddl);
                   vscode.window.showInformationMessage(
                     `SQL for ${objName} extracted successfully!`,
                   );

@@ -394,22 +394,6 @@ export class GxShadowService {
     };
   }
 
-  private writeAtomicFileSync(targetPath: string, content: Uint8Array | string): void {
-    const buffer =
-      typeof content === "string"
-        ? Buffer.from(content, "utf8")
-        : Buffer.from(content);
-
-    const dir = path.dirname(targetPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-
-    const tmpPath = `${targetPath}.tmp`;
-    fs.writeFileSync(tmpPath, buffer);
-    fs.renameSync(tmpPath, targetPath);
-  }
-
   private async writeAtomicFileAsync(
     targetPath: string,
     content: Uint8Array | string,
@@ -456,15 +440,6 @@ export class GxShadowService {
       }
       throw error;
     }
-  }
-
-  private writeMirrorIndex(entries: MirrorIndexEntry[]): void {
-    const indexPath = this.getIndexPath();
-    const sorted = entries
-      .slice()
-      .sort((a, b) => PATH_COLLATOR.compare(a.path, b.path));
-    this.writeAtomicFileSync(indexPath, JSON.stringify(sorted, null, 2));
-    GxUriParser.replaceMirrorIndex(sorted);
   }
 
   private enqueueMirrorIndexWrite(task: () => Promise<void>): Promise<void> {
@@ -613,22 +588,6 @@ export class GxShadowService {
     const serialized = await stringifyJsonArrayAsync(sorted, signal);
     throwIfCancelled(signal);
     await this.writeAtomicFileAsync(indexPath, serialized);
-  }
-
-  private hasContainerIndex(): boolean {
-    const indexPath = this.getContainerIndexPath();
-    if (!fs.existsSync(indexPath)) {
-      return false;
-    }
-
-    try {
-      const raw = fs.readFileSync(indexPath, "utf8");
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed);
-    } catch (e) {
-      Logger.warn(`[Nexus IDE] Container index at ${indexPath} is unreadable or corrupt: ${e}`);
-      return false;
-    }
   }
 
   private async hasContainerIndexAsync(): Promise<boolean> {
@@ -1606,25 +1565,6 @@ export class GxShadowService {
     }
   }
 
-  public resetMirrorWorkspace(): void {
-    this.cancelPendingMirrorIndexFlush();
-    GxUriParser.clearMirrorIndex();
-
-    if (!fs.existsSync(this._shadowRoot)) {
-      fs.mkdirSync(this._shadowRoot, { recursive: true });
-      return;
-    }
-
-    for (const entry of fs.readdirSync(this._shadowRoot, { withFileTypes: true })) {
-      if (entry.name === ".mcp_config.json") {
-        continue;
-      }
-
-      const targetPath = path.join(this._shadowRoot, entry.name);
-      fs.rmSync(targetPath, { recursive: true, force: true });
-    }
-  }
-
   public async resetMirrorWorkspaceAsync(): Promise<void> {
     await this.cancelPendingMirrorIndexFlushAsync();
     GxUriParser.clearMirrorIndex();
@@ -1724,57 +1664,6 @@ export class GxShadowService {
       Logger.error(`[Shadow Service] SyncToDisk failed: ${e}`);
       return null;
     }
-  }
-
-  private readCurrentMirrorIndex(): MirrorIndexEntry[] {
-    const indexPath = this.getIndexPath();
-    if (!fs.existsSync(indexPath)) {
-      return [];
-    }
-
-    try {
-      const raw = fs.readFileSync(indexPath, "utf8");
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (e) {
-      Logger.warn(`[Nexus IDE] Mirror index at ${indexPath} is unreadable or corrupt: ${e}`);
-      return [];
-    }
-  }
-
-  private collectLegacyMirrorFiles(currentDir: string, files: string[] = []): string[] {
-    if (!fs.existsSync(currentDir)) {
-      return files;
-    }
-
-    for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
-      const entryPath = path.join(currentDir, entry.name);
-      if (entry.isDirectory()) {
-        this.collectLegacyMirrorFiles(entryPath, files);
-        continue;
-      }
-
-      if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".gx")) {
-        continue;
-      }
-
-      const fileStem = entry.name.replace(/\.gx$/i, "");
-      const stemParts = fileStem.split(".");
-      const possibleSuffixIndex =
-        stemParts.length > 1 &&
-        Object.values(TYPE_SUFFIX).includes(stemParts[stemParts.length - 1])
-          ? stemParts.length - 1
-          : stemParts.length > 2 &&
-              Object.values(TYPE_SUFFIX).includes(stemParts[stemParts.length - 2])
-            ? stemParts.length - 2
-            : -1;
-
-      if (possibleSuffixIndex >= 0) {
-        files.push(entryPath);
-      }
-    }
-
-    return files;
   }
 
   private async collectLegacyMirrorFilesAsync(rootDir: string): Promise<string[]> {
@@ -1957,101 +1846,6 @@ export class GxShadowService {
       await this.writeFormatMarkerAsync();
     }
     return currentIndex;
-  }
-
-  public consolidateLegacyMirrorFiles(): void {
-    this.cancelPendingMirrorIndexFlush();
-    const currentIndex = this.readCurrentMirrorIndex();
-    const rewrittenEntries: MirrorIndexEntry[] = [];
-    const seenKeys = new Set<string>();
-    let changed = false;
-
-    for (const entry of currentIndex) {
-      const resolvedEntryPath = GxUriParser.resolveWithinRoot(this._shadowRoot, entry.path);
-      if (!resolvedEntryPath) {
-        Logger.warn(
-          `[GxShadow] Rejected unsafe mirror index entry path "${entry.path}" for ${entry.type}:${entry.name}; skipping.`,
-        );
-        continue;
-      }
-      const targetDir = path.dirname(resolvedEntryPath);
-      const canonicalPath = this.resolveCanonicalShadowPath(
-        targetDir,
-        { name: entry.name, type: entry.type },
-        entry.part,
-      );
-      if (!canonicalPath) {
-        continue;
-      }
-      const normalized = this.buildIndexEntry(
-        canonicalPath,
-        { name: entry.name, type: entry.type },
-        entry.part,
-      );
-      const key = `${normalized.type}:${normalized.name}:${normalized.part}`.toLowerCase();
-
-      if (!seenKeys.has(key)) {
-        rewrittenEntries.push(normalized);
-        seenKeys.add(key);
-      }
-
-      if (normalized.path !== entry.path.replace(/\\/g, "/")) {
-        changed = true;
-      }
-    }
-
-    for (const legacyFile of this.collectLegacyMirrorFiles(this._shadowRoot)) {
-      const info = GxUriParser.parse(vscode.Uri.file(legacyFile));
-      if (!info?.type || !info?.name) {
-        continue;
-      }
-
-      const canonicalPath = this.resolveCanonicalShadowPath(
-        path.dirname(legacyFile),
-        { name: info.name, type: info.type },
-        info.part,
-      );
-      if (!canonicalPath) {
-        continue;
-      }
-      const normalized = this.buildIndexEntry(
-        canonicalPath,
-        { name: info.name, type: info.type },
-        info.part,
-      );
-      const key = `${normalized.type}:${normalized.name}:${normalized.part}`.toLowerCase();
-
-      if (!seenKeys.has(key)) {
-        rewrittenEntries.push(normalized);
-        seenKeys.add(key);
-      }
-
-      changed = true;
-    }
-
-    if (changed) {
-      this.writeMirrorIndex(rewrittenEntries);
-      return;
-    }
-
-    GxUriParser.loadMirrorIndex(this._shadowRoot);
-  }
-
-  public hasMaterializedWorkspace(): boolean {
-    if (!this.hasContainerIndex()) {
-      return false;
-    }
-
-    const index = this.readCurrentMirrorIndex();
-    if (index.length === 0) return false;
-
-    const sampleSize = Math.min(index.length, 5);
-    for (let i = 0; i < sampleSize; i++) {
-      const fullPath = GxUriParser.resolveWithinRoot(this._shadowRoot, index[i].path);
-      if (fullPath && fs.existsSync(fullPath)) return true;
-    }
-
-    return false;
   }
 
   public async hasMaterializedWorkspaceAsync(

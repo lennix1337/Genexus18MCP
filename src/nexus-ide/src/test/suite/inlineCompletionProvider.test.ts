@@ -152,7 +152,11 @@ suite("GxInlineCompletionItemProvider - context-aware ghost text", function () {
       const doc = await openDoc("&x = 1");
       const fsProvider = new GxFileSystemProvider();
       (fsProvider as any).callMcpTool = async () => ({
-        code: "AiEndpointNotConfigured",
+        status: "error",
+        error: {
+          code: "AiEndpointNotConfigured",
+          message: "AI completion endpoint is not configured.",
+        },
       });
 
       const provider = new GxInlineCompletionItemProvider(fsProvider);
@@ -178,7 +182,11 @@ suite("GxInlineCompletionItemProvider - context-aware ghost text", function () {
       const doc = await openDoc("&x = 1");
       const fsProvider = new GxFileSystemProvider();
       (fsProvider as any).callMcpTool = async () => ({
-        completion: "&y = &x + 1",
+        status: "ok",
+        code: "AiCompletion",
+        result: {
+          completion: "&y = &x + 1",
+        },
       });
 
       const provider = new GxInlineCompletionItemProvider(fsProvider);
@@ -192,6 +200,53 @@ suite("GxInlineCompletionItemProvider - context-aware ghost text", function () {
       );
 
       assert.ok(labelsOf(result).includes("&y = &x + 1"));
+    } finally {
+      await setAiEnabled(false);
+    }
+  });
+
+  test("AI path returns empty ghost text for empty completion or truncated canonical envelope", async () => {
+    try {
+      await setAiEnabled(true);
+
+      const doc = await openDoc("&x = 1");
+      const fsProvider = new GxFileSystemProvider();
+      let response: unknown = {
+        status: "ok",
+        code: "AiCompletion",
+        result: {
+          completion: "",
+        },
+      };
+      (fsProvider as any).callMcpTool = async () => response;
+
+      const provider = new GxInlineCompletionItemProvider(fsProvider);
+      const position = new vscode.Position(0, doc.getText().length);
+
+      const emptyResult = await provider.provideInlineCompletionItems(
+        doc,
+        position,
+        NO_CONTEXT,
+        NOT_CANCELLED,
+      );
+      assert.strictEqual(labelsOf(emptyResult).length, 0);
+
+      response = {
+        status: "ok",
+        code: "AiCompletion",
+        isTruncated: true,
+        result: {
+          completion: "&y = &x + 1",
+        },
+      };
+
+      const truncatedResult = await provider.provideInlineCompletionItems(
+        doc,
+        position,
+        NO_CONTEXT,
+        NOT_CANCELLED,
+      );
+      assert.strictEqual(labelsOf(truncatedResult).length, 0);
     } finally {
       await setAiEnabled(false);
     }

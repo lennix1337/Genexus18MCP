@@ -682,7 +682,7 @@ suite("Nexus IDE Extension Test Suite", () => {
     }
   });
 
-  test("Should treat legacy mirror without container index as not materialized", () => {
+  test("Should treat legacy mirror without container index as not materialized", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-legacy-mirror-"));
     try {
       fs.writeFileSync(
@@ -706,7 +706,7 @@ suite("Nexus IDE Extension Test Suite", () => {
       const shadowService = new GxShadowService("http://127.0.0.1:1", tempRoot);
 
       assert.strictEqual(
-        shadowService.hasMaterializedWorkspace(),
+        await shadowService.hasMaterializedWorkspaceAsync(),
         false,
         "Legacy mirrors missing .gx_containers.json must be rematerialized",
       );
