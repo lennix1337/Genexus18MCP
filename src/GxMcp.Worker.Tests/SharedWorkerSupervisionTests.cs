@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using GxMcp.Common.SharedHost;
 using GxMcp.Worker.Services;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -244,16 +245,80 @@ namespace GxMcp.Worker.Tests
         [Fact]
         public void The_Stall_Window_Matches_The_Connection_Recover_Window()
         {
-            // Both paths judge the same Worker. If these two windows drifted apart, a
-            // Gateway could call a lane healthy while connection-recover was recycling it,
-            // and the two would disagree about the same lane at the same instant.
+            // Both Gateway and Worker compile and delegate to SdkLivenessClassifier so the
+            // two paths cannot drift apart about the same lane.
+            Assert.Equal(90_000, SdkLivenessClassifier.SdkStallAfterMs);
+            Assert.Equal(600_000, SdkLivenessClassifier.NoProgressStallAfterMsDefault);
+            Assert.Equal("GXMCP_SDK_NO_PROGRESS_STALL_MS", SdkLivenessClassifier.NoProgressStallEnvVar);
+            Assert.Equal(SdkLivenessClassifier.SdkStallAfterMs, SharedWorkerHostRuntime.SdkStallAfterMs);
+            Assert.Equal(SdkLivenessClassifier.NoProgressStallAfterMsDefault, SharedWorkerHostRuntime.NoProgressStallAfterMsDefault);
+            Assert.Equal(SdkLivenessClassifier.NoProgressStallAfterMs, SharedWorkerHostRuntime.NoProgressStallAfterMs);
+
+            string shared = GxMcp.TestSupport.RepoSource.WithoutComments(
+                "src", "GxMcp.Shared", "SharedHost", "SdkLivenessClassifier.cs");
             string worker = GxMcp.TestSupport.RepoSource.WithoutComments(
                 "src", "GxMcp.Worker", "SharedWorkerHost.cs");
             string gateway = GxMcp.TestSupport.RepoSource.WithoutComments(
                 "src", "GxMcp.Gateway", "WorkerLivenessClassifier.cs");
 
-            Assert.Contains("SdkStallAfterMs = 90_000", worker, StringComparison.Ordinal);
-            Assert.Contains("SdkStallAfterMs = 90_000", gateway, StringComparison.Ordinal);
+            Assert.Contains("SdkStallAfterMs = 90_000", shared, StringComparison.Ordinal);
+            Assert.Contains("NoProgressStallAfterMsDefault = 600_000", shared, StringComparison.Ordinal);
+            Assert.Contains("NoProgressStallEnvVar = \"GXMCP_SDK_NO_PROGRESS_STALL_MS\"", shared, StringComparison.Ordinal);
+
+            foreach (var consumer in new[] { worker, gateway })
+            {
+                Assert.Contains("SdkLivenessClassifier.", consumer, StringComparison.Ordinal);
+                Assert.DoesNotContain("SdkStallAfterMs = 90_000", consumer, StringComparison.Ordinal);
+                Assert.DoesNotContain("NoProgressStallAfterMsDefault = 600_000", consumer, StringComparison.Ordinal);
+                Assert.DoesNotContain("ResolveNoProgressStallAfterMs", consumer, StringComparison.Ordinal);
+                Assert.DoesNotContain("GXMCP_SDK_NO_PROGRESS_STALL_MS", consumer, StringComparison.Ordinal);
+            }
+        }
+
+        [Theory]
+        [InlineData(null, SdkLivenessClassifier.NoProgressStallAfterMsDefault)]
+        [InlineData("", SdkLivenessClassifier.NoProgressStallAfterMsDefault)]
+        [InlineData("   ", SdkLivenessClassifier.NoProgressStallAfterMsDefault)]
+        [InlineData("invalid", SdkLivenessClassifier.NoProgressStallAfterMsDefault)]
+        [InlineData("0", SdkLivenessClassifier.NoProgressStallAfterMsDefault)]
+        [InlineData("-1", SdkLivenessClassifier.NoProgressStallAfterMsDefault)]
+        [InlineData("120000", 120_000)]
+        [InlineData(" 45000 ", 45_000)]
+        public void Shared_Classifier_Resolves_No_Progress_Environment_Override(string raw, int expected)
+        {
+            Assert.Equal(expected, SdkLivenessClassifier.ResolveNoProgressStallAfterMs(raw));
+        }
+
+        [Fact]
+        public void Shared_Classifier_Covers_All_Five_States_Stall_Reasons_And_Predicate()
+        {
+            int stall = SdkLivenessClassifier.SdkStallAfterMs;
+            int noProgress = SdkLivenessClassifier.NoProgressStallAfterMsDefault;
+
+            Assert.Equal("idle", SdkLivenessClassifier.Classify(false, false, null, noProgress * 2, stall, noProgress));
+            Assert.Equal("busy-unproven", SdkLivenessClassifier.Classify(true, false, null, null, stall, noProgress));
+            Assert.Equal("busy-unproven", SdkLivenessClassifier.Classify(true, false, -1, noProgress - 1, stall, noProgress));
+            Assert.Equal("busy-unproven", SdkLivenessClassifier.Classify(true, true, -1, noProgress - 1, stall, noProgress));
+            Assert.Equal("busy-stalled-unproven", SdkLivenessClassifier.Classify(true, false, null, noProgress, stall, noProgress));
+            Assert.Equal("busy-stalled-unproven", SdkLivenessClassifier.Classify(true, false, -1, noProgress, stall, noProgress));
+            Assert.Equal("busy-progressing", SdkLivenessClassifier.Classify(true, true, stall - 1, noProgress * 5, stall, noProgress));
+            Assert.Equal("busy-stalled", SdkLivenessClassifier.Classify(true, true, stall, stall, stall, noProgress));
+
+            Assert.Equal("no-progress-ceiling", SdkLivenessClassifier.StallReason("busy-stalled-unproven"));
+            Assert.Equal("progress-stopped", SdkLivenessClassifier.StallReason("busy-stalled"));
+            Assert.Null(SdkLivenessClassifier.StallReason("idle"));
+            Assert.Null(SdkLivenessClassifier.StallReason("busy-unproven"));
+            Assert.Null(SdkLivenessClassifier.StallReason("busy-progressing"));
+            Assert.Null(SdkLivenessClassifier.StallReason("unknown"));
+            Assert.Null(SdkLivenessClassifier.StallReason(null));
+
+            Assert.True(SdkLivenessClassifier.IsStalled("busy-stalled"));
+            Assert.True(SdkLivenessClassifier.IsStalled("busy-stalled-unproven"));
+            Assert.False(SdkLivenessClassifier.IsStalled("idle"));
+            Assert.False(SdkLivenessClassifier.IsStalled("busy-unproven"));
+            Assert.False(SdkLivenessClassifier.IsStalled("busy-progressing"));
+            Assert.False(SdkLivenessClassifier.IsStalled("unknown"));
+            Assert.False(SdkLivenessClassifier.IsStalled(null));
         }
 
         [Fact]

@@ -462,8 +462,7 @@ namespace GxMcp.Worker
             long managedHeap = status["childManagedHeapBytes"]?.ToObject<long?>() ?? 0;
             bool idleOverHeap = string.Equals(sdkState, "idle", StringComparison.Ordinal)
                 && managedHeap > ChildManagedHeapBudgetBytes;
-            bool stalled = string.Equals(sdkState, "busy-stalled", StringComparison.Ordinal)
-                || string.Equals(sdkState, "busy-stalled-unproven", StringComparison.Ordinal);
+            bool stalled = SdkLivenessClassifier.IsStalled(sdkState);
 
             if (!idleOverHeap && !stalled) return false;
 
@@ -2432,65 +2431,19 @@ namespace GxMcp.Worker
                 if (string.Equals(attachment.AttachmentId, attachmentId, StringComparison.Ordinal)) { attachment.Enqueue(json); return; }
         }
 
-        /// <summary>
-        /// How long a busy SDK lane may go without reporting movement before the broker
-        /// calls it stalled. Issue #335. Matches the connection-recover window so the two
-        /// paths cannot disagree about the same Worker.
-        /// </summary>
-        internal const int SdkStallAfterMs = 90_000;
+        internal static int SdkStallAfterMs => SdkLivenessClassifier.SdkStallAfterMs;
 
-        /// <summary>
-        /// Issue #371. The grace period for a busy lane that has never reported progress,
-        /// matching the Gateway's window so the two cannot disagree about the same child.
-        /// Only operations that emit progress notifications prove they can move; a single
-        /// object read, a save, or a COM call blocked behind a modal dialog emits none and
-        /// would otherwise read as busy-unproven forever.
-        /// </summary>
-        internal const int NoProgressStallAfterMsDefault = 600_000;
+        internal static int NoProgressStallAfterMsDefault => SdkLivenessClassifier.NoProgressStallAfterMsDefault;
 
-        internal static readonly int NoProgressStallAfterMs = ResolveNoProgressStallAfterMs();
+        internal static int NoProgressStallAfterMs => SdkLivenessClassifier.NoProgressStallAfterMs;
 
-        private const string NoProgressStallEnvVar = "GXMCP_SDK_NO_PROGRESS_STALL_MS";
-
-        private static int ResolveNoProgressStallAfterMs()
-        {
-            var raw = Environment.GetEnvironmentVariable(NoProgressStallEnvVar);
-            if (int.TryParse(raw, out int configured) && configured > 0) return configured;
-            return NoProgressStallAfterMsDefault;
-        }
-
-        /// <summary>
-        /// Classifies the SDK lane. Issue #335.
-        ///
-        /// <para>
-        /// The distinction that matters is progressing versus stalled. A lane that is busy
-        /// and still reporting movement is legitimate long work, and treating it as a
-        /// fault recycles a Worker in the middle of an operation - which destroys the
-        /// operation, not just the Worker. A lane that has gone quiet past the window has
-        /// not moved, and waiting longer only extends a dead Worker into an indefinite one.
-        /// </para>
-        ///
-        /// <para>
-        /// A busy lane with no observed progress is <c>busy-unproven</c>, not
-        /// <c>busy-stalled</c>: one sample cannot tell a healthy short call from a
-        /// deadlocked one, and guessing "stalled" would kill a Worker three seconds into
-        /// ordinary work. Past <see cref="NoProgressStallAfterMs"/> of unproven progress it
-        /// becomes <c>busy-stalled-unproven</c>, a recovery candidate - issue #371.
-        /// </para>
-        /// </summary>
+        /// <summary>Classifies the SDK lane via the shared <see cref="SdkLivenessClassifier"/>.</summary>
         internal static string ClassifySdkState(bool active, bool sawProgress, long lastProgressMs, long elapsedMs = 0)
-        {
-            if (!active) return "idle";
-            if (!sawProgress || lastProgressMs < 0)
-                return elapsedMs >= NoProgressStallAfterMs ? "busy-stalled-unproven" : "busy-unproven";
-            return lastProgressMs >= SdkStallAfterMs ? "busy-stalled" : "busy-progressing";
-        }
+            => SdkLivenessClassifier.Classify(active, sawProgress, lastProgressMs, elapsedMs);
 
         /// <summary>Why <see cref="ClassifySdkState"/> reached its verdict, or null.</summary>
         internal static string SdkStallReason(string sdkState)
-            => sdkState == "busy-stalled-unproven" ? "no-progress-ceiling"
-                : sdkState == "busy-stalled" ? "progress-stopped"
-                : null;
+            => SdkLivenessClassifier.StallReason(sdkState);
 
         /// <summary>
         /// Builds the heartbeat acknowledgement, including the broker's view of the child.
