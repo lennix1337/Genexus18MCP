@@ -1,3 +1,5 @@
+import { hasMcpErrorField } from "./McpResponseStatus";
+
 export type McpErrorPayload = {
   code?: string;
   error?: string;
@@ -139,15 +141,7 @@ export function hasMcpError(result: unknown): boolean {
     return true;
   }
 
-  if (typeof candidate.error === "string") {
-    return candidate.error.trim().length > 0;
-  }
-
-  return (
-    candidate.error !== undefined &&
-    candidate.error !== null &&
-    candidate.error !== false
-  );
+  return hasMcpErrorField(candidate);
 }
 
 export function throwIfMcpError(
