@@ -3,6 +3,7 @@ import { GxFileSystemProvider } from "../gxFileSystem";
 import { GxShadowService } from "../gxShadowService";
 import { GxDocumentSymbolProvider } from "../symbolProvider";
 import { GxDefinitionProvider } from "../definitionProvider";
+import { GxTypeDefinitionProvider } from "../typeDefinitionProvider";
 import { GxHoverProvider } from "../hoverProvider";
 import { GxCompletionItemProvider } from "../completionProvider";
 import { GxInlineCompletionItemProvider } from "../inlineCompletionProvider";
@@ -34,6 +35,7 @@ export class ProviderManager {
   public callHierarchyProvider: GxCallHierarchyProvider;
   public inlayHintsProvider: GxInlayHintsProvider;
   public semanticTokensProvider: GxSemanticTokensProvider;
+  public typeDefinitionProvider: GxTypeDefinitionProvider;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -53,6 +55,7 @@ export class ProviderManager {
     );
     this.inlayHintsProvider = new GxInlayHintsProvider(this.provider);
     this.semanticTokensProvider = new GxSemanticTokensProvider(this.provider);
+    this.typeDefinitionProvider = new GxTypeDefinitionProvider(this.provider);
   }
 
   register() {
@@ -65,6 +68,10 @@ export class ProviderManager {
       vscode.languages.registerDefinitionProvider(
         "genexus",
         new GxDefinitionProvider(this.provider),
+      ),
+      vscode.languages.registerTypeDefinitionProvider(
+        "genexus",
+        this.typeDefinitionProvider,
       ),
       vscode.languages.registerHoverProvider(
         "genexus",
