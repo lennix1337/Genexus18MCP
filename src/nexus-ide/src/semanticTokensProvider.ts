@@ -1,6 +1,12 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "./gxFileSystem";
-import { getObjectVariables, resolveVariableMembers } from "./gxMemberResolver";
+import {
+  classifyVariableType,
+  getObjectVariables,
+  getStructureFields,
+  invalidateStructureCache,
+} from "./gxMemberResolver";
+import { typeMethods } from "./gxNativeFunctions";
 import { resolveNativeSignature } from "./inlayHintsProvider";
 import {
   GxCachedSymbol,
@@ -52,6 +58,7 @@ const CATALOG_ERROR_BACKOFF_MS = 30_000;
 const CATALOG_FETCH_TIMEOUT_MS = 5_000;
 const MAX_CATALOG_FETCH_LIMIT = 500;
 const MAX_VARIABLE_MEMBER_LOOKUPS = 16;
+const MAX_STRUCTURE_RESOLUTION_CONCURRENCY = 4;
 const DEFAULT_METADATA_WAIT_BUDGET_MS = 25;
 
 const OBJECT_CALL_METHODS = new Set<string>([
@@ -163,7 +170,14 @@ export interface RawSemanticToken {
 interface CachedMemberSets {
   readonly fields: ReadonlySet<string>;
   readonly methods: ReadonlySet<string>;
+  readonly typeName?: string;
   readonly expiresAt: number;
+}
+
+interface MemberResolutionTask {
+  readonly vars: Set<string>;
+  readonly promise: Promise<void>;
+  notifyOnPopulate: boolean;
 }
 
 interface ClaimedSpan {
@@ -465,11 +479,15 @@ export class GxSemanticTokensProvider
   private readonly _disposables: vscode.Disposable[] = [];
   private readonly _varCache = new Map<string, any[]>();
   private readonly _memberCache = new Map<string, CachedMemberSets>();
+  private readonly _memberResolutionTasks = new Map<string, MemberResolutionTask>();
+  private readonly _objectInvalidationGen = new Map<string, number>();
   private readonly _metadataWaitBudgetMs: number;
 
   private _mirrorHydrated = false;
   private _catalogExpiresAt = 0;
   private _catalogRefreshPromise: Promise<void> | undefined;
+  private _invalidationGen = 0;
+  private _globalInvalidationGen = 0;
   private _disposed = false;
 
   constructor(
@@ -480,20 +498,48 @@ export class GxSemanticTokensProvider
       options?.metadataWaitBudgetMs ?? DEFAULT_METADATA_WAIT_BUDGET_MS;
 
     this._disposables.push(
-      this.provider.cache.onDidInvalidateSignatures(() => {
-        this._invalidateLocalCachesAndNotify();
+      this.provider.cache.onDidInvalidateSignatures((objectName) => {
+        this._invalidateLocalCachesAndNotify(objectName);
       }),
-      this.provider.cache.onDidInvalidateSymbols(() => {
-        this._invalidateLocalCachesAndNotify();
+      this.provider.cache.onDidInvalidateSymbols((objectName) => {
+        this._invalidateLocalCachesAndNotify(objectName);
       }),
     );
   }
 
-  private _invalidateLocalCachesAndNotify(): void {
-    this._varCache.clear();
-    this._memberCache.clear();
-    this._mirrorHydrated = false;
-    this._catalogExpiresAt = 0;
+  private _invalidateLocalCachesAndNotify(objectName?: string): void {
+    const normalized = objectName?.trim().toLowerCase();
+    const nextGen = ++this._invalidationGen;
+
+    if (normalized) {
+      this._objectInvalidationGen.set(normalized, nextGen);
+
+      for (const key of Array.from(this._varCache.keys())) {
+        if (key.trim().toLowerCase() === normalized) {
+          this._varCache.delete(key);
+        }
+      }
+
+      const memberPrefix = `${normalized}::`;
+      for (const [key, entry] of Array.from(this._memberCache.entries())) {
+        if (key.startsWith(memberPrefix) || entry.typeName === normalized) {
+          this._memberCache.delete(key);
+        }
+      }
+
+      this._memberResolutionTasks.delete(normalized);
+      invalidateStructureCache(normalized, this.provider);
+    } else {
+      this._globalInvalidationGen = nextGen;
+      this._objectInvalidationGen.clear();
+      this._varCache.clear();
+      this._memberCache.clear();
+      this._memberResolutionTasks.clear();
+      invalidateStructureCache(undefined, this.provider);
+      this._mirrorHydrated = false;
+      this._catalogExpiresAt = 0;
+    }
+
     if (!this._disposed) {
       this._onDidChangeSemanticTokens.fire();
     }
@@ -514,6 +560,8 @@ export class GxSemanticTokensProvider
     this._disposables.length = 0;
     this._varCache.clear();
     this._memberCache.clear();
+    this._memberResolutionTasks.clear();
+    this._objectInvalidationGen.clear();
     this._onDidChangeSemanticTokens.dispose();
   }
 
@@ -656,19 +704,43 @@ export class GxSemanticTokensProvider
     return refreshPromise;
   }
 
-  private async _resolveMembersForVariables(
+  private _isInvalidatedSince(
+    startGen: number,
+    normalizedObjName: string,
+    normalizedTypeName?: string,
+  ): boolean {
+    if (this._disposed || this._globalInvalidationGen > startGen) {
+      return true;
+    }
+    if ((this._objectInvalidationGen.get(normalizedObjName) ?? 0) > startGen) {
+      return true;
+    }
+    if (
+      normalizedTypeName &&
+      (this._objectInvalidationGen.get(normalizedTypeName) ?? 0) > startGen
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private _ensureMemberResolutionStarted(
     objName: string,
     varNames: readonly string[],
-    token: vscode.CancellationToken,
-  ): Promise<void> {
-    if (varNames.length === 0 || token.isCancellationRequested) {
-      return;
+  ): MemberResolutionTask | undefined {
+    if (varNames.length === 0 || this._disposed) {
+      return undefined;
+    }
+
+    const normalizedObjName = objName.trim().toLowerCase();
+    if (!normalizedObjName) {
+      return undefined;
     }
 
     const now = Date.now();
     const uncached: string[] = [];
     for (const varName of varNames) {
-      const key = `${objName.toLowerCase()}::${varName.toLowerCase()}`;
+      const key = `${normalizedObjName}::${varName.toLowerCase()}`;
       const cached = this._memberCache.get(key);
       if (!cached || now >= cached.expiresAt) {
         uncached.push(varName);
@@ -676,54 +748,178 @@ export class GxSemanticTokensProvider
     }
 
     if (uncached.length === 0) {
-      return;
+      return undefined;
     }
 
-    // Warm object variables once (30s TTL inside gxMemberResolver) before resolving structures.
-    const vars = await raceWithCancellationAndBudget(
-      getObjectVariables(this.provider, objName, this._varCache),
-      token,
-    );
-    if (!vars || vars.length === 0 || token.isCancellationRequested) {
-      return;
+    const existing = this._memberResolutionTasks.get(normalizedObjName);
+    const missingFromExisting = existing
+      ? uncached.filter((v) => !existing.vars.has(v.toLowerCase()))
+      : uncached;
+
+    if (existing && missingFromExisting.length === 0) {
+      return existing;
     }
 
-    for (const varName of uncached) {
-      if (token.isCancellationRequested) {
-        return;
-      }
+    const startGen = this._invalidationGen;
+    const trackedVars = new Set<string>(existing ? existing.vars : []);
+    for (const v of missingFromExisting) {
+      trackedVars.add(v.toLowerCase());
+    }
+
+    const task: MemberResolutionTask = {
+      vars: trackedVars,
+      notifyOnPopulate: existing?.notifyOnPopulate ?? false,
+      promise: Promise.resolve(),
+    };
+
+    const runResolution = async (): Promise<void> => {
+      let populatedAny = false;
       try {
-        const resolved = await raceWithCancellationAndBudget(
-          resolveVariableMembers(
-            this.provider,
-            objName,
-            varName,
-            "",
-            this._varCache,
-          ),
-          token,
-        );
-        if (token.isCancellationRequested) {
+        const vars = await getObjectVariables(this.provider, objName, this._varCache);
+        if (
+          !vars ||
+          vars.length === 0 ||
+          this._isInvalidatedSince(startGen, normalizedObjName)
+        ) {
           return;
         }
-        const key = `${objName.toLowerCase()}::${varName.toLowerCase()}`;
-        const fields = new Set<string>(
-          (resolved?.fields ?? []).map((f) => f.name.toLowerCase()),
-        );
-        const methods = new Set<string>(
-          (resolved?.methods ?? []).map((m) => m.name.toLowerCase()),
-        );
-        this._memberCache.set(key, {
-          fields,
-          methods,
-          expiresAt: Date.now() + MEMBER_CACHE_TTL_MS,
-        });
+
+        const varByLower = new Map<string, any>();
+        for (const variable of vars) {
+          if (variable && typeof variable.name === "string") {
+            varByLower.set(variable.name.toLowerCase(), variable);
+          }
+        }
+
+        const structureGroups = new Map<
+          string,
+          { rawType: string; varNames: string[] }
+        >();
+
+        for (const varName of missingFromExisting) {
+          const variable = varByLower.get(varName.toLowerCase());
+          if (!variable) {
+            continue;
+          }
+          const typeInfo = classifyVariableType(variable.type);
+          if (!typeInfo) {
+            continue;
+          }
+
+          if (!typeInfo.isStructureType) {
+            const allMethods =
+              typeMethods[typeInfo.resolvedType] || typeMethods["Character"];
+            const methods = new Set<string>(
+              allMethods.map((m) => m.name.toLowerCase()),
+            );
+            const key = `${normalizedObjName}::${varName.toLowerCase()}`;
+            this._memberCache.set(key, {
+              fields: new Set<string>(),
+              methods,
+              expiresAt: Date.now() + MEMBER_CACHE_TTL_MS,
+            });
+            populatedAny = true;
+            continue;
+          }
+
+          const normalizedType = typeInfo.resolvedType.trim().toLowerCase();
+          let group = structureGroups.get(normalizedType);
+          if (!group) {
+            group = { rawType: typeInfo.resolvedType, varNames: [] };
+            structureGroups.set(normalizedType, group);
+          }
+          group.varNames.push(varName);
+        }
+
+        const groups = Array.from(structureGroups.entries());
+        if (groups.length > 0) {
+          let nextIndex = 0;
+          const workerCount = Math.min(
+            MAX_STRUCTURE_RESOLUTION_CONCURRENCY,
+            groups.length,
+          );
+
+          const workers = Array.from({ length: workerCount }, async () => {
+            while (nextIndex < groups.length) {
+              if (this._isInvalidatedSince(startGen, normalizedObjName)) {
+                return;
+              }
+              const currentIndex = nextIndex++;
+              const [normalizedType, group] = groups[currentIndex];
+              try {
+                const { fields: resolvedFields, ok } = await getStructureFields(
+                  this.provider,
+                  group.rawType,
+                );
+                if (
+                  !ok ||
+                  this._isInvalidatedSince(
+                    startGen,
+                    normalizedObjName,
+                    normalizedType,
+                  )
+                ) {
+                  continue;
+                }
+
+                const fields = new Set<string>(
+                  resolvedFields.map((f) => f.name.toLowerCase()),
+                );
+                const allMethods =
+                  typeMethods[group.rawType] || typeMethods["Character"];
+                const methods = new Set<string>(
+                  allMethods.map((m) => m.name.toLowerCase()),
+                );
+                const expiresAt = Date.now() + MEMBER_CACHE_TTL_MS;
+
+                for (const varName of group.varNames) {
+                  const key = `${normalizedObjName}::${varName.toLowerCase()}`;
+                  this._memberCache.set(key, {
+                    fields,
+                    methods,
+                    typeName: normalizedType,
+                    expiresAt,
+                  });
+                }
+                populatedAny = true;
+              } catch (e) {
+                Logger.debug(
+                  `[GxSemanticTokens] Member lookup failed for ${objName} (${group.rawType}): ${e}`,
+                );
+              }
+            }
+          });
+
+          await Promise.all(workers);
+        }
       } catch (e) {
         Logger.debug(
-          `[GxSemanticTokens] Member lookup failed for ${objName}.&${varName}: ${e}`,
+          `[GxSemanticTokens] Member resolution failed for ${objName}: ${e}`,
         );
+      } finally {
+        if (
+          populatedAny &&
+          task.notifyOnPopulate &&
+          !this._isInvalidatedSince(startGen, normalizedObjName)
+        ) {
+          this._onDidChangeSemanticTokens.fire();
+        }
       }
-    }
+    };
+
+    const resolutionPromise = existing
+      ? Promise.all([existing.promise, runResolution()]).then(() => undefined)
+      : runResolution();
+
+    const trackedPromise = resolutionPromise.finally(() => {
+      if (this._memberResolutionTasks.get(normalizedObjName) === task) {
+        this._memberResolutionTasks.delete(normalizedObjName);
+      }
+    });
+
+    (task as { promise: Promise<void> }).promise = trackedPromise;
+    this._memberResolutionTasks.set(normalizedObjName, task);
+    return task;
   }
 
   private _lookupCachedMemberSets(
@@ -776,6 +972,10 @@ export class GxSemanticTokensProvider
 
     // 2. Hydrate from local mirror index and trigger bounded async KB catalog refresh.
     this._hydrateFromMirrorIndex();
+    const metadataBudgetDeadline =
+      this._metadataWaitBudgetMs > 0
+        ? Date.now() + this._metadataWaitBudgetMs
+        : 0;
     const pendingCatalog = this._ensureCatalogRefreshStarted();
     if (pendingCatalog && this._metadataWaitBudgetMs > 0) {
       await raceWithCancellationAndBudget(
@@ -792,14 +992,32 @@ export class GxSemanticTokensProvider
     const { directions: paramDirections, declarationSites: parmDeclSites } =
       parseParmDeclarations(scannedLines);
 
-    // 4. Resolve member metadata for &var.member expressions in the target line range.
+    // 4. Resolve member metadata for &var.member expressions within the metadata wait budget.
     const objName = extractDocumentObjectName(document.uri);
     if (objName) {
       const dotVars = collectDotAccessedVariables(scannedLines, startLine, endLine);
       if (dotVars.length > 0) {
-        await this._resolveMembersForVariables(objName, dotVars, token);
-        if (token.isCancellationRequested) {
-          return undefined;
+        const pendingMembers = this._ensureMemberResolutionStarted(objName, dotVars);
+        if (pendingMembers) {
+          const remainingBudgetMs =
+            this._metadataWaitBudgetMs > 0
+              ? Math.max(0, metadataBudgetDeadline - Date.now())
+              : 0;
+          if (remainingBudgetMs > 0) {
+            const completed = await raceWithCancellationAndBudget(
+              pendingMembers.promise.then(() => true),
+              token,
+              remainingBudgetMs,
+            );
+            if (token.isCancellationRequested) {
+              return undefined;
+            }
+            if (!completed) {
+              pendingMembers.notifyOnPopulate = true;
+            }
+          } else {
+            pendingMembers.notifyOnPopulate = true;
+          }
         }
       }
     }
