@@ -6,7 +6,11 @@ import {
   hasMcpError,
   throwIfMcpError,
 } from "../../utils/McpErrorFormatter";
-import { isMcpSuccessResponse } from "../../utils/McpResponseStatus";
+import {
+  hasMcpErrorField,
+  hasMcpFailureFlag,
+  isMcpSuccessResponse,
+} from "../../utils/McpResponseStatus";
 
 suite("MCP error formatter and response status", () => {
   test("preserves the unknown-outcome code and recovery instruction", () => {
@@ -89,6 +93,46 @@ suite("MCP error formatter and response status", () => {
     assert.strictEqual(isMcpSuccessResponse({ status: "Success", success: false }), false);
   });
 
+  test("hasMcpErrorField detects non-empty strings, objects, and non-null/non-false values while ignoring empty, null, and false", () => {
+    assert.strictEqual(hasMcpErrorField(null), false);
+    assert.strictEqual(hasMcpErrorField(undefined), false);
+    assert.strictEqual(hasMcpErrorField("error"), false);
+    assert.strictEqual(hasMcpErrorField([]), false);
+    assert.strictEqual(hasMcpErrorField({}), false);
+    assert.strictEqual(hasMcpErrorField({ error: undefined }), false);
+    assert.strictEqual(hasMcpErrorField({ error: null }), false);
+    assert.strictEqual(hasMcpErrorField({ error: false }), false);
+    assert.strictEqual(hasMcpErrorField({ error: "" }), false);
+    assert.strictEqual(hasMcpErrorField({ error: "   \t\n " }), false);
+
+    assert.strictEqual(hasMcpErrorField({ error: "Boom" }), true);
+    assert.strictEqual(hasMcpErrorField({ error: "  Boom  " }), true);
+    assert.strictEqual(hasMcpErrorField({ error: { code: "E", message: "Boom" } }), true);
+    assert.strictEqual(hasMcpErrorField({ error: {} }), true);
+    assert.strictEqual(hasMcpErrorField({ error: true }), true);
+    assert.strictEqual(hasMcpErrorField({ error: 0 }), true);
+  });
+
+  test("hasMcpFailureFlag detects isError, success: false, ok: false, and error fields without matching status-only errors", () => {
+    assert.strictEqual(hasMcpFailureFlag(null), false);
+    assert.strictEqual(hasMcpFailureFlag(undefined), false);
+    assert.strictEqual(hasMcpFailureFlag("error"), false);
+    assert.strictEqual(hasMcpFailureFlag([]), false);
+    assert.strictEqual(hasMcpFailureFlag({}), false);
+    assert.strictEqual(hasMcpFailureFlag({ status: "ok", isError: false, success: true, ok: true }), false);
+    assert.strictEqual(hasMcpFailureFlag({ error: "" }), false);
+    assert.strictEqual(hasMcpFailureFlag({ error: "   " }), false);
+    assert.strictEqual(hasMcpFailureFlag({ error: null }), false);
+    assert.strictEqual(hasMcpFailureFlag({ error: false }), false);
+    assert.strictEqual(hasMcpFailureFlag({ status: "error" }), false);
+
+    assert.strictEqual(hasMcpFailureFlag({ isError: true }), true);
+    assert.strictEqual(hasMcpFailureFlag({ success: false }), true);
+    assert.strictEqual(hasMcpFailureFlag({ ok: false }), true);
+    assert.strictEqual(hasMcpFailureFlag({ error: "Boom" }), true);
+    assert.strictEqual(hasMcpFailureFlag({ error: { code: "Locked", message: "KB is locked" } }), true);
+  });
+
   test("GxMcpToolError preserves structured payload and extractMcpError reads it directly without JSON parsing", () => {
     const canonicalError = {
       status: "error",
@@ -146,6 +190,8 @@ suite("MCP error formatter and response status", () => {
     assert.strictEqual(hasMcpError({ status: "ok", error: "   " }), false);
     assert.strictEqual(hasMcpError({ status: "ok", error: null }), false);
     assert.strictEqual(hasMcpError({ status: "ok", error: false }), false);
+    assert.strictEqual(hasMcpError({ success: false }), false);
+    assert.strictEqual(hasMcpError({ ok: false }), false);
 
     assert.strictEqual(hasMcpError({ error: "Legacy failure" }), true);
     assert.strictEqual(

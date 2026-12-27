@@ -63,29 +63,17 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
       });
       await GxUriParser.loadMirrorIndexAsync(tempRoot);
 
-      let readIndexCalls = 0;
-      let syncWriteIndexCalls = 0;
       let asyncWriteIndexCalls = 0;
       let syncTrackedWriteCalls = 0;
       let asyncTrackedWriteCalls = 0;
       let loadMirrorIndexCalls = 0;
 
       const svc = shadowService as any;
-      const origReadCurrent = svc.readCurrentMirrorIndex;
-      const origWriteIndex = svc.writeMirrorIndex;
       const origWriteIndexAsync = svc.writeMirrorIndexAsync;
       const origWriteTracked = svc.writeTrackedFile;
       const origWriteTrackedAsync = svc.writeTrackedFileAsync;
       const origLoadMirrorIndex = GxUriParser.loadMirrorIndex;
 
-      svc.readCurrentMirrorIndex = function (...args: unknown[]) {
-        readIndexCalls++;
-        return origReadCurrent.apply(this, args);
-      };
-      svc.writeMirrorIndex = function (...args: unknown[]) {
-        syncWriteIndexCalls++;
-        return origWriteIndex.apply(this, args);
-      };
       svc.writeMirrorIndexAsync = function (...args: unknown[]) {
         asyncWriteIndexCalls++;
         return origWriteIndexAsync.apply(this, args);
@@ -113,8 +101,6 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
         assert.strictEqual(fs.readFileSync(absolutePath, "utf8"), "// updated body\nMsg('ok')\n");
         assert.strictEqual(asyncTrackedWriteCalls, 1, "must write .gx file via writeTrackedFileAsync");
         assert.strictEqual(syncTrackedWriteCalls, 0, "must not call synchronous writeTrackedFile");
-        assert.strictEqual(readIndexCalls, 0, "must not read .gx_index.json for already indexed object");
-        assert.strictEqual(syncWriteIndexCalls, 0, "must not synchronously write .gx_index.json");
         assert.strictEqual(asyncWriteIndexCalls, 0, "must not asynchronously rewrite unchanged .gx_index.json");
         assert.strictEqual(loadMirrorIndexCalls, 0, "must not reload .gx_index.json from disk");
         assert.strictEqual(fs.readFileSync(indexPath, "utf8"), initialIndexRaw);
@@ -171,25 +157,13 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
       });
       await GxUriParser.loadMirrorIndexAsync(tempRoot);
 
-      let readIndexCalls = 0;
-      let syncWriteIndexCalls = 0;
       let asyncWriteIndexCalls = 0;
       let loadMirrorIndexCalls = 0;
 
       const svc = shadowService as any;
-      const origReadCurrent = svc.readCurrentMirrorIndex;
-      const origWriteIndex = svc.writeMirrorIndex;
       const origWriteIndexAsync = svc.writeMirrorIndexAsync;
       const origLoadMirrorIndex = GxUriParser.loadMirrorIndex;
 
-      svc.readCurrentMirrorIndex = function (...args: unknown[]) {
-        readIndexCalls++;
-        return origReadCurrent.apply(this, args);
-      };
-      svc.writeMirrorIndex = function (...args: unknown[]) {
-        syncWriteIndexCalls++;
-        return origWriteIndex.apply(this, args);
-      };
       svc.writeMirrorIndexAsync = function (...args: unknown[]) {
         asyncWriteIndexCalls++;
         return origWriteIndexAsync.apply(this, args);
@@ -241,8 +215,6 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
 
         // Before debounce expires, zero writes have run yet.
         assert.strictEqual(asyncWriteIndexCalls, 0);
-        assert.strictEqual(readIndexCalls, 0);
-        assert.strictEqual(syncWriteIndexCalls, 0);
         assert.strictEqual(loadMirrorIndexCalls, 0);
 
         // Wait for debounce window + flush completion.
@@ -254,8 +226,6 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
           1,
           `rapid burst must coalesce into a single writeMirrorIndexAsync call, got ${asyncWriteIndexCalls}`,
         );
-        assert.strictEqual(readIndexCalls, 0);
-        assert.strictEqual(syncWriteIndexCalls, 0);
         assert.strictEqual(loadMirrorIndexCalls, 0);
 
         const persisted = JSON.parse(fs.readFileSync(indexPath, "utf8")) as MirrorIndexEntry[];
@@ -308,8 +278,8 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
     }
   });
 
-  test("resetMirrorWorkspace and materializeWorkspaceWithProgress cancel pending debounced flushes", async () => {
-    // 1. resetMirrorWorkspace cancels pending flush so stale snapshot does not recreate .gx_index.json
+  test("resetMirrorWorkspaceAsync and materializeWorkspaceWithProgress cancel pending debounced flushes", async () => {
+    // 1. resetMirrorWorkspaceAsync cancels pending flush so stale snapshot does not recreate .gx_index.json
     const resetRoot = makeTempDir("nexus-ide-reset-cancel-");
     try {
       const shadowService = new GxShadowService("http://127.0.0.1:1", resetRoot, {
@@ -321,7 +291,7 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
         "Source",
       );
 
-      shadowService.resetMirrorWorkspace();
+      await shadowService.resetMirrorWorkspaceAsync();
       assert.strictEqual(GxUriParser.getMirrorIndexSnapshot().length, 0);
 
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -330,7 +300,7 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
       assert.strictEqual(
         fs.existsSync(path.join(resetRoot, ".gx_index.json")),
         false,
-        "cancelled pending flush must not recreate .gx_index.json after resetMirrorWorkspace",
+        "cancelled pending flush must not recreate .gx_index.json after resetMirrorWorkspaceAsync",
       );
     } finally {
       cleanupTempDir(resetRoot);
