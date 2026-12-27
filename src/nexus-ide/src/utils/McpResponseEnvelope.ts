@@ -1,12 +1,4 @@
-import { isMcpSuccessResponse } from "./McpResponseStatus";
-
-function hasErrorField(envelope: Record<string, unknown>): boolean {
-  return typeof envelope.error === "string"
-    ? envelope.error.trim().length > 0
-    : envelope.error !== undefined &&
-        envelope.error !== null &&
-        envelope.error !== false;
-}
+import { hasMcpFailureFlag, isMcpSuccessResponse } from "./McpResponseStatus";
 
 /**
  * Unwraps a canonical `McpResponse.Ok` envelope (`{ status: "ok", result: {...} }`)
@@ -29,12 +21,7 @@ export function unwrapMcpResponsePayload(
   let payload: unknown = envelope;
   if (envelope.status !== undefined) {
     payload = isMcpSuccessResponse(envelope) ? envelope.result : undefined;
-  } else if (
-    envelope.isError === true ||
-    envelope.success === false ||
-    envelope.ok === false ||
-    hasErrorField(envelope)
-  ) {
+  } else if (hasMcpFailureFlag(envelope)) {
     return undefined;
   }
 

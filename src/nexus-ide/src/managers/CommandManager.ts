@@ -35,7 +35,10 @@ import { GxUriParser } from "../utils/GxUriParser";
 import { Logger } from "../utils/Logger";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { unwrapMcpResponsePayload } from "../utils/McpResponseEnvelope";
-import { isMcpSuccessResponse } from "../utils/McpResponseStatus";
+import {
+  hasMcpFailureFlag,
+  isMcpSuccessResponse,
+} from "../utils/McpResponseStatus";
 import { GxReferenceProvider } from "../referenceProvider";
 import {
   AUTO_FIX_PREVIEW_SCHEME,
@@ -224,20 +227,7 @@ export class CommandManager {
       status.startsWith("fail") ||
       status.startsWith("err");
 
-    const hasErrorField =
-      typeof payload.error === "string"
-        ? payload.error.trim().length > 0
-        : payload.error !== undefined &&
-          payload.error !== null &&
-          payload.error !== false;
-
-    if (
-      payload.isError === true ||
-      payload.success === false ||
-      payload.ok === false ||
-      hasErrorField ||
-      statusIndicatesFailure
-    ) {
+    if (hasMcpFailureFlag(payload) || statusIndicatesFailure) {
       if (
         (typeof payload.error === "string" && payload.error.trim().length > 0) ||
         (payload.error && typeof payload.error === "object")
