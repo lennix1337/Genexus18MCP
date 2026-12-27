@@ -65,6 +65,7 @@
         "src/GxMcp.Gateway.Tests/GxMcp.Gateway.Tests.csproj",
         "src/GxMcp.Gateway.Tests/LiveGatewayHarness.cs",
         "src/GxMcp.Gateway.Tests/E2ELiveSmokeTests.cs",
+        "src/GxMcp.Worker/Services/AnalyzeService.cs",
         "src/GxMcp.Worker/Services/LinterService.cs",
         "src/GxMcp.Worker.Tests/GxMcp.Worker.Tests.csproj",
         "Genexus18MCP.sln"

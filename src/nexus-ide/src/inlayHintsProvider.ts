@@ -8,9 +8,14 @@ import {
   GxParameterDirection,
 } from "./managers/GxCacheManager";
 import { Logger } from "./utils/Logger";
+import {
+  normalizeInspectSignature,
+  resolveCachedKbSignature,
+} from "./utils/GxSignatureResolver";
+
+export { normalizeInspectSignature };
 
 export const DEFAULT_MAX_CONCURRENT_SIGNATURE_REQUESTS = 4;
-const SIGNATURE_INSPECT_TIMEOUT_MS = 15000;
 
 export interface InlayHintsConfig {
   enabled: boolean;
@@ -104,89 +109,6 @@ export function resolveNativeSignature(
   name: string,
 ): NativeResolvedSignature | undefined {
   return nativeSignatureMap.get(name.trim().toLowerCase());
-}
-
-function normalizeDirection(value: unknown): GxParameterDirection | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "in" || normalized === "out" || normalized === "inout") {
-    return normalized;
-  }
-  return undefined;
-}
-
-export function normalizeInspectSignature(
-  requestedName: string,
-  result: any,
-): GxCachedSignature | null {
-  if (!result || typeof result !== "object" || result.error) {
-    return null;
-  }
-
-  const rawParams = Array.isArray(result.parameters) ? result.parameters : [];
-  if (rawParams.length === 0 && !result.parmRule && !result.signature) {
-    return null;
-  }
-
-  const parameters: GxCachedParameter[] = [];
-  for (const raw of rawParams) {
-    if (!raw || typeof raw !== "object") {
-      continue;
-    }
-
-    const rawName =
-      typeof raw.name === "string" && raw.name.trim().length > 0
-        ? raw.name.trim()
-        : typeof raw.accessor === "string" &&
-            !normalizeDirection(raw.accessor) &&
-            raw.accessor.trim().length > 0
-          ? raw.accessor.trim()
-          : "";
-
-    if (!rawName) {
-      continue;
-    }
-
-    const cleanName = rawName.replace(/^&/, "");
-    const accessor =
-      normalizeDirection(raw.accessor) ?? normalizeDirection(raw.direction);
-    const type =
-      typeof raw.type === "string" && raw.type.trim().length > 0
-        ? raw.type.trim()
-        : typeof raw.typeName === "string" && raw.typeName.trim().length > 0
-          ? raw.length
-            ? `${raw.typeName.trim()}(${raw.length})`
-            : raw.typeName.trim()
-          : undefined;
-
-    parameters.push({
-      name: cleanName,
-      accessor,
-      type,
-    });
-  }
-
-  const parmRule =
-    typeof result.parmRule === "string" && result.parmRule.trim().length > 0
-      ? result.parmRule.trim()
-      : typeof result.signature === "string" && result.signature.trim().length > 0
-        ? result.signature.trim()
-        : undefined;
-
-  return {
-    name:
-      typeof result.name === "string" && result.name.trim().length > 0
-        ? result.name.trim()
-        : requestedName,
-    objectType:
-      typeof result.type === "string" && result.type.trim().length > 0
-        ? result.type.trim()
-        : undefined,
-    parmRule,
-    parameters,
-  };
 }
 
 const IGNORED_KEYWORDS = new Set<string>([
@@ -699,35 +621,6 @@ function buildNativeParameterTooltip(
   return md;
 }
 
-function raceWithCancellation<T>(
-  promise: Promise<T>,
-  token: vscode.CancellationToken,
-): Promise<T | undefined> {
-  if (token.isCancellationRequested) {
-    return Promise.resolve(undefined);
-  }
-  return new Promise<T | undefined>((resolve, reject) => {
-    const sub = token.onCancellationRequested(() => {
-      sub.dispose();
-      resolve(undefined);
-    });
-    promise.then(
-      (value) => {
-        sub.dispose();
-        resolve(token.isCancellationRequested ? undefined : value);
-      },
-      (err) => {
-        sub.dispose();
-        if (token.isCancellationRequested) {
-          resolve(undefined);
-        } else {
-          reject(err);
-        }
-      },
-    );
-  });
-}
-
 export class GxInlayHintsProvider
   implements vscode.InlayHintsProvider, vscode.Disposable
 {
@@ -816,33 +709,16 @@ export class GxInlayHintsProvider
           const idx = cursor++;
           const [key, calleeName] = entries[idx];
 
-          // Fast path: cache hit avoids scheduling a backend call
-          const cached = this.provider.cache.getSignature(key);
-          if (cached.hit) {
-            kbSignatures.set(key, cached.value);
-            continue;
-          }
-
-          if (token.isCancellationRequested) {
-            return;
-          }
-
           try {
-            const resolved = await raceWithCancellation(
-              this.provider.cache.getOrFetchSignature(key, async () => {
-                const raw = await this.provider.inspectObject(
-                  calleeName,
-                  ["signature"],
-                  SIGNATURE_INSPECT_TIMEOUT_MS,
-                );
-                return normalizeInspectSignature(calleeName, raw);
-              }),
+            const resolved = await resolveCachedKbSignature(
+              this.provider,
+              calleeName,
               token,
             );
-            if (token.isCancellationRequested) {
+            if (token.isCancellationRequested || resolved === undefined) {
               return;
             }
-            kbSignatures.set(key, resolved ?? null);
+            kbSignatures.set(key, resolved);
           } catch (err) {
             Logger.debug(
               `[Nexus IDE] Inlay hints signature lookup failed for '${calleeName}': ${err}`,
