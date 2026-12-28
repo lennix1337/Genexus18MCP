@@ -29,14 +29,14 @@ namespace GxMcp.Worker.Services
         private const int MaxExpressionLength = 4000;
 
         private readonly ObjectService _objectService;
-        private readonly WriteService _writeService;
         private readonly ControlParametersService _controls;
+        private readonly ControlWebFormTransaction _transaction;
 
         internal ControlConditionsService(ObjectService objectService, WriteService writeService, ControlParametersService controls)
         {
             _objectService = objectService;
-            _writeService = writeService;
             _controls = controls;
+            _transaction = new ControlWebFormTransaction(objectService, writeService);
         }
 
         internal static bool IsConditionsProperty(string propertyName)
@@ -247,7 +247,41 @@ namespace GxMcp.Worker.Services
                     return McpResponse.Ok(target: target, code: "ControlConditionsDryRun", result: result);
                 }
 
-                return Apply(target, control, typeFilter, context, newXml, requested, result);
+                string persisted = null;
+                return _transaction.Apply(target, typeFilter, context, newXml, result, new ControlWebFormTransaction.Options
+                {
+                    PropertyName = PropertyName,
+                    LogTag = "[ControlConditions]",
+                    Noun = "Conditions",
+                    UnreadableWriteSubject = "the Conditions",
+                    SnapshotFailedCode = "ControlConditionsSnapshotFailed",
+                    WriteFailedCode = "ControlConditionsWriteFailed",
+                    VerificationFailedCode = "ControlConditionsVerificationFailed",
+                    AppliedCode = "ControlConditionsApplied",
+                    ReadFresh = () =>
+                    {
+                        var fresh = _controls.ResolveControl(target, control, typeFilter, requireParameterEngine: false, out string readError);
+                        if (fresh == null)
+                            return new ControlWebFormTransaction.FreshReadResult(null, null,
+                                "The saved Conditions could not be read back from a fresh instance of the object: " + ControlParametersService.ReadErrorMessage(readError));
+                        var freshObject = _objectService.FindObjectFreshByIdentity(context.Object);
+                        if (freshObject != null) fresh.Object = freshObject;
+                        return new ControlWebFormTransaction.FreshReadResult(fresh, freshObject, null);
+                    },
+                    VerifyPersistedValue = fresh =>
+                    {
+                        persisted = ReadExpression(fresh.Element) ?? string.Empty;
+                        return string.Equals(persisted, requested, StringComparison.Ordinal)
+                            ? null
+                            : "The saved Conditions differ from the request (persisted: " + persisted + ").";
+                    },
+                    DescribeLayoutDifference = DescribeLayoutDifference,
+                    EnrichSuccessResult = (receipt, _, __) =>
+                    {
+                        receipt["conditions"] = persisted;
+                        receipt["details"] = "Conditions updated; read back from a fresh instance and compared with the request.";
+                    }
+                });
             }
             catch (Exception ex)
             {
@@ -257,134 +291,6 @@ namespace GxMcp.Worker.Services
                     hint: "Read the control's Conditions again to see what is persisted before retrying.",
                     extra: new JObject { ["persistenceStateKnown"] = false });
             }
-        }
-
-        private string Apply(string target, string control, string typeFilter, ControlParametersService.ControlContext before,
-            string newXml, string requested, JObject result)
-        {
-            ObjectMoveSnapshot snapshot;
-            try { snapshot = ObjectMoveSnapshot.Capture(before.Object); }
-            catch (Exception ex)
-            {
-                return McpResponse.Err(code: "ControlConditionsSnapshotFailed", target: target,
-                    message: "The complete object could not be captured before editing, so nothing was written: " + ex.Message,
-                    extra: new JObject { ["persisted"] = false });
-            }
-
-            string raw = _writeService.WriteObject(
-                target, "WebForm", newXml, typeFilter,
-                autoValidate: true, preferFastSourceSave: false, autoInjectVariables: false, dryRun: false,
-                explicitBase64: false, strictVerify: true, rollbackOnFailure: true, forceWrite: false,
-                baseVersion: before.CurrentVersion);
-
-            if (!ControlParametersService.TryParseWriteResponse(raw, out JObject write, out string unreadable))
-            {
-                Logger.Error("[ControlConditions] the write pipeline answered something that is not JSON: " + unreadable);
-                return McpResponse.Err(code: "ControlConditionsWriteFailed", target: target,
-                    message: "The write pipeline's answer could not be read, so the Conditions may or may not be persisted: " + unreadable,
-                    hint: "Read the control's Conditions again to see what is persisted before retrying.",
-                    extra: new JObject { ["persistenceStateKnown"] = false });
-            }
-
-            bool pipelineOk = string.Equals(write["status"]?.ToString(), "ok", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(write["status"]?.ToString(), "success", StringComparison.OrdinalIgnoreCase);
-            if (!pipelineOk)
-            {
-                write["property"] = PropertyName;
-                return write.ToString(Newtonsoft.Json.Formatting.None);
-            }
-
-            var fresh = _controls.ResolveControl(target, control, typeFilter, requireParameterEngine: false, out string readError);
-            if (fresh == null)
-                return RollBack(target, typeFilter, before, snapshot,
-                    "The saved Conditions could not be read back from a fresh instance of the object: " + ControlParametersService.ReadErrorMessage(readError));
-            var freshObject = _objectService.FindObjectFreshByIdentity(before.Object);
-            if (freshObject != null) fresh.Object = freshObject;
-
-            string persisted = ReadExpression(fresh.Element) ?? string.Empty;
-            if (!string.Equals(persisted, requested, StringComparison.Ordinal))
-                return RollBack(target, typeFilter, before, snapshot,
-                    "The saved Conditions differ from the request (persisted: " + persisted + ").");
-
-            if (freshObject != null)
-            {
-                var otherParts = snapshot.CompareParts(freshObject, "WebForm");
-                if (!otherParts.Equal)
-                    return RollBack(target, typeFilter, before, snapshot,
-                        "The save changed another part of the object (" + string.Join(", ", otherParts.ChangedPartKeys ?? new string[0]) + ").");
-            }
-
-            string layoutDifference = DescribeLayoutDifference(before.CurrentXml, fresh.CurrentXml, ControlParametersService.MatchControlElement(before.Control));
-            if (layoutDifference != null)
-                return RollBack(target, typeFilter, before, snapshot,
-                    "The save changed something other than the control's Conditions: " + layoutDifference);
-
-            PropertyService.InvalidatePropertyCache(before.Object);
-            if (freshObject != null) PropertyService.InvalidatePropertyCache(freshObject);
-
-            result["persisted"] = true;
-            result["sdkSaveCompleted"] = true;
-            result["reReadConfirmed"] = true;
-            result["verified"] = true;
-            result["conditions"] = persisted;
-            result["versionToken"] = fresh.CurrentVersion;
-            result["previousVersion"] = before.CurrentVersion;
-            result["layoutPreserved"] = true;
-            result["otherPartsPreserved"] = true;
-            result["details"] = "Conditions updated; read back from a fresh instance and compared with the request.";
-            return JObject.Parse(McpResponse.Ok(target: target, code: "ControlConditionsApplied", result: result))
-                .ToString(Newtonsoft.Json.Formatting.None);
-        }
-
-        private string RollBack(string target, string typeFilter, ControlParametersService.ControlContext before,
-            ObjectMoveSnapshot snapshot, string reason)
-        {
-            bool attempted = false, restored = false, verified = false;
-            string rollbackNote = null;
-            try
-            {
-                attempted = true;
-                string raw = _writeService.WriteObject(
-                    target, "WebForm", before.CurrentXml, typeFilter,
-                    autoValidate: true, preferFastSourceSave: false, autoInjectVariables: false, dryRun: false,
-                    explicitBase64: false, strictVerify: true, rollbackOnFailure: false, forceWrite: false);
-                var restoreResponse = JObject.Parse(raw);
-                restored = string.Equals(restoreResponse["status"]?.ToString(), "ok", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(restoreResponse["status"]?.ToString(), "success", StringComparison.OrdinalIgnoreCase);
-                if (!restored) rollbackNote = restoreResponse["error"]?["message"]?.ToString() ?? restoreResponse["message"]?.ToString();
-
-                var currentJson = JObject.Parse(_objectService.ReadObjectSourceForVerification(target, "WebForm", typeFilter));
-                string currentXml = currentJson["source"]?.ToString();
-                var freshObject = _objectService.FindObjectFreshByIdentity(before.Object);
-                verified = restored && currentXml != null
-                    && ControlParametersService.DescribeLayoutDifference(before.CurrentXml, currentXml, includeTarget: true) == null
-                    && freshObject != null && snapshot.Compare(freshObject).Equal;
-            }
-            catch (Exception ex)
-            {
-                rollbackNote = ex.Message;
-            }
-
-            PropertyService.InvalidatePropertyCache(before.Object);
-
-            return McpResponse.Err(
-                code: "ControlConditionsVerificationFailed", target: target,
-                message: reason + (verified
-                    ? " The complete object was restored and verified by a fresh read."
-                    : " The restore could not be verified: read the control again before deciding on another edit."),
-                hint: verified ? "Nothing changed; correct the request and retry." : "Do not retry automatically; read the control's Conditions and the WebForm first.",
-                extra: new JObject
-                {
-                    ["persisted"] = !verified,
-                    ["persistenceStateKnown"] = verified,
-                    ["rollback"] = new JObject
-                    {
-                        ["attempted"] = attempted,
-                        ["restored"] = restored,
-                        ["verified"] = verified,
-                        ["note"] = rollbackNote
-                    }
-                });
         }
 
         // ------------------------------------------------------------- helpers

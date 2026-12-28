@@ -560,6 +560,7 @@ foreach ($lane in $laneOutputs.Keys) {
     $laneReads[$lane] = Get-LaneReads $lanePolicy $lane
 }
 Assert-Policy ($laneReads['dotnet'].Contains('docs/kb-isolation-contract.md') -and $laneReads['toolchain'].Contains('src/GxMcp.Gateway/tool_definitions.json')) 'the evidence scan must find documents the tests read.'
+Assert-Policy ($lanePolicy.evidence.dotnet.sources -contains 'src/GxMcp.Benchmarks/*') 'lane-paths.json must track src/GxMcp.Benchmarks/* in evidence.dotnet.sources.'
 Assert-Policy (-not $laneReads['dotnet'].Contains('src/nexus-ide/package.json')) 'a shared file name must not match without its parent directory.'
 
 function Test-LaneMap([object]$Policy) {
@@ -747,6 +748,45 @@ Assert-Policy (-not (Test-NexusVsixContentVerification $withoutNexusVsixEnv)) 'd
 $chainedVsixContentCheck = $ci -replace '(?m)^        run: (node --test scripts/nexus-package\.test\.js)\s*$', "        run: |`n          `$1`n          Write-Host done"
 Assert-Policy ($chainedVsixContentCheck -ne $ci) 'mutation setup: Nexus IDE VSIX content verification step was not chained.'
 Assert-Policy (-not (Test-NexusVsixContentVerification $chainedVsixContentCheck)) 'chaining another command into the Nexus IDE VSIX content verification step escaped the CI policy guard.'
+
+function Test-DotnetReleaseBuildSteps([string]$Workflow) {
+    $block = Get-JobBlock $Workflow 'dotnet'
+    if ($null -eq $block) { return $false }
+    $requiredCommands = @(
+        'dotnet build src/GxMcp.Gateway.Tests/GxMcp.Gateway.Tests.csproj -c Release --nologo',
+        'dotnet build src/GxMcp.Benchmarks/GxMcp.Benchmarks.csproj -c Release --nologo'
+    )
+    $steps = @(Get-WorkflowSteps $block)
+    foreach ($command in $requiredCommands) {
+        $matching = @($steps | Where-Object {
+            if ($_ -match '(?m)^        (if|continue-on-error):') { return $false }
+            $lines = @(Get-StepRunLines $_)
+            $lines.Count -eq 1 -and $lines[0] -eq $command
+        })
+        if ($matching.Count -ne 1) { return $false }
+    }
+    return $true
+}
+
+Assert-Policy (Test-DotnetReleaseBuildSteps $ci) 'the dotnet lane must build GxMcp.Gateway.Tests and GxMcp.Benchmarks in Release mode as unconditional standalone steps.'
+$withoutGatewayTestsRelease = $ci -replace '(?m)^        run: dotnet build src/GxMcp\.Gateway\.Tests/GxMcp\.Gateway\.Tests\.csproj -c Release --nologo\s*$', '        run: Write-Host skipped'
+Assert-Policy ($withoutGatewayTestsRelease -ne $ci) 'mutation setup: GxMcp.Gateway.Tests Release build was not removed.'
+Assert-Policy (-not (Test-DotnetReleaseBuildSteps $withoutGatewayTestsRelease)) 'removing the GxMcp.Gateway.Tests Release build step escaped the CI policy guard.'
+$gatedGatewayTestsRelease = $ci -replace '(?m)^(      - name: Build Gateway tests \(Release\)\r?\n)(        shell: pwsh)', "`${1}        if: false`n`${2}"
+Assert-Policy ($gatedGatewayTestsRelease -ne $ci) 'mutation setup: GxMcp.Gateway.Tests Release build was not gated.'
+Assert-Policy (-not (Test-DotnetReleaseBuildSteps $gatedGatewayTestsRelease)) 'gating the GxMcp.Gateway.Tests Release build step escaped the CI policy guard.'
+$chainedGatewayTestsRelease = $ci -replace '(?m)^        run: (dotnet build src/GxMcp\.Gateway\.Tests/GxMcp\.Gateway\.Tests\.csproj -c Release --nologo)\s*$', "        run: |`n          `$1`n          Write-Host done"
+Assert-Policy ($chainedGatewayTestsRelease -ne $ci) 'mutation setup: GxMcp.Gateway.Tests Release build was not chained.'
+Assert-Policy (-not (Test-DotnetReleaseBuildSteps $chainedGatewayTestsRelease)) 'chaining another command into the GxMcp.Gateway.Tests Release build step escaped the CI policy guard.'
+$withoutBenchmarksRelease = $ci -replace '(?m)^        run: dotnet build src/GxMcp\.Benchmarks/GxMcp\.Benchmarks\.csproj -c Release --nologo\s*$', '        run: Write-Host skipped'
+Assert-Policy ($withoutBenchmarksRelease -ne $ci) 'mutation setup: GxMcp.Benchmarks Release build was not removed.'
+Assert-Policy (-not (Test-DotnetReleaseBuildSteps $withoutBenchmarksRelease)) 'removing the GxMcp.Benchmarks Release build step escaped the CI policy guard.'
+$gatedBenchmarksRelease = $ci -replace '(?m)^(      - name: Build Benchmarks \(Release\)\r?\n)(        shell: pwsh)', "`${1}        if: false`n`${2}"
+Assert-Policy ($gatedBenchmarksRelease -ne $ci) 'mutation setup: GxMcp.Benchmarks Release build was not gated.'
+Assert-Policy (-not (Test-DotnetReleaseBuildSteps $gatedBenchmarksRelease)) 'gating the GxMcp.Benchmarks Release build step escaped the CI policy guard.'
+$chainedBenchmarksRelease = $ci -replace '(?m)^        run: (dotnet build src/GxMcp\.Benchmarks/GxMcp\.Benchmarks\.csproj -c Release --nologo)\s*$', "        run: |`n          `$1`n          Write-Host done"
+Assert-Policy ($chainedBenchmarksRelease -ne $ci) 'mutation setup: GxMcp.Benchmarks Release build was not chained.'
+Assert-Policy (-not (Test-DotnetReleaseBuildSteps $chainedBenchmarksRelease)) 'chaining another command into the GxMcp.Benchmarks Release build step escaped the CI policy guard.'
 
 # Both Rust lanes must use SHA-pinned Swatinem/rust-cache with explicit workspace
 # paths and cache-bin: false, and must not cache unpruned target/ directories or
@@ -1217,6 +1257,7 @@ try {
     Assert-LaneClassification 'gx-engine-readme' (With-Files 'src/gx-engine/README.md') @('rust-engine', 'dotnet')
     Assert-LaneClassification 'gx-engine-python-scripts' (With-Files 'src/gx-engine/scripts/test_artifact_diff.py') @('rust-engine', 'dotnet')
     Assert-LaneClassification 'csharp-only' (With-Files 'src/GxMcp.Worker/Services/PropertyService.cs,src/GxMcp.Gateway.Tests/EngineBackendTests.cs') @('dotnet')
+    Assert-LaneClassification 'benchmarks-only' (With-Files 'src/GxMcp.Benchmarks/Program.cs') @('dotnet')
     Assert-LaneClassification 'tool-definitions' (With-Files 'src/GxMcp.Gateway/tool_definitions.json') @('dotnet', 'toolchain')
     Assert-LaneClassification 'backslash-path' (With-Files 'src\gxwire\src\main.rs') @('rust', 'dotnet')
     Assert-LaneClassification 'workflow-change' (With-Files 'docs/agent_playbook.md,.github/workflows/ci.yml') @('all') 'changes how every lane runs'

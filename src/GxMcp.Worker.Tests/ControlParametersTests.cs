@@ -905,20 +905,29 @@ namespace GxMcp.Worker.Tests
         public void Wiring_TheStalePropertyCacheIsDroppedAfterAWriteAndAfterARestore()
         {
             string service = Source("Services", "ControlParametersService.cs");
+            string transaction = Source("Services", "ControlWebFormTransaction.cs");
 
+            Assert.Contains("_transaction.Apply(", service);
             // genexus_properties get answers from a short-lived cache keyed by object and control
-            Assert.True(System.Text.RegularExpressions.Regex.Matches(service, @"PropertyService\.InvalidatePropertyCache\(").Count >= 3);
+            Assert.True(System.Text.RegularExpressions.Regex.Matches(transaction, @"PropertyService\.InvalidatePropertyCache\(").Count >= 3);
         }
 
         [Fact]
         public void Wiring_TheWriteGoesThroughTheVersionCheckedRollbackPipeline()
         {
             string service = Source("Services", "ControlParametersService.cs");
+            string transaction = Source("Services", "ControlWebFormTransaction.cs");
 
-            Assert.Contains("rollbackOnFailure: true", service);
-            Assert.Contains("baseVersion: before.CurrentVersion", service);
-            Assert.Contains("forceWrite: false", service);
+            Assert.Contains("new ControlWebFormTransaction(objectService, writeService)", service);
+            Assert.Contains("_transaction.Apply(", service);
             Assert.DoesNotContain("forceWrite: true", service);
+
+            Assert.Contains("rollbackOnFailure: true", transaction);
+            Assert.Contains("baseVersion: before.CurrentVersion", transaction);
+            Assert.Contains("strictVerify: true", transaction);
+            Assert.Contains("forceWrite: false", transaction);
+            Assert.DoesNotContain("forceWrite: true", transaction);
+            Assert.Contains("ObjectMoveSnapshot.Capture(", transaction);
         }
     }
 

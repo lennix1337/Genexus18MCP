@@ -145,6 +145,16 @@ jobs:
           GXMCP_LIVE_GATEWAY_EXE: ${{ github.workspace }}\.test-bin\gateway\Debug\net10.0-windows\GxMcp.Gateway.exe
         run: ./scripts/coverage/collect.ps1 -OutputRoot "$env:RUNNER_TEMP\gx-coverage-artifacts"
 
+      # collect.ps1 runs in Debug mode for coverage; TreatWarningsAsErrors is
+      # gated on Release, and GxMcp.Benchmarks consumes Gateway internals.
+      - name: Build Gateway tests (Release)
+        shell: pwsh
+        run: dotnet build src/GxMcp.Gateway.Tests/GxMcp.Gateway.Tests.csproj -c Release --nologo
+
+      - name: Build Benchmarks (Release)
+        shell: pwsh
+        run: dotnet build src/GxMcp.Benchmarks/GxMcp.Benchmarks.csproj -c Release --nologo
+
       # The optional per-KB hub is intentionally outside Genexus18MCP.sln.
       # Build and exercise its policy on the existing Windows .NET lane; the
       # full process/job/WMI suite is run separately on a controlled host.
