@@ -358,13 +358,18 @@ export class GxGatewayClient {
     );
   }
 
-  async readMcpResource(uri: string, customTimeout?: number): Promise<any> {
+  async readMcpResource(
+    uri: string,
+    customTimeout?: number,
+    signal?: AbortSignal,
+  ): Promise<any> {
     return this.callMcp(
       "resources/read",
       {
         uri,
       },
       customTimeout,
+      signal,
     );
   }
 

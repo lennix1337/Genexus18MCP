@@ -423,45 +423,52 @@ namespace GxMcp.Gateway
                 if (workerCmd != null)
                 {
                     workerCmd["client"] = "mcp";
-                    return await SendWorkerCommandAsync(
-                        workerCmd,
-                        60000,
-                        $"Timeout waiting for resource: {request["params"]?["uri"]}",
-                        resultObj =>
-                        {
-                            if (resultObj["error"] != null || string.Equals(resultObj["status"]?.ToString(), "Error", StringComparison.OrdinalIgnoreCase))
+                    string? rawUri = request["params"]?["uri"]?.ToString();
+                    string kbScope = _currentKb.Value?.NormalizedAlias ?? string.Empty;
+                    return await HandleWorkerResourceReadAsync(
+                        idToken,
+                        rawUri,
+                        kbScope,
+                        _semanticCache,
+                        () => SendWorkerCommandAsync(
+                            workerCmd,
+                            60000,
+                            $"Timeout waiting for resource: {rawUri}",
+                            resultObj =>
                             {
-                                // v2.8.0: error details live under error.{message,hint} in the canonical envelope.
-                                var errBlock = resultObj["error"] as JObject;
-                                string errorMsg = errBlock?["message"]?.ToString()
-                                    ?? errBlock?["hint"]?.ToString()
-                                    ?? resultObj["error"]?.ToString()
-                                    ?? "Unknown error reading resource";
+                                if (resultObj["error"] != null || string.Equals(resultObj["status"]?.ToString(), "Error", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    // v2.8.0: error details live under error.{message,hint} in the canonical envelope.
+                                    var errBlock = resultObj["error"] as JObject;
+                                    string errorMsg = errBlock?["message"]?.ToString()
+                                        ?? errBlock?["hint"]?.ToString()
+                                        ?? resultObj["error"]?.ToString()
+                                        ?? "Unknown error reading resource";
 
-                                // Enrich with suggestions if available (from HealingService)
-                                string? suggestion = resultObj["suggestion"]?.ToString() ?? errBlock?["hint"]?.ToString();
-                                if (!string.IsNullOrEmpty(suggestion) && !errorMsg.Contains(suggestion)) errorMsg += "\n" + suggestion;
+                                    // Enrich with suggestions if available (from HealingService)
+                                    string? suggestion = resultObj["suggestion"]?.ToString() ?? errBlock?["hint"]?.ToString();
+                                    if (!string.IsNullOrEmpty(suggestion) && !errorMsg.Contains(suggestion)) errorMsg += "\n" + suggestion;
 
-                                string? tip = resultObj["actionable_tip"]?.ToString();
-                                if (!string.IsNullOrEmpty(tip)) errorMsg += "\nTip: " + tip;
+                                    string? tip = resultObj["actionable_tip"]?.ToString();
+                                    if (!string.IsNullOrEmpty(tip)) errorMsg += "\nTip: " + tip;
 
+                                    return new JObject
+                                    {
+                                        ["jsonrpc"] = "2.0",
+                                        ["id"] = idToken?.DeepClone(),
+                                        ["error"] = JToken.FromObject(new { code = -32603, message = $"GeneXus MCP Worker error: {errorMsg}" })
+                                    };
+                                }
+
+                                // v2.8.0: tool payload is under result.source; fall back to result as string.
+                                var resultPayload = resultObj["result"] as JObject;
+                                var content = resultPayload?["source"]?.ToString()
+                                    ?? resultObj["result"]?.ToString()
+                                    ?? "";
                                 return new JObject
                                 {
                                     ["jsonrpc"] = "2.0",
                                     ["id"] = idToken?.DeepClone(),
-                                    ["error"] = JToken.FromObject(new { code = -32603, message = $"GeneXus MCP Worker error: {errorMsg}" })
-                                };
-                            }
-
-                            // v2.8.0: tool payload is under result.source; fall back to result as string.
-                            var resultPayload = resultObj["result"] as JObject;
-                            var content = resultPayload?["source"]?.ToString()
-                                ?? resultObj["result"]?.ToString()
-                                ?? "";
-                            return new JObject
-                            {
-                                ["jsonrpc"] = "2.0",
-                                ["id"] = idToken?.DeepClone(),
                                     ["result"] = JToken.FromObject(new
                                     {
                                         resultType = "complete",
@@ -472,25 +479,25 @@ namespace GxMcp.Gateway
                                         cacheScope = "private",
                                         contents = new[]
                                         {
-                                        new
-                                        {
-                                            uri = request["params"]?["uri"]?.ToString(),
-                                            mimeType = "text/plain",
-                                            text = content
+                                            new
+                                            {
+                                                uri = rawUri,
+                                                mimeType = "text/plain",
+                                                text = content
+                                            }
                                         }
-                                    }
-                                })
-                            };
-                        },
-                        (_, correlationId) => new JObject
-                        {
-                            ["jsonrpc"] = "2.0",
-                            ["id"] = idToken?.DeepClone(),
-                            ["error"] = JToken.FromObject(new { code = -32000, message = "GeneXus MCP Worker timed out reading resource.", correlationId })
-                        },
-                        toolName: "resources/read",
-                        toolArgs: request["params"] as JObject,
-                        trackOperation: false);
+                                    })
+                                };
+                            },
+                            (_, correlationId) => new JObject
+                            {
+                                ["jsonrpc"] = "2.0",
+                                ["id"] = idToken?.DeepClone(),
+                                ["error"] = JToken.FromObject(new { code = -32000, message = "GeneXus MCP Worker timed out reading resource.", correlationId })
+                            },
+                            toolName: "resources/read",
+                            toolArgs: request["params"] as JObject,
+                            trackOperation: false));
                 }
 
                 // A resource URI is a valid MCP method even when it is not backed
@@ -905,6 +912,100 @@ namespace GxMcp.Gateway
             }
 
             return null;
+        }
+
+        internal static string? CreateMetadataResourceCacheKey(string kbScope, string? rawUri, long cacheRevision)
+        {
+            string normalizedKb = (kbScope ?? string.Empty).Trim().ToLowerInvariant();
+            if (normalizedKb.Length == 0 || string.IsNullOrWhiteSpace(rawUri))
+                return null;
+
+            string unscoped = McpRouter.UnscopeResourceUri(rawUri, out _).Trim();
+            string? itemKey = null;
+
+            const string attrPrefix = "genexus://attributes/";
+            const string objPrefix = "genexus://objects/";
+
+            if (unscoped.StartsWith(attrPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string attrName = unscoped.Substring(attrPrefix.Length).Trim();
+                if (!string.IsNullOrWhiteSpace(attrName) && attrName.IndexOf('/') < 0)
+                {
+                    itemKey = "resources/read:genexus://attributes/" + attrName.ToLowerInvariant();
+                }
+            }
+            else if (unscoped.StartsWith(objPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string rel = unscoped.Substring(objPrefix.Length).Trim('/');
+                string[] parts = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length == 2
+                    && !string.IsNullOrWhiteSpace(parts[0])
+                    && string.Equals(parts[1], "variables", StringComparison.OrdinalIgnoreCase))
+                {
+                    itemKey = "resources/read:genexus://objects/" + parts[0].Trim().ToLowerInvariant() + "/variables";
+                }
+            }
+
+            if (itemKey == null)
+                return null;
+
+            return StateScopedCacheKey.Create(
+                StateScope.ProcessScopeId,
+                normalizedKb,
+                cacheRevision,
+                itemKey).ToString();
+        }
+
+        internal static async Task<JObject?> HandleWorkerResourceReadAsync(
+            JToken? idToken,
+            string? rawUri,
+            string kbScope,
+            SemanticCacheStore semanticCache,
+            Func<Task<JObject?>> dispatchToWorker)
+        {
+            long cacheEpochAtDispatch = System.Threading.Volatile.Read(ref SemanticCacheEpoch);
+            long cacheRevisionAtDispatch = semanticCache.GetRevision(kbScope);
+            string? resourceCacheKey = CreateMetadataResourceCacheKey(kbScope, rawUri, cacheRevisionAtDispatch);
+
+            if (resourceCacheKey != null && semanticCache.TryGet(resourceCacheKey, out var cachedEnvelope))
+            {
+                var cachedResult = cachedEnvelope["result"] as JObject;
+                if (cachedResult != null)
+                {
+                    var clonedResult = (JObject)cachedResult.DeepClone();
+                    clonedResult["ttlMs"] = 0;
+                    clonedResult["cacheScope"] = "private";
+                    if (clonedResult["contents"] is JArray contents && contents.Count > 0 && contents[0] is JObject firstContent)
+                    {
+                        firstContent["uri"] = rawUri;
+                    }
+                    _operationTracker.RecordCacheHit("resources/read");
+                    return new JObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["id"] = idToken?.DeepClone(),
+                        ["result"] = clonedResult
+                    };
+                }
+            }
+
+            var response = await dispatchToWorker();
+
+            if (resourceCacheKey != null
+                && response != null
+                && response["error"] == null
+                && response["result"] is JObject resultToCache
+                && System.Threading.Volatile.Read(ref SemanticCacheEpoch) == cacheEpochAtDispatch
+                && semanticCache.GetRevision(kbScope) == cacheRevisionAtDispatch)
+            {
+                semanticCache.Set(resourceCacheKey, new JObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["result"] = resultToCache.DeepClone()
+                });
+            }
+
+            return response;
         }
 
     }

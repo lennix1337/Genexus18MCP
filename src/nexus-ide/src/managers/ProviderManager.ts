@@ -38,6 +38,7 @@ export class ProviderManager {
   public inlayHintsProvider: GxInlayHintsProvider;
   public semanticTokensProvider: GxSemanticTokensProvider;
   public typeDefinitionProvider: GxTypeDefinitionProvider;
+  public hoverProvider: GxHoverProvider;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -59,6 +60,7 @@ export class ProviderManager {
     this.inlayHintsProvider = new GxInlayHintsProvider(this.provider);
     this.semanticTokensProvider = new GxSemanticTokensProvider(this.provider);
     this.typeDefinitionProvider = new GxTypeDefinitionProvider(this.provider);
+    this.hoverProvider = new GxHoverProvider(this.provider);
   }
 
   register() {
@@ -78,8 +80,9 @@ export class ProviderManager {
       ),
       vscode.languages.registerHoverProvider(
         "genexus",
-        new GxHoverProvider(this.provider),
+        this.hoverProvider,
       ),
+      this.hoverProvider,
       vscode.languages.registerCompletionItemProvider(
         "genexus",
         new GxCompletionItemProvider(this.provider, (uri) =>
