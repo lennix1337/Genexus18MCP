@@ -7,6 +7,7 @@ using Artech.Common.Properties;
 using Artech.Genexus.Common.Parts;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
+using GxMcp.Common;
 using GxMcp.Worker.Helpers;
 
 namespace GxMcp.Worker.Services
@@ -439,24 +440,7 @@ namespace GxMcp.Worker.Services
 
         internal static int Levenshtein(string a, string b)
         {
-            if (string.IsNullOrEmpty(a)) return b?.Length ?? 0;
-            if (string.IsNullOrEmpty(b)) return a.Length;
-            int lenA = a.Length;
-            int lenB = b.Length;
-            var dp = new int[lenA + 1, lenB + 1];
-            for (int i = 0; i <= lenA; i++) dp[i, 0] = i;
-            for (int j = 0; j <= lenB; j++) dp[0, j] = j;
-            for (int i = 1; i <= lenA; i++)
-            {
-                char ca = char.ToLowerInvariant(a[i - 1]);
-                for (int j = 1; j <= lenB; j++)
-                {
-                    char cb = char.ToLowerInvariant(b[j - 1]);
-                    int cost = ca == cb ? 0 : 1;
-                    dp[i, j] = Math.Min(Math.Min(dp[i - 1, j] + 1, dp[i, j - 1] + 1), dp[i - 1, j - 1] + cost);
-                }
-            }
-            return dp[lenA, lenB];
+            return StringDistance.Levenshtein(a, b, ignoreCase: true);
         }
 
         internal static List<string> FindPropertySuggestions(string targetProp, IEnumerable<string> allCandidateNames, int maxSuggestions = 3)
