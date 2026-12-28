@@ -27,6 +27,7 @@ import {
   throwIfCancelled,
   toAbortSignal,
 } from "./utils/cancellation";
+import { runBoundedTasks } from "./utils/boundedConcurrency";
 
 export { TYPE_SUFFIX };
 
@@ -201,28 +202,15 @@ export async function runBoundedTypedQueries(
         ? result
         : [];
 
-  const maxConcurrency = Math.max(
-    1,
-    Math.min(
-      options?.concurrency ?? DEFAULT_TYPED_QUERY_CONCURRENCY,
-      typeFilters.length,
-    ),
-  );
-
   const collected: any[] = [];
-  let nextIndex = 0;
   let stopped = false;
   let firstError: unknown;
   let abortError: unknown;
 
-  const worker = async (): Promise<void> => {
-    while (!stopped && !signal?.aborted) {
-      const index = nextIndex++;
-      if (index >= typeFilters.length) {
-        return;
-      }
-
-      const typeFilter = typeFilters[index];
+  await runBoundedTasks(
+    typeFilters,
+    options?.concurrency ?? DEFAULT_TYPED_QUERY_CONCURRENCY,
+    async (typeFilter) => {
       try {
         throwIfCancelled(signal);
         const typedResult = await executeTypeQuery(typeFilter, signal);
@@ -257,10 +245,9 @@ export async function runBoundedTypedQueries(
           `[GxFS] ${options?.scopeLabel ?? "typed browse"}: ${typeFilter} failed with '${error instanceof Error ? error.message : String(error)}'. Continuing.`,
         );
       }
-    }
-  };
-
-  await Promise.all(Array.from({ length: maxConcurrency }, () => worker()));
+    },
+    { shouldStop: () => stopped || Boolean(signal?.aborted) },
+  );
 
   if (abortError !== undefined) {
     throw abortError;
