@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Xml.Linq;
+using GxMcp.Common;
 using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Worker.Helpers
@@ -92,34 +93,15 @@ namespace GxMcp.Worker.Helpers
             if (sameLetters != null) return sameLetters;
             string alias = extraSuggestion?.Invoke(name);
             if (!string.IsNullOrEmpty(alias) && declared.Contains(alias, StringComparer.Ordinal)) return alias;
-            string lower = name.ToLowerInvariant();
             string best = null;
             int bestDistance = int.MaxValue;
             foreach (string candidate in declared)
             {
                 if (candidate.StartsWith("default", StringComparison.Ordinal)) continue;
-                int distance = EditDistance(lower, candidate.ToLowerInvariant());
+                int distance = StringDistance.Levenshtein(name, candidate, ignoreCase: true);
                 if (distance < bestDistance) { bestDistance = distance; best = candidate; }
             }
             return best != null && bestDistance <= Math.Max(3, name.Length / 4) && bestDistance < name.Length ? best : null;
-        }
-
-        private static int EditDistance(string a, string b)
-        {
-            var row = new int[b.Length + 1];
-            for (int j = 0; j <= b.Length; j++) row[j] = j;
-            for (int i = 1; i <= a.Length; i++)
-            {
-                int diagonal = row[0];
-                row[0] = i;
-                for (int j = 1; j <= b.Length; j++)
-                {
-                    int above = row[j];
-                    row[j] = Math.Min(Math.Min(row[j] + 1, row[j - 1] + 1), diagonal + (a[i - 1] == b[j - 1] ? 0 : 1));
-                    diagonal = above;
-                }
-            }
-            return row[b.Length];
         }
 
         /// <summary>

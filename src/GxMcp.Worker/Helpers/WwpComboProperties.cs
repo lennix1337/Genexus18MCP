@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using System.Xml.XPath;
+using GxMcp.Common;
 using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Worker.Helpers
@@ -105,29 +106,11 @@ namespace GxMcp.Worker.Helpers
                     string candidate = Normalize(alias);
                     if (candidate.Length >= 6 && (normalized.Contains(candidate) || candidate.Contains(normalized)))
                         return definition;
-                    int distance = EditDistance(normalized, candidate);
+                    int distance = StringDistance.Levenshtein(normalized, candidate);
                     if (distance < bestDistance) { bestDistance = distance; best = definition; }
                 }
             }
             return bestDistance <= 3 ? best : null;
-        }
-
-        private static int EditDistance(string a, string b)
-        {
-            var row = new int[b.Length + 1];
-            for (int j = 0; j <= b.Length; j++) row[j] = j;
-            for (int i = 1; i <= a.Length; i++)
-            {
-                int diagonal = row[0];
-                row[0] = i;
-                for (int j = 1; j <= b.Length; j++)
-                {
-                    int above = row[j];
-                    row[j] = Math.Min(Math.Min(row[j] + 1, row[j - 1] + 1), diagonal + (a[i - 1] == b[j - 1] ? 0 : 1));
-                    diagonal = above;
-                }
-            }
-            return row[b.Length];
         }
 
         internal sealed class Requested
