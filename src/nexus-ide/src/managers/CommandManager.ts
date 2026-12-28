@@ -1022,18 +1022,28 @@ export class CommandManager {
 
       vscode.commands.registerCommand(
         "gx.showReferences",
-        async (objName?: string) => {
-          const activeEditor = vscode.window.activeTextEditor;
-          if (!activeEditor) return;
-          const targetName =
-            objName || GxUriParser.getObjectName(activeEditor.document.uri);
-          const locations = targetName
-            ? await this.referenceProvider.findReferencesByName(targetName)
-            : [];
+        async (
+          objName?: string,
+          targetUri?: vscode.Uri,
+          anchorPosition?: vscode.Position,
+          precomputedLocations?: vscode.Location[],
+        ) => {
+          const uri = targetUri ?? vscode.window.activeTextEditor?.document.uri;
+          if (!uri) return;
+          const position = anchorPosition ?? new vscode.Position(0, 0);
+          let locations: vscode.Location[];
+          if (Array.isArray(precomputedLocations)) {
+            locations = precomputedLocations;
+          } else {
+            const targetName = objName || GxUriParser.getObjectName(uri);
+            locations = targetName
+              ? await this.referenceProvider.findReferencesByName(targetName)
+              : [];
+          }
           await vscode.commands.executeCommand(
             "editor.action.showReferences",
-            activeEditor.document.uri,
-            new vscode.Position(0, 0),
+            uri,
+            position,
             locations,
           );
         },

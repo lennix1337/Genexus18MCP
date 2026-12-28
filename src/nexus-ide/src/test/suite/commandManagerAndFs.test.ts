@@ -505,6 +505,48 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
     }
   });
 
+  test("gx.showReferences supports explicit targetUri, anchorPosition, and precomputed locations without activeTextEditor or MCP queries", async () => {
+    const targetUri = vscode.Uri.parse("gxkb18:/Procedure/OrderProc.gx");
+    const otherActiveUri = vscode.Uri.parse("gxkb18:/WebPanel/OtherPanel.gx");
+    const anchorPos = new vscode.Position(12, 5);
+    const precomputed = [
+      new vscode.Location(targetUri, new vscode.Range(2, 4, 2, 17)),
+      new vscode.Location(targetUri, new vscode.Range(8, 4, 8, 17)),
+    ];
+
+    const harness = createCommandHarness({
+      activeTextEditor: {
+        document: { uri: otherActiveUri },
+      } as unknown as vscode.TextEditor,
+    });
+    try {
+      let queryObjectsCalled = false;
+      (harness.fsProvider as any).queryObjects = async () => {
+        queryObjectsCalled = true;
+        return { results: [] };
+      };
+
+      const handler = harness.commands.get("gx.showReferences")!;
+      await handler("ValidateOrder", targetUri, anchorPos, precomputed);
+
+      assert.strictEqual(
+        queryObjectsCalled,
+        false,
+        "precomputed subroutine locations must not trigger queryObjects",
+      );
+      const showRefCall = harness.executedCommands.find(
+        (c) => c.command === "editor.action.showReferences",
+      );
+      assert.ok(showRefCall, "expected editor.action.showReferences to be executed");
+      assert.strictEqual((showRefCall!.args[0] as vscode.Uri).toString(), targetUri.toString());
+      assert.strictEqual((showRefCall!.args[1] as vscode.Position).line, 12);
+      assert.strictEqual((showRefCall!.args[1] as vscode.Position).character, 5);
+      assert.deepStrictEqual(showRefCall!.args[2], precomputed);
+    } finally {
+      harness.restore();
+    }
+  });
+
   test("nexus-ide.rebuildAll reports errors on failure payloads and completion only on success", async () => {
     const harness = createCommandHarness();
     try {
