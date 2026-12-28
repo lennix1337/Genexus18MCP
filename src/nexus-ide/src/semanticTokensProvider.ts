@@ -21,6 +21,7 @@ import {
 } from "./utils/GxBlockScanner";
 import { GxUriParser } from "./utils/GxUriParser";
 import { Logger } from "./utils/Logger";
+import { runBoundedTasks } from "./utils/boundedConcurrency";
 
 export const GX_SEMANTIC_TOKEN_TYPES = [
   "parameter",
@@ -833,19 +834,10 @@ export class GxSemanticTokensProvider
 
         const groups = Array.from(structureGroups.entries());
         if (groups.length > 0) {
-          let nextIndex = 0;
-          const workerCount = Math.min(
+          await runBoundedTasks(
+            groups,
             MAX_STRUCTURE_RESOLUTION_CONCURRENCY,
-            groups.length,
-          );
-
-          const workers = Array.from({ length: workerCount }, async () => {
-            while (nextIndex < groups.length) {
-              if (this._isInvalidatedSince(startGen, normalizedObjName)) {
-                return;
-              }
-              const currentIndex = nextIndex++;
-              const [normalizedType, group] = groups[currentIndex];
+            async ([normalizedType, group]) => {
               try {
                 const { fields: resolvedFields, ok } = await getStructureFields(
                   this.provider,
@@ -859,7 +851,7 @@ export class GxSemanticTokensProvider
                     normalizedType,
                   )
                 ) {
-                  continue;
+                  return;
                 }
 
                 const fields = new Set<string>(
@@ -887,10 +879,12 @@ export class GxSemanticTokensProvider
                   `[GxSemanticTokens] Member lookup failed for ${objName} (${group.rawType}): ${e}`,
                 );
               }
-            }
-          });
-
-          await Promise.all(workers);
+            },
+            {
+              shouldStop: () =>
+                this._isInvalidatedSince(startGen, normalizedObjName),
+            },
+          );
         }
       } catch (e) {
         Logger.debug(
