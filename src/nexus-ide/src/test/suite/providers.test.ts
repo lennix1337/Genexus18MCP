@@ -4,6 +4,7 @@ import { GxDefinitionProvider } from "../../definitionProvider";
 import { GxDocumentSymbolProvider } from "../../symbolProvider";
 import { GxCompletionItemProvider } from "../../completionProvider";
 import { GxFileSystemProvider } from "../../gxFileSystem";
+import { createAbortError } from "../../utils/cancellation";
 
 async function openDoc(content: string): Promise<vscode.TextDocument> {
   return vscode.workspace.openTextDocument({ content, language: "genexus" });
@@ -434,5 +435,393 @@ suite("GxCompletionItemProvider - member-access parsing", () => {
     )) as vscode.CompletionItem[];
 
     assert.strictEqual(items.length, 0);
+  });
+});
+
+suite("GxCompletionItemProvider - cancellation, parallelism, and caching", () => {
+  test("returns [] immediately without invoking any RPC when token is already cancelled", async () => {
+    const doc = await openDoc("For Each Customer\n    Cust\nEndFor");
+    const fsProvider = new GxFileSystemProvider();
+    let varCalls = 0;
+    let queryCalls = 0;
+    let structureCalls = 0;
+
+    (fsProvider as any).readObjectVariables = async () => {
+      varCalls++;
+      return [{ name: "x", type: "Numeric", length: 4 }];
+    };
+    (fsProvider as any).queryObjects = async () => {
+      queryCalls++;
+      return { results: [{ name: "CustomerName", dataType: "Character", length: 40, decimals: 0, table: "Customer" }] };
+    };
+    (fsProvider as any).getStructure = async () => {
+      structureCalls++;
+      return { children: [{ name: "CustomerId", type: "Numeric" }] };
+    };
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Source");
+    const cts = new vscode.CancellationTokenSource();
+    cts.cancel();
+    try {
+      const items = (await provider.provideCompletionItems(
+        doc,
+        new vscode.Position(1, 8),
+        cts.token,
+        NO_CONTEXT,
+      )) as vscode.CompletionItem[];
+
+      assert.deepStrictEqual(items, []);
+      assert.strictEqual(varCalls, 0);
+      assert.strictEqual(queryCalls, 0);
+      assert.strictEqual(structureCalls, 0);
+    } finally {
+      cts.dispose();
+    }
+  });
+
+  test("aborts in-flight queryObjects via AbortSignal, returns [] on AbortError, and skips base-table fallback", async () => {
+    const doc = await openDoc("For Each Customer\n    Cust\nEndFor");
+    const fsProvider = new GxFileSystemProvider();
+    let capturedSignal: AbortSignal | undefined;
+    let structureCalls = 0;
+    let queryCalls = 0;
+
+    (fsProvider as any).readObjectVariables = async () => [];
+    (fsProvider as any).queryObjects = async (
+      _query: string,
+      _limit?: number,
+      _timeout?: number,
+      _filters?: unknown,
+      signal?: AbortSignal,
+    ) => {
+      queryCalls++;
+      capturedSignal = signal;
+      return new Promise((_resolve, reject) => {
+        if (signal?.aborted) {
+          reject(createAbortError());
+          return;
+        }
+        signal?.addEventListener("abort", () => reject(createAbortError()), { once: true });
+      });
+    };
+    (fsProvider as any).getStructure = async () => {
+      structureCalls++;
+      return { children: [{ name: "CustomerId", type: "Numeric" }] };
+    };
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Source");
+    const cts = new vscode.CancellationTokenSource();
+    try {
+      const pending = provider.provideCompletionItems(
+        doc,
+        new vscode.Position(1, 8),
+        cts.token,
+        NO_CONTEXT,
+      );
+      // Let microtasks start the queryObjects call
+      await new Promise((r) => setTimeout(r, 10));
+      assert.ok(capturedSignal, "expected AbortSignal to be passed to queryObjects");
+      assert.strictEqual(capturedSignal!.aborted, false);
+
+      cts.cancel();
+      const items = (await pending) as vscode.CompletionItem[];
+
+      assert.strictEqual(capturedSignal!.aborted, true);
+      assert.deepStrictEqual(items, []);
+      assert.strictEqual(structureCalls, 0, "base-table fallback must be skipped after cancellation");
+      assert.strictEqual(queryCalls, 1);
+    } finally {
+      cts.dispose();
+    }
+  });
+
+  test("cancelling Variables-part SDT lookup aborts queryObjects and returns []", async () => {
+    const doc = await openDoc("&cli: SDT");
+    const fsProvider = new GxFileSystemProvider();
+    let capturedSignal: AbortSignal | undefined;
+
+    (fsProvider as any).queryObjects = async (
+      _query: string,
+      _limit?: number,
+      _timeout?: number,
+      _filters?: unknown,
+      signal?: AbortSignal,
+    ) => {
+      capturedSignal = signal;
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(createAbortError()), { once: true });
+      });
+    };
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Variables");
+    const cts = new vscode.CancellationTokenSource();
+    try {
+      const pending = provider.provideCompletionItems(
+        doc,
+        new vscode.Position(0, doc.getText().length),
+        cts.token,
+        NO_CONTEXT,
+      );
+      await new Promise((r) => setTimeout(r, 10));
+      assert.ok(capturedSignal, "expected AbortSignal in Variables part queryObjects");
+
+      cts.cancel();
+      const items = (await pending) as vscode.CompletionItem[];
+
+      assert.strictEqual(capturedSignal!.aborted, true);
+      assert.deepStrictEqual(items, []);
+    } finally {
+      cts.dispose();
+    }
+  });
+
+  test("runs getVariables and attribute queryObjects concurrently via Promise.all", async () => {
+    const doc = await openDoc("Cust");
+    const fsProvider = new GxFileSystemProvider();
+
+    let resolveVars!: (value: any[]) => void;
+    let queryStartedBeforeVarsResolved = false;
+    let varsResolved = false;
+
+    (fsProvider as any).readObjectVariables = () =>
+      new Promise<any[]>((resolve) => {
+        resolveVars = (val) => {
+          varsResolved = true;
+          resolve(val);
+        };
+      });
+
+    (fsProvider as any).queryObjects = async () => {
+      queryStartedBeforeVarsResolved = !varsResolved;
+      return {
+        results: [
+          { name: "CustomerName", dataType: "Character", length: 40, decimals: 0, table: "Customer" },
+        ],
+      };
+    };
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Source");
+    const pending = provider.provideCompletionItems(
+      doc,
+      new vscode.Position(0, 4),
+      NO_TOKEN,
+      NO_CONTEXT,
+    );
+
+    // Give the event loop a tick; queryObjects must already have started while readObjectVariables is pending
+    await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(
+      queryStartedBeforeVarsResolved,
+      true,
+      "expected queryObjects to start concurrently before readObjectVariables resolves",
+    );
+
+    resolveVars([{ name: "localVar", type: "Numeric", length: 4 }]);
+    const items = (await pending) as vscode.CompletionItem[];
+    const labels = items.map((i) => (typeof i.label === "string" ? i.label : i.label.label));
+
+    assert.ok(labels.includes("&localVar"));
+    assert.ok(labels.includes("CustomerName"));
+  });
+
+  test("reuses getStructureFields across repeated For Each completions and preserves base-attribute formatting", async () => {
+    const fsProvider = new GxFileSystemProvider();
+    let structureCalls = 0;
+
+    (fsProvider as any).readObjectVariables = async () => [];
+    (fsProvider as any).queryObjects = async () => ({
+      results: [
+        { name: "OtherAttr", dataType: "Numeric", length: 8, decimals: 0, table: "OtherTable" },
+      ],
+    });
+    (fsProvider as any).getStructure = async () => {
+      structureCalls++;
+      return {
+        children: [
+          { name: "CustomerId", type: "Numeric" },
+          { name: "CustomerName", type: "Character" },
+          { name: "InvoiceDate", type: "Date" },
+        ],
+      };
+    };
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Source");
+    const doc1 = await openDoc("For Each Customer\n    Cu\nEndFor");
+    const doc2 = await openDoc("For Each Customer\n    Cust\nEndFor");
+
+    const items1 = (await provider.provideCompletionItems(
+      doc1,
+      new vscode.Position(1, 6),
+      NO_TOKEN,
+      NO_CONTEXT,
+    )) as vscode.CompletionItem[];
+    const items2 = (await provider.provideCompletionItems(
+      doc2,
+      new vscode.Position(1, 8),
+      NO_TOKEN,
+      NO_CONTEXT,
+    )) as vscode.CompletionItem[];
+
+    assert.strictEqual(structureCalls, 1, "getStructure should be called only once via getStructureFields cache");
+
+    const baseAttr1 = items1.find((i) => i.label === "CustomerName");
+    const baseAttr2 = items2.find((i) => i.label === "CustomerName");
+    assert.ok(baseAttr1 && baseAttr2);
+    assert.strictEqual(baseAttr1.detail, "(Base Attribute) Character");
+    assert.strictEqual(baseAttr1.sortText, "000_000_CustomerName");
+    assert.strictEqual(baseAttr1.preselect, true);
+    assert.strictEqual(items2.find((i) => i.label === "InvoiceDate"), undefined);
+  });
+
+  test("caches successful queryObjects responses for 30s, never caches failures/empty/malformed, and evicts oldest entry at cap", async () => {
+    const fsProvider = new GxFileSystemProvider();
+    let queryCalls = 0;
+    let mode: "ok" | "empty" | "errorEnvelope" | "malformed" | "throw" = "ok";
+
+    (fsProvider as any).readObjectVariables = async () => [];
+    (fsProvider as any).queryObjects = async (query: string) => {
+      queryCalls++;
+      if (mode === "throw") {
+        throw new Error("Gateway timeout");
+      }
+      if (mode === "empty") {
+        return { results: [] };
+      }
+      if (mode === "errorEnvelope") {
+        return { status: "error", error: "transient timeout", results: [{ name: "Bad", dataType: "Numeric", length: 4, decimals: 0 }] };
+      }
+      if (mode === "malformed") {
+        return { results: "not-an-array" };
+      }
+      const suffix = query.split(" ").pop() || "Attr";
+      return {
+        results: [
+          { name: `${suffix}Attr`, dataType: "Character", length: 20, decimals: 0, table: "T1" },
+        ],
+      };
+    };
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Source");
+    const doc = await openDoc("Alpha");
+    const docCase = await openDoc("alpha");
+
+    // 1. First call populates cache; second call (different case) hits cache
+    const first = (await provider.provideCompletionItems(doc, new vscode.Position(0, 5), NO_TOKEN, NO_CONTEXT)) as vscode.CompletionItem[];
+    const second = (await provider.provideCompletionItems(docCase, new vscode.Position(0, 5), NO_TOKEN, NO_CONTEXT)) as vscode.CompletionItem[];
+    assert.strictEqual(queryCalls, 1, "normalized repeat query should hit TTL cache");
+    assert.ok(first.some((i) => i.label === "AlphaAttr"));
+    assert.ok(second.some((i) => i.label === "AlphaAttr"));
+
+    // 2. Empty, error-envelope, malformed, and thrown responses are never cached
+    const docTransient = await openDoc("Beta");
+    mode = "empty";
+    await provider.provideCompletionItems(docTransient, new vscode.Position(0, 4), NO_TOKEN, NO_CONTEXT);
+    mode = "errorEnvelope";
+    await provider.provideCompletionItems(docTransient, new vscode.Position(0, 4), NO_TOKEN, NO_CONTEXT);
+    mode = "malformed";
+    await provider.provideCompletionItems(docTransient, new vscode.Position(0, 4), NO_TOKEN, NO_CONTEXT);
+    mode = "throw";
+    await assert.rejects(() =>
+      provider.provideCompletionItems(docTransient, new vscode.Position(0, 4), NO_TOKEN, NO_CONTEXT),
+    );
+    mode = "ok";
+    const recovered = (await provider.provideCompletionItems(docTransient, new vscode.Position(0, 4), NO_TOKEN, NO_CONTEXT)) as vscode.CompletionItem[];
+    assert.strictEqual(queryCalls, 6, "empty/error/malformed/thrown responses must not be cached");
+    assert.ok(recovered.some((i) => i.label === "BetaAttr"));
+
+    // Subsequent call after recovery hits cache
+    await provider.provideCompletionItems(docTransient, new vscode.Position(0, 4), NO_TOKEN, NO_CONTEXT);
+    assert.strictEqual(queryCalls, 6);
+
+    // 3. TTL expiry after 30 seconds refetches
+    const realNow = Date.now;
+    const baseTime = realNow();
+    try {
+      Date.now = () => baseTime + GxCompletionItemProvider.QUERY_CACHE_TTL_MS + 1;
+      await provider.provideCompletionItems(doc, new vscode.Position(0, 5), NO_TOKEN, NO_CONTEXT);
+      assert.strictEqual(queryCalls, 7, "expired entry must trigger a fresh queryObjects call");
+    } finally {
+      Date.now = realNow;
+    }
+
+    // 4. Capacity eviction removes the oldest entry
+    const capProvider = new GxCompletionItemProvider(fsProvider, () => "Source");
+    queryCalls = 0;
+    const maxEntries = GxCompletionItemProvider.QUERY_CACHE_MAX_ENTRIES;
+    const firstWordDoc = await openDoc("Word0");
+    await capProvider.provideCompletionItems(firstWordDoc, new vscode.Position(0, 5), NO_TOKEN, NO_CONTEXT);
+    for (let i = 1; i < maxEntries; i++) {
+      const d = await openDoc(`Word${i}`);
+      await capProvider.provideCompletionItems(d, new vscode.Position(0, `Word${i}`.length), NO_TOKEN, NO_CONTEXT);
+    }
+    assert.strictEqual(queryCalls, maxEntries);
+
+    // Adding one more entry evicts Word0 (oldest)
+    const overflowDoc = await openDoc(`Word${maxEntries}`);
+    await capProvider.provideCompletionItems(overflowDoc, new vscode.Position(0, `Word${maxEntries}`.length), NO_TOKEN, NO_CONTEXT);
+    assert.strictEqual(queryCalls, maxEntries + 1);
+
+    // Word1 is still cached
+    const word1Doc = await openDoc("Word1");
+    await capProvider.provideCompletionItems(word1Doc, new vscode.Position(0, 5), NO_TOKEN, NO_CONTEXT);
+    assert.strictEqual(queryCalls, maxEntries + 1, "second-oldest entry should remain cached");
+
+    // Word0 was evicted and triggers a new RPC
+    await capProvider.provideCompletionItems(firstWordDoc, new vscode.Position(0, 5), NO_TOKEN, NO_CONTEXT);
+    assert.strictEqual(queryCalls, maxEntries + 2, "oldest entry should have been evicted at capacity");
+  });
+
+  test("reduces multi-character For Each typing RPCs from up to 2L uncached calls via structure and query caching", async () => {
+    const fsProvider = new GxFileSystemProvider();
+    let queryCalls = 0;
+    let structureCalls = 0;
+
+    (fsProvider as any).readObjectVariables = async () => [];
+    (fsProvider as any).queryObjects = async () => {
+      queryCalls++;
+      // Return KB-wide attribute from a different table so the base-table fallback runs
+      return {
+        results: [
+          { name: "OrderCustomerRef", dataType: "Numeric", length: 8, decimals: 0, table: "Order" },
+        ],
+      };
+    };
+    (fsProvider as any).getStructure = async () => {
+      structureCalls++;
+      return {
+        children: [
+          { name: "CustomerId", type: "Numeric" },
+          { name: "CustomerName", type: "Character" },
+        ],
+      };
+    };
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Source");
+    // Simulate typing "Custom" (L = 6 prefixes) plus backspacing to "Cust" and "Cus" (2 repeated prefixes)
+    const keystrokes = ["C", "Cu", "Cus", "Cust", "Custo", "Custom", "Cust", "Cus"];
+    const uniquePrefixes = new Set(keystrokes).size; // 6
+    const uncachedBaselineRpcs = 2 * keystrokes.length; // 16 (queryObjects + getStructure per keystroke)
+
+    for (const prefix of keystrokes) {
+      const doc = await openDoc(`For Each Customer\n    ${prefix}\nEndFor`);
+      const items = (await provider.provideCompletionItems(
+        doc,
+        new vscode.Position(1, 4 + prefix.length),
+        NO_TOKEN,
+        NO_CONTEXT,
+      )) as vscode.CompletionItem[];
+      assert.ok(
+        items.some((i) => i.label === "CustomerName" && i.detail === "(Base Attribute) Character"),
+        `expected CustomerName base attribute for prefix "${prefix}"`,
+      );
+    }
+
+    const actualTotalRpcs = queryCalls + structureCalls;
+    assert.strictEqual(structureCalls, 1, "base-table getStructure should execute once instead of once per keystroke");
+    assert.strictEqual(queryCalls, uniquePrefixes, "repeated prefixes should hit the query TTL cache");
+    assert.ok(
+      actualTotalRpcs < uncachedBaselineRpcs,
+      `expected cached RPC count (${actualTotalRpcs}) to be strictly less than uncached 2L baseline (${uncachedBaselineRpcs})`,
+    );
   });
 });
