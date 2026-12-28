@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -42,15 +43,20 @@ namespace GxMcp.Gateway
         private readonly string _lockPath;
         private readonly IMonotonicClock _clock;
         private readonly OperationalStateKey? _owner;
-        private readonly object _gate = new object();
+        private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
         private readonly Dictionary<string, Entry> _entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
-        private bool _healthy = true;
-        private string _error = string.Empty;
+        private volatile int _entryCount;
+        private volatile bool _healthy = true;
+        private volatile string _error = string.Empty;
         // Contention is not corruption: a peer holding the lease blocks writes
         // now but releases it later, so this is reported as unavailable and
         // cleared by the next successful acquisition rather than latched
         // permanently the way a rejected journal file is.
         private volatile bool _leaseBusy;
+        // Metadata stamp of the last trusted load or persist performed by this
+        // instance under the cross-process lease; null until loaded or persisted.
+        private FileStamp? _loadedStamp;
+        private long _fullReloadCount;
 
         public MutationOperationJournal(string path)
             : this(path, null, new StopwatchMonotonicClock()) { }
@@ -70,14 +76,9 @@ namespace GxMcp.Gateway
             Load();
         }
 
-        internal bool IsHealthy { get { lock (_gate) return _healthy && !_leaseBusy; } }
-        internal string Error
-        {
-            get
-            {
-                lock (_gate) return _leaseBusy ? LeaseBusyError : _error;
-            }
-        }
+        internal bool IsHealthy => _healthy && !_leaseBusy;
+        internal string Error => _leaseBusy ? LeaseBusyError : _error;
+        internal long FullReloadCount => Interlocked.Read(ref _fullReloadCount);
 
         internal enum BeginResult
         {
@@ -101,30 +102,61 @@ namespace GxMcp.Gateway
             string key,
             string payloadHash,
             MutationOperationEvidence? evidence)
+            => BeginAsync(kbPath, tool, key, payloadHash, evidence).GetAwaiter().GetResult();
+
+        internal Task<BeginResult> BeginAsync(
+            string kbPath,
+            string tool,
+            string key,
+            string payloadHash,
+            CancellationToken cancellationToken = default)
+            => BeginAsync(kbPath, tool, key, payloadHash, null, cancellationToken);
+
+        internal Task<BeginResult> BeginAsync(
+            OperationalStateKey owner,
+            string tool,
+            string key,
+            string payloadHash,
+            MutationOperationEvidence? evidence = null,
+            CancellationToken cancellationToken = default)
+            => BeginAsync(owner.Token, tool, key, payloadHash, evidence, cancellationToken);
+
+        internal async Task<BeginResult> BeginAsync(
+            string kbPath,
+            string tool,
+            string key,
+            string payloadHash,
+            MutationOperationEvidence? evidence,
+            CancellationToken cancellationToken = default)
         {
             string id = RecordId(kbPath, tool, key);
             // Failing closed: a refused write leaves no fence, so the caller
             // reports "not executed" instead of replaying a mutation.
             BeginResult result = BeginResult.JournalUnavailable;
-            TryExclusiveJournal(() => result = BeginLocked(id, kbPath, tool, key, payloadHash, evidence));
+            await TryExclusiveJournalAsync(async () =>
+            {
+                result = await BeginLockedAsync(id, kbPath, tool, key, payloadHash, evidence, cancellationToken)
+                    .ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
             return result;
         }
 
-        private BeginResult BeginLocked(
+        private async Task<BeginResult> BeginLockedAsync(
             string id,
             string kbPath,
             string tool,
             string key,
             string payloadHash,
-            MutationOperationEvidence? evidence)
+            MutationOperationEvidence? evidence,
+            CancellationToken cancellationToken)
         {
             if (!_healthy) return BeginResult.JournalUnavailable;
             // The in-memory snapshot can be stale: the journal path is fixed per
             // installed exe, so a second Gateway process writes the same file and
-            // its "started" fence is invisible until this instance re-reads it.
-            // Deciding before the reload would treat that fence as absent and
-            // replay a mutation the peer may already have committed.
-            LoadLocked();
+            // its "started" fence is invisible until this instance checks it under
+            // the lease. Skipping the full parse is safe only when file metadata
+            // matches this instance's last trusted load or persist.
+            await LoadLockedAsync(cancellationToken).ConfigureAwait(false);
             if (!_healthy) return BeginResult.JournalUnavailable;
             PruneLocked();
             if (_entries.TryGetValue(id, out var existing))
@@ -170,9 +202,11 @@ namespace GxMcp.Gateway
                 UpdatedAtUtc = DateTime.UtcNow
             };
             _entries[id] = entry;
-            if (!PersistLocked())
+            _entryCount = _entries.Count;
+            if (!await PersistLockedAsync(cancellationToken).ConfigureAwait(false))
             {
                 _entries.Remove(id);
+                _entryCount = _entries.Count;
                 return BeginResult.JournalUnavailable;
             }
             return BeginResult.Started;
@@ -182,26 +216,57 @@ namespace GxMcp.Gateway
             => Complete(owner.Token, tool, key, payloadHash);
 
         internal void Complete(string kbPath, string tool, string key, string payloadHash)
-        {
-            Update(kbPath, tool, key, payloadHash, "completed");
-        }
+            => CompleteAsync(kbPath, tool, key, payloadHash).GetAwaiter().GetResult();
+
+        internal Task CompleteAsync(
+            OperationalStateKey owner,
+            string tool,
+            string key,
+            string payloadHash,
+            CancellationToken cancellationToken = default)
+            => CompleteAsync(owner.Token, tool, key, payloadHash, cancellationToken);
+
+        internal Task CompleteAsync(
+            string kbPath,
+            string tool,
+            string key,
+            string payloadHash,
+            CancellationToken cancellationToken = default)
+            => UpdateAsync(kbPath, tool, key, payloadHash, "completed", cancellationToken);
 
         internal void Fail(OperationalStateKey owner, string tool, string key, string payloadHash)
             => Fail(owner.Token, tool, key, payloadHash);
 
         internal void Fail(string kbPath, string tool, string key, string payloadHash)
+            => FailAsync(kbPath, tool, key, payloadHash).GetAwaiter().GetResult();
+
+        internal Task FailAsync(
+            OperationalStateKey owner,
+            string tool,
+            string key,
+            string payloadHash,
+            CancellationToken cancellationToken = default)
+            => FailAsync(owner.Token, tool, key, payloadHash, cancellationToken);
+
+        internal Task FailAsync(
+            string kbPath,
+            string tool,
+            string key,
+            string payloadHash,
+            CancellationToken cancellationToken = default)
         {
             string id = RecordId(kbPath, tool, key);
-            TryExclusiveJournal(() =>
+            return TryExclusiveJournalAsync(async () =>
             {
-                LoadLocked();
+                await LoadLockedAsync(cancellationToken).ConfigureAwait(false);
                 if (_entries.TryGetValue(id, out var existing)
                     && string.Equals(existing.PayloadHash, payloadHash, StringComparison.Ordinal))
                 {
                     _entries.Remove(id);
-                    PersistLocked();
+                    _entryCount = _entries.Count;
+                    await PersistLockedAsync(cancellationToken).ConfigureAwait(false);
                 }
-            });
+            }, cancellationToken);
         }
 
         /// <summary>
@@ -210,6 +275,13 @@ namespace GxMcp.Gateway
         /// KB paths, credentials, or the original mutation payload.
         /// </summary>
         internal JObject Inspect(string kbPath, string tool, string key)
+            => InspectAsync(kbPath, tool, key).GetAwaiter().GetResult();
+
+        internal async Task<JObject> InspectAsync(
+            string kbPath,
+            string tool,
+            string key,
+            CancellationToken cancellationToken = default)
         {
             // A peer can change the journal after this instance was constructed.
             // Failure to acquire its lease is not evidence that a record is absent.
@@ -225,67 +297,64 @@ namespace GxMcp.Gateway
                 ["retryWithSameKey"] = false,
                 ["recoveryRequired"] = true
             };
-            TryExclusiveJournal(() =>
+            await TryExclusiveJournalAsync(async () =>
             {
-                LoadLocked();
+                await LoadLockedAsync(cancellationToken).ConfigureAwait(false);
                 result = InspectLocked(kbPath, tool ?? string.Empty, key ?? string.Empty);
-            });
+            }, cancellationToken).ConfigureAwait(false);
             return result;
         }
 
         private JObject InspectLocked(string kbPath, string tool, string key)
         {
             string id = RecordId(kbPath, tool, key);
-            lock (_gate)
+            // Read the combined health, not the corrupt/latch flag alone: a
+            // journal this instance cannot coordinate is not evidence that
+            // a record is absent, and reporting not_found here would invite
+            // a caller to authorise a new key over a live fence.
+            bool healthy = _healthy && !_leaseBusy;
+            var result = new JObject
             {
-                // Read the combined health, not the corrupt/latch flag alone: a
-                // journal this instance cannot coordinate is not evidence that
-                // a record is absent, and reporting not_found here would invite
-                // a caller to authorise a new key over a live fence.
-                bool healthy = _healthy && !_leaseBusy;
-                var result = new JObject
-                {
-                    ["journalHealthy"] = healthy,
-                    ["recordId"] = id,
-                    ["operationKey"] = key ?? string.Empty,
-                    ["tool"] = tool ?? string.Empty,
-                    ["known"] = false,
-                    ["retryWithSameKey"] = false,
-                    ["recoveryRequired"] = !healthy
-                };
-                if (!healthy)
-                {
-                    result["code"] = "operation_journal_unavailable";
-                    result["error"] = _leaseBusy ? LeaseBusyError : _error;
-                    return result;
-                }
-
-                PruneLocked();
-                if (!_entries.TryGetValue(id, out var entry))
-                {
-                    result["status"] = "not_found";
-                    result["message"] = "No durable operation record exists for this KB, tool, and idempotency key.";
-                    return result;
-                }
-
-                result["known"] = true;
-                result["status"] = entry.Status;
-                result["updatedAtUtc"] = entry.UpdatedAtUtc;
-                result["payloadHash"] = entry.PayloadHash;
-                result["evidenceBound"] = !string.IsNullOrWhiteSpace(entry.TargetHash)
-                    || !string.IsNullOrWhiteSpace(entry.RevisionHash)
-                    || !string.IsNullOrWhiteSpace(entry.ModelHash)
-                    || !string.IsNullOrWhiteSpace(entry.EnvironmentHash);
-                if (!string.IsNullOrWhiteSpace(entry.TargetHash)) result["targetIdsHash"] = entry.TargetHash;
-                if (!string.IsNullOrWhiteSpace(entry.RevisionHash)) result["revisionHash"] = entry.RevisionHash;
-                if (!string.IsNullOrWhiteSpace(entry.ModelHash)) result["modelHash"] = entry.ModelHash;
-                if (!string.IsNullOrWhiteSpace(entry.EnvironmentHash)) result["environmentHash"] = entry.EnvironmentHash;
-                result["recoveryRequired"] = string.Equals(entry.Status, "started", StringComparison.OrdinalIgnoreCase);
-                result["message"] = string.Equals(entry.Status, "started", StringComparison.OrdinalIgnoreCase)
-                    ? "The previous process may have committed this operation; inspect the target before authorizing a new key."
-                    : "The durable record is terminal; the Gateway will not replay the mutation with this key.";
+                ["journalHealthy"] = healthy,
+                ["recordId"] = id,
+                ["operationKey"] = key ?? string.Empty,
+                ["tool"] = tool ?? string.Empty,
+                ["known"] = false,
+                ["retryWithSameKey"] = false,
+                ["recoveryRequired"] = !healthy
+            };
+            if (!healthy)
+            {
+                result["code"] = "operation_journal_unavailable";
+                result["error"] = _leaseBusy ? LeaseBusyError : _error;
                 return result;
             }
+
+            PruneLocked();
+            if (!_entries.TryGetValue(id, out var entry))
+            {
+                result["status"] = "not_found";
+                result["message"] = "No durable operation record exists for this KB, tool, and idempotency key.";
+                return result;
+            }
+
+            result["known"] = true;
+            result["status"] = entry.Status;
+            result["updatedAtUtc"] = entry.UpdatedAtUtc;
+            result["payloadHash"] = entry.PayloadHash;
+            result["evidenceBound"] = !string.IsNullOrWhiteSpace(entry.TargetHash)
+                || !string.IsNullOrWhiteSpace(entry.RevisionHash)
+                || !string.IsNullOrWhiteSpace(entry.ModelHash)
+                || !string.IsNullOrWhiteSpace(entry.EnvironmentHash);
+            if (!string.IsNullOrWhiteSpace(entry.TargetHash)) result["targetIdsHash"] = entry.TargetHash;
+            if (!string.IsNullOrWhiteSpace(entry.RevisionHash)) result["revisionHash"] = entry.RevisionHash;
+            if (!string.IsNullOrWhiteSpace(entry.ModelHash)) result["modelHash"] = entry.ModelHash;
+            if (!string.IsNullOrWhiteSpace(entry.EnvironmentHash)) result["environmentHash"] = entry.EnvironmentHash;
+            result["recoveryRequired"] = string.Equals(entry.Status, "started", StringComparison.OrdinalIgnoreCase);
+            result["message"] = string.Equals(entry.Status, "started", StringComparison.OrdinalIgnoreCase)
+                ? "The previous process may have committed this operation; inspect the target before authorizing a new key."
+                : "The durable record is terminal; the Gateway will not replay the mutation with this key.";
+            return result;
         }
 
         /// <summary>
@@ -299,6 +368,15 @@ namespace GxMcp.Gateway
             string key,
             string verification,
             MutationOperationEvidence? observedEvidence = null)
+            => ReconcileAsync(kbPath, tool, key, verification, observedEvidence).GetAwaiter().GetResult();
+
+        internal async Task<JObject> ReconcileAsync(
+            string kbPath,
+            string tool,
+            string key,
+            string verification,
+            MutationOperationEvidence? observedEvidence = null,
+            CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(verification))
                 return new JObject
@@ -311,19 +389,24 @@ namespace GxMcp.Gateway
             string id = RecordId(kbPath, tool, key);
             JObject result = UnavailableEnvelope(
                 "The operation journal is unavailable; repair it before reconciling an operation.");
-            TryExclusiveJournal(() => result = ReconcileLocked(id, kbPath, tool, key, verification, observedEvidence));
+            await TryExclusiveJournalAsync(async () =>
+            {
+                result = await ReconcileLockedAsync(id, kbPath, tool, key, verification, observedEvidence, cancellationToken)
+                    .ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
             return result;
         }
 
-        private JObject ReconcileLocked(
+        private async Task<JObject> ReconcileLockedAsync(
             string id,
             string kbPath,
             string tool,
             string key,
             string verification,
-            MutationOperationEvidence? observedEvidence)
+            MutationOperationEvidence? observedEvidence,
+            CancellationToken cancellationToken)
         {
-            LoadLocked();
+            await LoadLockedAsync(cancellationToken).ConfigureAwait(false);
             if (!_healthy)
                 return UnavailableEnvelope("The operation journal is unavailable; repair it before reconciling an operation.");
             if (!_entries.TryGetValue(id, out var entry))
@@ -380,7 +463,7 @@ namespace GxMcp.Gateway
             entry.Status = "reconciled";
             entry.UpdatedAtUtc = DateTime.UtcNow;
             entry.VerificationHash = Hash(verification);
-            if (!PersistLocked())
+            if (!await PersistLockedAsync(cancellationToken).ConfigureAwait(false))
                 return new JObject
                 {
                     ["status"] = "Blocked",
@@ -400,10 +483,7 @@ namespace GxMcp.Gateway
                 ["message"] = message
             };
 
-        internal int Count
-        {
-            get { lock (_gate) return _entries.Count; }
-        }
+        internal int Count => _entryCount;
 
         internal static string RecordId(OperationalStateKey owner, string tool, string key)
             => owner.JournalKey((tool ?? string.Empty).Trim().ToLowerInvariant() + "|" + Hash(key));
@@ -411,57 +491,71 @@ namespace GxMcp.Gateway
         internal static string RecordId(string kbPath, string tool, string key)
             => ScopeHash(kbPath) + "|" + (tool ?? string.Empty).Trim().ToLowerInvariant() + "|" + Hash(key);
 
-        private void Update(string kbPath, string tool, string key, string payloadHash, string status)
+        private Task UpdateAsync(
+            string kbPath,
+            string tool,
+            string key,
+            string payloadHash,
+            string status,
+            CancellationToken cancellationToken)
         {
             string id = RecordId(kbPath, tool, key);
-            TryExclusiveJournal(() =>
+            return TryExclusiveJournalAsync(async () =>
             {
-                LoadLocked();
+                await LoadLockedAsync(cancellationToken).ConfigureAwait(false);
                 if (!_entries.TryGetValue(id, out var existing)
                     || !string.Equals(existing.PayloadHash, payloadHash, StringComparison.Ordinal))
                     return;
                 existing.Status = status;
                 existing.UpdatedAtUtc = DateTime.UtcNow;
-                PersistLocked();
-            });
+                await PersistLockedAsync(cancellationToken).ConfigureAwait(false);
+            }, cancellationToken);
         }
 
         /// <summary>
-        /// Runs <paramref name="body"/> as the journal's read-modify-write: the
-        /// cross-process lease is taken first, then the in-process gate. The
-        /// journal path is fixed per installed exe, so this is the only
-        /// exclusion between Gateways; ordering it outermost means no path can
-        /// wait for a peer's lease while holding this instance's gate.
+        /// Runs <paramref name="body"/> as the journal's async read-modify-write:
+        /// in-process callers serialize asynchronously via <see cref="_gate"/> so they
+        /// hand off without hitting <see cref="LeaseRetryDelayMs"/> sleeps, and then
+        /// acquire the cross-process <see cref="FileShare.None"/> lease.
         /// Returns false when the lease stays held past <see cref="LeaseWaitCap"/>,
         /// in which case <paramref name="body"/> did not run and nothing was
         /// written - the caller must fail closed rather than proceed unlocked.
         /// </summary>
-        private bool TryExclusiveJournal(Action body)
+        private async Task<bool> TryExclusiveJournalAsync(Func<Task> body, CancellationToken cancellationToken = default)
         {
-            FileStream? lease;
+            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                lease = AcquireLease();
+                FileStream? lease;
+                try
+                {
+                    lease = await AcquireLeaseAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (LeaseBusyException)
+                {
+                    _leaseBusy = true;
+                    return false;
+                }
+                using (lease)
+                {
+                    await body().ConfigureAwait(false);
+                }
+                return true;
             }
-            catch (LeaseBusyException)
+            finally
             {
-                _leaseBusy = true;
-                return false;
+                _gate.Release();
             }
-            using (lease)
-            {
-                lock (_gate) body();
-            }
-            return true;
         }
 
-        private FileStream AcquireLease()
+        private async Task<FileStream> AcquireLeaseAsync(CancellationToken cancellationToken)
         {
             string? directory = Path.GetDirectoryName(Path.GetFullPath(_path));
             if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
             var started = _clock.Now;
             while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
                     // FileShare.None is what makes this cross-process: a second
@@ -471,37 +565,79 @@ namespace GxMcp.Gateway
                     _leaseBusy = false;
                     return lease;
                 }
-                catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33)
+                catch (IOException ex) when (JournalDiskIo.IsSharingViolation(ex))
                 {
                     if (_clock.Now - started >= LeaseWaitCap) throw new LeaseBusyException();
-                    Thread.Sleep(LeaseRetryDelayMs);
+                    await Task.Delay(LeaseRetryDelayMs, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
 
         private sealed class LeaseBusyException : IOException { }
 
+        private sealed class FileStamp
+        {
+            internal FileStamp(DateTime lastWriteUtc, long length)
+            {
+                LastWriteUtc = lastWriteUtc;
+                Length = length;
+            }
+
+            internal DateTime LastWriteUtc { get; }
+            internal long Length { get; }
+        }
+
         private void Load()
         {
-            if (TryExclusiveJournal(LoadLocked)) return;
+            if (TryExclusiveJournalAsync(() => LoadLockedAsync(CancellationToken.None), CancellationToken.None)
+                .GetAwaiter().GetResult())
+                return;
             // Fail closed: an instance that could not read the durable fence must
             // not serve decisions from an empty snapshot. This is the busy flag
             // rather than MarkUnhealthy, because a peer still holding the lease
             // will release it - the next acquisition reloads and recovers.
             _leaseBusy = true;
-            lock (_gate) _entries.Clear();
+            _gate.Wait();
+            try
+            {
+                _entries.Clear();
+                _entryCount = 0;
+                _loadedStamp = null;
+            }
+            finally
+            {
+                _gate.Release();
+            }
         }
 
-        private void LoadLocked()
+        private async Task LoadLockedAsync(CancellationToken cancellationToken)
         {
             try
             {
-                if (!File.Exists(_path)) return;
                 var info = new FileInfo(_path);
+                if (!info.Exists)
+                {
+                    _loadedStamp = null;
+                    return;
+                }
+
+                // Skip redundant full-file read and JSON parse when this instance
+                // is healthy and the file metadata matches our last trusted load
+                // or persist under the cross-process lease.
+                if (_healthy
+                    && _loadedStamp != null
+                    && info.LastWriteTimeUtc == _loadedStamp.LastWriteUtc
+                    && info.Length == _loadedStamp.Length)
+                {
+                    return;
+                }
+
                 if (info.Length <= 0 || info.Length > MaxBytes)
                     throw new InvalidDataException("journal size is outside the accepted bounds");
 
-                JToken root = JToken.Parse(File.ReadAllText(_path));
+                string content = await JournalDiskIo.ReadAllTextAsync(_path, cancellationToken).ConfigureAwait(false);
+                Interlocked.Increment(ref _fullReloadCount);
+                JToken root = JToken.Parse(content);
                 JArray rows;
                 if (root is JArray legacyRows)
                 {
@@ -542,14 +678,23 @@ namespace GxMcp.Gateway
                         _entries[entry.Id] = entry;
                     }
                 }
+                _entryCount = _entries.Count;
 
                 PruneLocked();
                 if (rows.Count != _entries.Count)
-                    PersistLocked();
+                {
+                    await PersistLockedAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    _loadedStamp = new FileStamp(info.LastWriteTimeUtc, info.Length);
+                }
             }
             catch (Exception ex)
             {
                 _entries.Clear();
+                _entryCount = 0;
+                _loadedStamp = null;
                 MarkUnhealthy("Mutation operation journal rejected: " + ex.Message);
             }
         }
@@ -559,6 +704,7 @@ namespace GxMcp.Gateway
             DateTime now = DateTime.UtcNow;
             foreach (var id in _entries.Where(pair => IsExpired(pair.Value.Status, pair.Value.UpdatedAtUtc, now)).Select(pair => pair.Key).ToArray())
                 _entries.Remove(id);
+            _entryCount = _entries.Count;
         }
 
         /// <summary>
@@ -571,7 +717,7 @@ namespace GxMcp.Gateway
             => !string.Equals(status, "started", StringComparison.OrdinalIgnoreCase)
                 && now - updatedAtUtc.ToUniversalTime() > Retention;
 
-        private bool PersistLocked()
+        private async Task<bool> PersistLockedAsync(CancellationToken cancellationToken)
         {
             if (!_healthy) return false;
             string? temporary = null;
@@ -590,20 +736,23 @@ namespace GxMcp.Gateway
                 byte[] bytes = Encoding.UTF8.GetBytes(document.ToString(Formatting.None));
                 if (bytes.LongLength > MaxBytes)
                     throw new InvalidDataException("mutation operation journal exceeded its byte limit");
-                using (var stream = new FileStream(
-                    temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                    4096, FileOptions.WriteThrough))
+                await JournalDiskIo.WriteAndSyncNewFileAsync(temporary, bytes, cancellationToken).ConfigureAwait(false);
+                string tempToCommit = temporary;
+                await JournalDiskIo.RunAsync(() =>
                 {
-                    stream.Write(bytes, 0, bytes.Length);
-                    stream.Flush(true);
-                }
-                if (File.Exists(_path)) File.Replace(temporary, _path, null);
-                else File.Move(temporary, _path);
+                    if (File.Exists(_path)) File.Replace(tempToCommit, _path, null);
+                    else File.Move(tempToCommit, _path);
+                }, cancellationToken).ConfigureAwait(false);
                 temporary = null;
+                var committedInfo = new FileInfo(_path);
+                _loadedStamp = committedInfo.Exists
+                    ? new FileStamp(committedInfo.LastWriteTimeUtc, committedInfo.Length)
+                    : null;
                 return true;
             }
             catch (Exception ex)
             {
+                _loadedStamp = null;
                 MarkUnhealthy("Mutation operation journal persistence failed: " + ex.Message);
                 return false;
             }

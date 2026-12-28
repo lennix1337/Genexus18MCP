@@ -109,9 +109,10 @@ namespace GxMcp.Gateway.Tests
             string dispatch = SourceAssert.MethodBody(body,
                 "private static async Task<JObject> DispatchToolCallCoreAsync(");
 
-            // Mutually exclusive needles: "Refresh();" cannot occur inside
-            // "RefreshIfChanged();", so each of these matches exactly one call site.
-            const string Unconditional = "_mutationRecovery.Refresh();";
+            // Mutually exclusive needles: "await _mutationRecovery.RefreshAsync();" cannot
+            // occur inside "_mutationRecovery.RefreshIfChanged();", so each of these matches
+            // exactly one call site.
+            const string Unconditional = "await _mutationRecovery.RefreshAsync();";
             const string Conditional = "_mutationRecovery.RefreshIfChanged();";
             int writeGate = dispatch.IndexOf(Unconditional, StringComparison.Ordinal);
             int readPath = dispatch.IndexOf(Conditional, StringComparison.Ordinal);

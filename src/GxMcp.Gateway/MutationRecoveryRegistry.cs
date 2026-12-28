@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Gateway
@@ -51,9 +52,10 @@ namespace GxMcp.Gateway
         private volatile bool _journalBusy;
         private readonly string? _journalPath;
         private readonly OperationalStateKey? _defaultOwner;
-        private readonly object _journalLock = new object();
+        private readonly SemaphoreSlim _journalLock = new SemaphoreSlim(1, 1);
         private volatile bool _journalHealthy = true;
-        private string _journalError = string.Empty;
+        private volatile string _journalError = string.Empty;
+        private long _fullReloadCount;
         // Journal metadata as the last trusted load left it, published as a single
         // immutable reference so the read path can read the pair without the lock and
         // cannot observe half of a new stamp. null means "never loaded", which the
@@ -88,6 +90,7 @@ namespace GxMcp.Gateway
             => requirement != null && IsKbLevelRecoveryTarget(requirement.Target, requirement.Part);
 
         public bool IsHealthy => _journalHealthy && !_journalBusy;
+        internal long FullReloadCount => Interlocked.Read(ref _fullReloadCount);
         /// <summary>True when fences are committed to a journal file, not only held in memory.</summary>
         internal bool IsDurable => !string.IsNullOrWhiteSpace(_journalPath);
 
@@ -222,18 +225,24 @@ namespace GxMcp.Gateway
                     .Select(name => name.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? Array.Empty<string>(),
                 RequiredAtUtc = DateTime.UtcNow
             };
-            lock (_journalLock)
+            RequireReadCoreAsync(requirement, CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        private async Task RequireReadCoreAsync(RecoveryRequirement requirement, CancellationToken cancellationToken)
+        {
+            await _journalLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
                 string key = Key(requirement.OwnerKey, requirement.KbAlias, requirement.Target, requirement.Part,
                     requirement.TargetGuid, requirement.TargetEntityKey, requirement.TargetType, requirement.TargetPath);
                 _undurable[key] = requirement;
                 try
                 {
-                    using var lease = AcquireJournalLock(JournalLeaseBudgetMs);
-                    ReloadTrustedJournal();
+                    using var lease = await AcquireJournalLockAsync(JournalLeaseBudgetMs, cancellationToken).ConfigureAwait(false);
+                    await ReloadTrustedJournalAsync(cancellationToken).ConfigureAwait(false);
                     _pending[key] = requirement;
-                    if (_journalHealthy) PersistJournal();
-                    else WriteCandidate(ValidateSize(new[] { requirement }));
+                    if (_journalHealthy) await PersistJournalAsync(cancellationToken).ConfigureAwait(false);
+                    else await WriteCandidateAsync(ValidateSize(new[] { requirement }), cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -242,8 +251,12 @@ namespace GxMcp.Gateway
                     MarkJournalUnhealthy("Mutation recovery journal persistence failed: " + ex.Message);
                     // Preserve newly observed uncertainty even if the existing
                     // journal cannot be trusted or the destination is locked.
-                    try { WriteCandidate(ValidateSize(new[] { requirement })); } catch { }
+                    try { await WriteCandidateAsync(ValidateSize(new[] { requirement }), CancellationToken.None).ConfigureAwait(false); } catch { }
                 }
+            }
+            finally
+            {
+                _journalLock.Release();
             }
         }
 
@@ -350,8 +363,18 @@ namespace GxMcp.Gateway
             RecoveryRequirement? observed,
             bool useCurrent,
             bool allowKbLevel = false)
+            => ConfirmReadCoreAsync(key, observed, useCurrent, allowKbLevel, CancellationToken.None)
+                .GetAwaiter().GetResult();
+
+        private async Task<bool> ConfirmReadCoreAsync(
+            string key,
+            RecoveryRequirement? observed,
+            bool useCurrent,
+            bool allowKbLevel,
+            CancellationToken cancellationToken)
         {
-            lock (_journalLock)
+            await _journalLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
                 if (!_journalHealthy) return false;
                 if (IsKbLevelRecovery(observed) && !allowKbLevel) return false;
@@ -372,19 +395,19 @@ namespace GxMcp.Gateway
                 {
                     // A confirmation rewrites the journal, so it keeps the write
                     // gate's patience even when it was reached from a read.
-                    using var lease = AcquireJournalLock(JournalLeaseBudgetMs);
-                    ReloadTrustedJournal();
+                    using var lease = await AcquireJournalLockAsync(JournalLeaseBudgetMs, cancellationToken).ConfigureAwait(false);
+                    await ReloadTrustedJournalAsync(cancellationToken).ConfigureAwait(false);
                     if (!_pending.TryGetValue(key, out var current)
                         || current.RequiredAtUtc != observed.RequiredAtUtc
                         || current.OperationId != observed.OperationId) return false;
                     _pending.TryRemove(key, out _);
                     _undurable.Remove(key);
-                    try { PersistJournal(); }
+                    try { await PersistJournalAsync(cancellationToken).ConfigureAwait(false); }
                     catch
                     {
                         _pending[key] = current;
                         _undurable[key] = current;
-                        try { WriteCandidate(ValidateSize(new[] { current })); } catch { }
+                        try { await WriteCandidateAsync(ValidateSize(new[] { current }), CancellationToken.None).ConfigureAwait(false); } catch { }
                         throw;
                     }
                     return true;
@@ -394,6 +417,10 @@ namespace GxMcp.Gateway
                     RecordFault("Mutation recovery journal persistence failed: ", ex);
                     return false;
                 }
+            }
+            finally
+            {
+                _journalLock.Release();
             }
         }
 
@@ -545,18 +572,26 @@ namespace GxMcp.Gateway
         // RefreshIfChanged() instead, which reaches the same reload through a cheap
         // change signal. The two call sites are deliberately different - do not
         // "simplify" the read path back to this one.
-        public void Refresh() => Refresh(JournalLeaseBudgetMs);
+        public void Refresh() => RefreshAsync(JournalLeaseBudgetMs, CancellationToken.None).GetAwaiter().GetResult();
 
-        private void Refresh(int leaseBudgetMs)
+        public Task RefreshAsync(CancellationToken cancellationToken = default)
+            => RefreshAsync(JournalLeaseBudgetMs, cancellationToken);
+
+        private async Task RefreshAsync(int leaseBudgetMs, CancellationToken cancellationToken)
         {
-            lock (_journalLock)
+            await _journalLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
                 try
                 {
-                    using var lease = AcquireJournalLock(leaseBudgetMs);
-                    ReloadTrustedJournal();
+                    using var lease = await AcquireJournalLockAsync(leaseBudgetMs, cancellationToken).ConfigureAwait(false);
+                    await ReloadTrustedJournalAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) { RecordFault("Mutation recovery journal rejected: ", ex); }
+            }
+            finally
+            {
+                _journalLock.Release();
             }
         }
 
@@ -578,7 +613,8 @@ namespace GxMcp.Gateway
             // _journalBusy is a transient outcome of a lost lease, not a settled state.
             // Skipping while it is latched would keep the journal untrusted until some
             // unrelated commit happened to change its metadata.
-            if (_journalBusy || HasJournalChanged()) Refresh(ReadPathLeaseBudgetMs);
+            if (_journalBusy || HasJournalChanged())
+                RefreshAsync(ReadPathLeaseBudgetMs, CancellationToken.None).GetAwaiter().GetResult();
         }
 
         /// <summary>
@@ -650,38 +686,49 @@ namespace GxMcp.Gateway
         }
 
         internal JObject RepairJournal(bool dryRun = true)
+            => RepairJournalAsync(dryRun, CancellationToken.None).GetAwaiter().GetResult();
+
+        private async Task<JObject> RepairJournalAsync(bool dryRun, CancellationToken cancellationToken)
         {
-            lock (_journalLock)
+            await _journalLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
                 try
                 {
-                    using var lease = AcquireJournalLock(JournalLeaseBudgetMs);
+                    using var lease = await AcquireJournalLockAsync(JournalLeaseBudgetMs, cancellationToken).ConfigureAwait(false);
                     if (_journalObserved && !string.IsNullOrWhiteSpace(_journalPath) && !File.Exists(_journalPath))
                         throw new InvalidDataException("previously observed journal is missing");
                     var candidates = new Dictionary<string, RecoveryRequirement>();
                     foreach (var entry in _undurable.Values) Merge(candidates, entry);
                     if (!string.IsNullOrWhiteSpace(_journalPath) && File.Exists(_journalPath))
-                        foreach (var entry in ReadJournal(_journalPath)) Merge(candidates, entry);
-                    var temporaries = TemporaryFiles();
+                        foreach (var entry in await ReadJournalAsync(_journalPath, cancellationToken).ConfigureAwait(false)) Merge(candidates, entry);
+                    var temporaries = await TemporaryFilesAsync(cancellationToken).ConfigureAwait(false);
                     foreach (var temporary in temporaries)
-                        foreach (var entry in ReadJournal(temporary)) Merge(candidates, entry);
+                        foreach (var entry in await ReadJournalAsync(temporary, cancellationToken).ConfigureAwait(false)) Merge(candidates, entry);
                     ValidateSize(candidates.Values);
                     if (!dryRun)
                     {
                         if (!string.IsNullOrWhiteSpace(_journalPath) && File.Exists(_journalPath))
                         {
-                            using var source = new FileStream(_journalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                            using var backup = new FileStream(_journalPath + ".backup-" + Guid.NewGuid().ToString("N"),
-                                FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
-                            source.CopyTo(backup);
-                            backup.Flush(true);
+                            string journalPath = _journalPath;
+                            await JournalDiskIo.RunAsync(() =>
+                            {
+                                using var source = new FileStream(journalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                                using var backup = new FileStream(journalPath + ".backup-" + Guid.NewGuid().ToString("N"),
+                                    FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
+                                source.CopyTo(backup);
+                                backup.Flush(true);
+                            }, cancellationToken).ConfigureAwait(false);
                         }
                         _pending = new ConcurrentDictionary<string, RecoveryRequirement>(candidates);
-                        PersistJournal();
+                        await PersistJournalAsync(cancellationToken).ConfigureAwait(false);
                         // Preserve recovery evidence, but remove it from the active
                         // candidate namespace only AFTER verified atomic publication.
-                        foreach (var temporary in temporaries)
-                            File.Move(temporary, temporary + ".reconciled");
+                        await JournalDiskIo.RunAsync(() =>
+                        {
+                            foreach (var temporary in temporaries)
+                                File.Move(temporary, temporary + ".reconciled");
+                        }, cancellationToken).ConfigureAwait(false);
                         _journalError = string.Empty;
                         _journalHealthy = true;
                     }
@@ -709,9 +756,13 @@ namespace GxMcp.Gateway
                     return result;
                 }
             }
+            finally
+            {
+                _journalLock.Release();
+            }
         }
 
-        private FileStream? AcquireJournalLock(int leaseBudgetMs)
+        private async Task<FileStream?> AcquireJournalLockAsync(int leaseBudgetMs, CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(_journalPath)) return null;
             var directory = Path.GetDirectoryName(Path.GetFullPath(_journalPath));
@@ -719,53 +770,83 @@ namespace GxMcp.Gateway
             var started = Environment.TickCount64;
             while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
                     var lease = new FileStream(_journalPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                     _journalBusy = false;
                     return lease;
                 }
-                catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33)
+                catch (IOException ex) when (JournalDiskIo.IsSharingViolation(ex))
                 {
                     if (Environment.TickCount64 - started >= leaseBudgetMs) throw new JournalBusyException();
-                    Thread.Sleep(20);
+                    await Task.Delay(20, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
 
-        private string[] TemporaryFiles()
+        private Task<string[]> TemporaryFilesAsync(CancellationToken cancellationToken)
         {
-            if (string.IsNullOrWhiteSpace(_journalPath)) return Array.Empty<string>();
+            if (string.IsNullOrWhiteSpace(_journalPath)) return Task.FromResult(Array.Empty<string>());
             string full = Path.GetFullPath(_journalPath);
-            return Directory.GetFiles(Path.GetDirectoryName(full)!, Path.GetFileName(full) + ".tmp-*")
-                .Where(path => !path.EndsWith(".reconciled", StringComparison.OrdinalIgnoreCase)).ToArray();
+            string dir = Path.GetDirectoryName(full)!;
+            string pattern = Path.GetFileName(full) + ".tmp-*";
+            return JournalDiskIo.RunAsync(
+                () => Directory.GetFiles(dir, pattern)
+                    .Where(path => !path.EndsWith(".reconciled", StringComparison.OrdinalIgnoreCase))
+                    .ToArray(),
+                cancellationToken);
         }
 
-        private void ReloadTrustedJournal()
+        private async Task ReloadTrustedJournalAsync(CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(_journalPath)) return;
-            var merged = new Dictionary<string, RecoveryRequirement>();
-            if (File.Exists(_journalPath))
+            var info = new FileInfo(_journalPath);
+            var loaded = _loadedStamp;
+            bool metadataUnchanged = _journalHealthy
+                && loaded != null
+                && _undurable.Count == 0
+                && (info.Exists
+                    ? loaded.Length >= 0
+                        && info.LastWriteTimeUtc == loaded.LastWriteUtc
+                        && info.Length == loaded.Length
+                    : !_journalObserved && loaded.Length < 0);
+
+            if (metadataUnchanged)
             {
-                foreach (var entry in ReadJournal(_journalPath)) Merge(merged, entry);
+                string[] fastTemporaries = await TemporaryFilesAsync(cancellationToken).ConfigureAwait(false);
+                if (fastTemporaries.Length == 0)
+                {
+                    _loadedStamp = new JournalStamp(loaded!.LastWriteUtc, loaded.Length, Environment.TickCount64);
+                    return;
+                }
+            }
+
+            var merged = new Dictionary<string, RecoveryRequirement>();
+            if (info.Exists)
+            {
+                Interlocked.Increment(ref _fullReloadCount);
+                foreach (var entry in await ReadJournalAsync(_journalPath, cancellationToken).ConfigureAwait(false))
+                    Merge(merged, entry);
                 _journalObserved = true;
             }
             else if (_journalObserved) throw new InvalidDataException("previously observed journal is missing");
             foreach (var entry in _undurable.Values) Merge(merged, entry);
             _pending = new ConcurrentDictionary<string, RecoveryRequirement>(merged);
-            if (TemporaryFiles().Length != 0)
+            if ((await TemporaryFilesAsync(cancellationToken).ConfigureAwait(false)).Length != 0)
                 throw new InvalidDataException("uncommitted journal candidates require explicit journal_repair");
             // Only past the last check that can throw: a stamp captured before a
             // fault would make the read path trust a journal this load rejected.
             CaptureJournalBaseline();
         }
 
-        private IReadOnlyList<RecoveryRequirement> ReadJournal(string path)
+        private async Task<IReadOnlyList<RecoveryRequirement>> ReadJournalAsync(string path, CancellationToken cancellationToken)
         {
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxJournalBytes)
                 throw new InvalidDataException("journal size is outside the accepted bounds");
-            JToken root = JToken.Parse(File.ReadAllText(path));
+            string content = await JournalDiskIo.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            JToken root = JToken.Parse(content);
             JArray entries = root is JArray legacy ? legacy
                 : root is JObject envelope
                     && string.Equals(envelope["schemaVersion"]?.ToString(), JournalSchemaVersion, StringComparison.Ordinal)
@@ -807,17 +888,20 @@ namespace GxMcp.Gateway
 
         // Caller owns both locks. Never delete the destination to work around a
         // sharing/ACL error: rename on the same volume is the atomic commit point.
-        private void PersistJournal()
+        private async Task PersistJournalAsync(CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(_journalPath)) return;
             var entries = Pending.ToArray();
             byte[] bytes = ValidateSize(entries);
-            string temporary = WriteCandidate(bytes);
+            string temporary = await WriteCandidateAsync(bytes, cancellationToken).ConfigureAwait(false);
             // File.Replace can fail on Windows with "Unable to remove the file
             // to be replaced" even with a writable destination. Overwrite rename
             // avoids its metadata-merging semantics and retains atomicity.
-            File.Move(temporary, _journalPath, overwrite: true);
-            var verified = ReadJournal(_journalPath);
+            string destination = _journalPath;
+            await JournalDiskIo.RunAsync(
+                () => File.Move(temporary, destination, overwrite: true),
+                cancellationToken).ConfigureAwait(false);
+            var verified = await ReadJournalAsync(_journalPath, cancellationToken).ConfigureAwait(false);
             if (!JToken.DeepEquals(JArray.FromObject(entries), JArray.FromObject(verified)))
                 throw new InvalidDataException("journal readback did not match the committed recovery fences");
             _undurable.Clear();
@@ -828,14 +912,10 @@ namespace GxMcp.Gateway
             CaptureJournalBaseline();
         }
 
-        private string WriteCandidate(byte[] bytes)
+        private async Task<string> WriteCandidateAsync(byte[] bytes, CancellationToken cancellationToken)
         {
             string temporary = _journalPath + ".tmp-" + Guid.NewGuid().ToString("N");
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-            {
-                stream.Write(bytes, 0, bytes.Length);
-                stream.Flush(true);
-            }
+            await JournalDiskIo.WriteAndSyncNewFileAsync(temporary, bytes, cancellationToken).ConfigureAwait(false);
             return temporary;
         }
 

@@ -288,5 +288,82 @@ namespace GxMcp.Gateway.Tests
                 try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
             }
         }
+
+        [Fact]
+        public async Task ConsecutiveOperationsReuseSnapshotWithoutReparsingUntilPeerModifiesFile()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "gxmcp-journal-stamp-" + Guid.NewGuid().ToString("N"));
+            string path = Path.Combine(root, "operations.json");
+            try
+            {
+                // Seed an initial durable file so construction loads it once.
+                var seeder = new MutationOperationJournal(path);
+                Assert.Equal(MutationOperationJournal.BeginResult.Started,
+                    await seeder.BeginAsync("C:\\KB\\Orders", "genexus_edit", "seed-key", "seed-hash"));
+                await seeder.CompleteAsync("C:\\KB\\Orders", "genexus_edit", "seed-key", "seed-hash");
+
+                var instance = new MutationOperationJournal(path);
+                Assert.True(instance.IsHealthy);
+                Assert.Equal(1, instance.FullReloadCount);
+
+                // Two consecutive operations from one healthy instance must reuse the
+                // in-memory snapshot without re-parsing JSON when disk metadata matches.
+                Assert.Equal(MutationOperationJournal.BeginResult.Started,
+                    await instance.BeginAsync("C:\\KB\\Orders", "genexus_edit", "op-1", "hash-1"));
+                await instance.CompleteAsync("C:\\KB\\Orders", "genexus_edit", "op-1", "hash-1");
+                Assert.Equal(MutationOperationJournal.BeginResult.Started,
+                    await instance.BeginAsync("C:\\KB\\Orders", "genexus_edit", "op-2", "hash-2"));
+                await instance.CompleteAsync("C:\\KB\\Orders", "genexus_edit", "op-2", "hash-2");
+                Assert.Equal(1, instance.FullReloadCount);
+
+                // A peer process writes a new fence, changing disk metadata and invalidating the stamp.
+                var peer = new MutationOperationJournal(path);
+                Assert.Equal(MutationOperationJournal.BeginResult.Started,
+                    await peer.BeginAsync("C:\\KB\\Orders", "genexus_edit", "peer-op", "peer-hash"));
+
+                // The first instance must detect the stamp mismatch and perform a full reload.
+                Assert.Equal(MutationOperationJournal.BeginResult.UnknownAfterRestart,
+                    await instance.BeginAsync("C:\\KB\\Orders", "genexus_edit", "peer-op", "peer-hash"));
+                Assert.Equal(2, instance.FullReloadCount);
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task AsyncBeginWaitsForPeerLeaseAndSucceedsAfterRelease()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "gxmcp-journal-async-lease-" + Guid.NewGuid().ToString("N"));
+            string path = Path.Combine(root, "operations.json");
+            try
+            {
+                Directory.CreateDirectory(root);
+                var journal = new MutationOperationJournal(path);
+                var heldLease = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                try
+                {
+                    var beginTask = journal.BeginAsync("C:\\KB\\Orders", "genexus_edit", "async-key", "async-hash");
+                    Assert.NotSame(beginTask, await Task.WhenAny(beginTask, Task.Delay(60)));
+                    heldLease.Dispose();
+                    heldLease = null;
+
+                    var result = await beginTask;
+                    Assert.Equal(MutationOperationJournal.BeginResult.Started, result);
+                    Assert.True(journal.IsHealthy);
+                    await journal.CompleteAsync("C:\\KB\\Orders", "genexus_edit", "async-key", "async-hash");
+                    Assert.Equal("completed", journal.Inspect("C:\\KB\\Orders", "genexus_edit", "async-key")["status"]?.ToString());
+                }
+                finally
+                {
+                    heldLease?.Dispose();
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
+            }
+        }
     }
 }
