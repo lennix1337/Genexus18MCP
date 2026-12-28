@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Text.RegularExpressions;
+using GxMcp.Common;
 using GxMcp.Worker.Helpers;
 
 namespace GxMcp.Worker.Services
@@ -531,37 +532,8 @@ namespace GxMcp.Worker.Services
 
         internal static int LevenshteinDistance(string a, string b, int maxDist = -1)
         {
-            if (a == null) a = string.Empty;
-            if (b == null) b = string.Empty;
-            int m = a.Length, n = b.Length;
-            bool hasLimit = maxDist >= 0;
-            if (hasLimit && Math.Abs(m - n) > maxDist) return maxDist + 1;
-            if (m == 0) return n;
-            if (n == 0) return m;
-
             const int MaxLen = 4096;
-            if (m > MaxLen || n > MaxLen) return hasLimit ? maxDist + 1 : int.MaxValue;
-
-            var previous = new int[n + 1];
-            var current = new int[n + 1];
-            for (int j = 0; j <= n; j++) previous[j] = j;
-
-            for (int i = 1; i <= m; i++)
-            {
-                current[0] = i;
-                int rowMin = current[0];
-                for (int j = 1; j <= n; j++)
-                {
-                    int cost = a[i - 1] == b[j - 1] ? 0 : 1;
-                    current[j] = Math.Min(Math.Min(previous[j] + 1, current[j - 1] + 1), previous[j - 1] + cost);
-                    if (current[j] < rowMin) rowMin = current[j];
-                }
-                if (hasLimit && rowMin > maxDist) return maxDist + 1;
-                var swap = previous;
-                previous = current;
-                current = swap;
-            }
-            return previous[n];
+            return StringDistance.Levenshtein(a, b, ignoreCase: false, maxDistance: maxDist, maxLength: MaxLen);
         }
 
         internal static int CountOccurrences(string text, string pattern)

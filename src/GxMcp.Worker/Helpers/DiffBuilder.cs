@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using GxMcp.Common;
 using GxMcp.Worker.Services;
 using Newtonsoft.Json.Linq;
 
@@ -171,34 +172,9 @@ namespace GxMcp.Worker.Helpers
         {
             if (string.IsNullOrEmpty(a) && string.IsNullOrEmpty(b)) return 1.0;
             if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return 0.0;
-            int dist = LevenshteinDistance(a, b);
+            int dist = StringDistance.Levenshtein(a, b);
             int max = System.Math.Max(a.Length, b.Length);
             return 1.0 - (double)dist / max;
-        }
-
-        private static int LevenshteinDistance(string a, string b)
-        {
-            if (a == b) return 0;
-            int n = a.Length, m = b.Length;
-            if (n == 0) return m;
-            if (m == 0) return n;
-            var prev = new int[m + 1];
-            var cur = new int[m + 1];
-            for (int j = 0; j <= m; j++) prev[j] = j;
-            for (int i = 1; i <= n; i++)
-            {
-                cur[0] = i;
-                for (int j = 1; j <= m; j++)
-                {
-                    int cost = a[i - 1] == b[j - 1] ? 0 : 1;
-                    int del = prev[j] + 1;
-                    int ins = cur[j - 1] + 1;
-                    int sub = prev[j - 1] + cost;
-                    cur[j] = System.Math.Min(System.Math.Min(del, ins), sub);
-                }
-                var tmp = prev; prev = cur; cur = tmp;
-            }
-            return prev[m];
         }
     }
 }
