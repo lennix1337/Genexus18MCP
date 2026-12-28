@@ -52,7 +52,10 @@ interface CommandHarness {
   commands: Map<string, (...args: any[]) => any>;
   subscriptions: vscode.Disposable[];
   fsProvider: GxFileSystemProvider;
-  diagnosticProvider: { refreshAll: () => Promise<void> };
+  diagnosticProvider: {
+    refreshAll: () => Promise<void>;
+    lintObject: (objName: string, targetUri?: vscode.Uri) => Promise<number>;
+  };
   referenceProvider: GxReferenceProvider;
   getTreeRefreshes: () => number;
   infoMessages: string[];
@@ -184,6 +187,7 @@ function createCommandHarness(options?: {
   const referenceProvider = new GxReferenceProvider(fsProvider);
   const diagnosticProvider = {
     refreshAll: async () => {},
+    lintObject: async () => 0,
   };
   const fakeContext = {
     subscriptions,
@@ -586,7 +590,7 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
     }
   });
 
-  test("nexus-ide.runLinter warns when no GeneXus object is active and catches refreshAll rejections", async () => {
+  test("nexus-ide.runLinter lints the selected or active object directly, reports issue count on success, and surfaces errors", async () => {
     const harness = createCommandHarness({
       activeTextEditor: undefined,
       visibleTextEditors: [],
@@ -596,15 +600,65 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
       GxUriParser.getActiveGxUri = () => null;
       try {
         const handler = harness.commands.get("nexus-ide.runLinter")!;
+
+        // No active or selected object -> warning
         await handler();
         assert.strictEqual(harness.warnMessages.length, 1);
 
-        harness.diagnosticProvider.refreshAll = async () => {
-          throw new Error("Linter backend error");
+        // Selected tree item -> passes gxName and resourceUri to lintObject and shows issue count
+        const lintCalls: Array<{ objName: string; targetUri?: vscode.Uri }> = [];
+        harness.diagnosticProvider.lintObject = async (
+          objName: string,
+          targetUri?: vscode.Uri,
+        ) => {
+          lintCalls.push({ objName, targetUri });
+          return 2;
         };
-        await handler({ gxName: "MyProc" });
+        const selectedUri = vscode.Uri.parse("gxkb18:/Procedure/MyProc.gx");
+        await handler({ gxName: "MyProc", resourceUri: selectedUri });
+        assert.strictEqual(lintCalls.length, 1);
+        assert.strictEqual(lintCalls[0].objName, "MyProc");
+        assert.strictEqual(lintCalls[0].targetUri?.toString(), selectedUri.toString());
+        assert.strictEqual(harness.infoMessages.length, 1);
+        assert.ok(harness.infoMessages[0].includes("MyProc"));
+        assert.ok(harness.infoMessages[0].includes("2 issues"));
+        assert.strictEqual(harness.errorMessages.length, 0);
+
+        // Active editor fallback with 0 issues
+        const activeUri = vscode.Uri.parse("gxkb18:/Procedure/ActiveProc.gx");
+        GxUriParser.getActiveGxUri = () => activeUri;
+        harness.diagnosticProvider.lintObject = async (
+          objName: string,
+          targetUri?: vscode.Uri,
+        ) => {
+          lintCalls.push({ objName, targetUri });
+          return 0;
+        };
+        await handler();
+        assert.strictEqual(lintCalls.length, 2);
+        assert.strictEqual(lintCalls[1].objName, "ActiveProc");
+        assert.strictEqual(lintCalls[1].targetUri?.toString(), activeUri.toString());
+        assert.strictEqual(harness.infoMessages.length, 2);
+        assert.ok(harness.infoMessages[1].includes("ActiveProc"));
+        assert.ok(harness.infoMessages[1].includes("no issues"));
+
+        // Backend error -> surfaces formatted error toast and does not emit completion toast
+        const infoCountBeforeError = harness.infoMessages.length;
+        harness.diagnosticProvider.lintObject = async () => {
+          throw new GxMcpToolError({
+            status: "error",
+            code: "ObjectNotFound",
+            message: "Object not found.",
+            hint: "Verify the object name with genexus_query.",
+            target: "MissingProc",
+          });
+        };
+        await handler({ gxName: "MissingProc" });
+        assert.strictEqual(harness.infoMessages.length, infoCountBeforeError);
         assert.strictEqual(harness.errorMessages.length, 1);
-        assert.ok(harness.errorMessages[0].includes("Linter backend error"));
+        assert.ok(harness.errorMessages[0].includes("Performance Linter failed for MissingProc"));
+        assert.ok(harness.errorMessages[0].includes("Object not found."));
+        assert.ok(harness.errorMessages[0].includes("Verify the object name"));
       } finally {
         GxUriParser.getActiveGxUri = origGetActive;
       }
