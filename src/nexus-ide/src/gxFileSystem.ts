@@ -862,8 +862,10 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
   public async readMcpResource(
     uri: string,
     customTimeout?: number,
+    signal?: AbortSignal,
   ): Promise<any> {
-    return this._gateway.readMcpResource(uri, customTimeout);
+    throwIfCancelled(signal);
+    return this._gateway.readMcpResource(uri, customTimeout, signal);
   }
 
   public async getMcpPrompt(
@@ -1303,10 +1305,16 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
     }
   }
 
-  public async readObjectVariables(name: string, customTimeout?: number): Promise<any[]> {
+  public async readObjectVariables(
+    name: string,
+    customTimeout?: number,
+    signal?: AbortSignal,
+  ): Promise<any[]> {
+    throwIfCancelled(signal);
     const result = await this.readMcpResource(
       `genexus://objects/${name}/variables`,
       customTimeout,
+      signal,
     );
     if (Array.isArray(result)) {
       return result;
@@ -1318,8 +1326,13 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
     return [];
   }
 
-  public async readAttributeMetadata(name: string, customTimeout?: number): Promise<any> {
-    return this.readMcpResource(`genexus://attributes/${name}`, customTimeout);
+  public async readAttributeMetadata(
+    name: string,
+    customTimeout?: number,
+    signal?: AbortSignal,
+  ): Promise<any> {
+    throwIfCancelled(signal);
+    return this.readMcpResource(`genexus://attributes/${name}`, customTimeout, signal);
   }
 
   public async inspectObject(

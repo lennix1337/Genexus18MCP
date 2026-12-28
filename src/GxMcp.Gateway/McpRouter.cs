@@ -1388,7 +1388,7 @@ namespace GxMcp.Gateway
             return !string.IsNullOrWhiteSpace(kbAlias);
         }
 
-        private static string UnscopeResourceUri(string uri, out string? kbAlias)
+        internal static string UnscopeResourceUri(string uri, out string? kbAlias)
         {
             kbAlias = null;
             string trimmed = (uri ?? string.Empty).Trim();

@@ -619,6 +619,52 @@ suite("GxGatewayClient", () => {
     }
   });
 
+  test("readMcpResource forwards AbortSignal and aborts in-flight requests without retrying", async () => {
+    let resourceRequestCount = 0;
+    const controller = new AbortController();
+    const server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        const command = JSON.parse(body);
+        if (command.method === "server/discover") {
+          res.end(JSON.stringify({ result: { supportedVersions: ["2025-11-25"] } }));
+          return;
+        }
+        if (command.method === "initialize") {
+          res.setHeader("mcp-session-id", "abort-resource-session");
+          res.end(JSON.stringify({ result: {} }));
+          return;
+        }
+        if (command.method === "notifications/initialized") {
+          res.writeHead(202).end();
+          return;
+        }
+        if (command.method === "resources/read") {
+          resourceRequestCount++;
+          // Abort deterministically once the resources/read request reaches the server
+          controller.abort();
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      const client = new GxGatewayClient(`http://127.0.0.1:${port}`);
+
+      await assert.rejects(() =>
+        client.readMcpResource("genexus://attributes/CustomerId", 60000, controller.signal),
+      );
+
+      assert.strictEqual(resourceRequestCount, 1, "expected exactly one resources/read attempt; abort must not be retried");
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
   test("updateBusyStatus displays an English tooltip matching its English status bar label", () => {
     const client = makeClient("http://127.0.0.1:1") as any;
     const prevActive = (GxGatewayClient as any).activeRequests;
