@@ -12,6 +12,7 @@ import {
   normalizeInspectSignature,
   resolveCachedKbSignature,
 } from "./utils/GxSignatureResolver";
+import { runBoundedTasks } from "./utils/boundedConcurrency";
 
 export { normalizeInspectSignature };
 
@@ -697,18 +698,10 @@ export class GxInlayHintsProvider
 
     const kbSignatures = new Map<string, GxCachedSignature | null>();
     if (kbCalleesByKey.size > 0) {
-      const entries = Array.from(kbCalleesByKey.entries());
-      let cursor = 0;
-      const workerCount = Math.min(this._maxConcurrency, entries.length);
-
-      const worker = async (): Promise<void> => {
-        while (cursor < entries.length) {
-          if (token.isCancellationRequested) {
-            return;
-          }
-          const idx = cursor++;
-          const [key, calleeName] = entries[idx];
-
+      await runBoundedTasks(
+        Array.from(kbCalleesByKey.entries()),
+        this._maxConcurrency,
+        async ([key, calleeName]) => {
           try {
             const resolved = await resolveCachedKbSignature(
               this.provider,
@@ -725,10 +718,9 @@ export class GxInlayHintsProvider
             );
             kbSignatures.set(key, null);
           }
-        }
-      };
-
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        },
+        { shouldStop: () => token.isCancellationRequested },
+      );
     }
 
     if (token.isCancellationRequested) {

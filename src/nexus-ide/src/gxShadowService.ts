@@ -28,6 +28,7 @@ import {
   throwIfCancelled,
   toAbortSignal,
 } from "./utils/cancellation";
+import { runBoundedTasks } from "./utils/boundedConcurrency";
 
 const PLACEHOLDER_PREFIX = "// GXMCP_PLACEHOLDER:";
 const INDEX_FILE = ".gx_index.json";
@@ -132,34 +133,6 @@ async function stringifyJsonArrayAsync<T>(
   }
 
   return `[\n${formattedItems.join(",\n")}\n]`;
-}
-
-async function runBoundedTasks<T>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T) => Promise<void>,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (items.length === 0) {
-    throwIfCancelled(signal);
-    return;
-  }
-
-  const workerCount = Math.min(Math.max(1, Math.floor(concurrency)), items.length);
-  let nextIndex = 0;
-
-  const runWorker = async (): Promise<void> => {
-    while (true) {
-      throwIfCancelled(signal);
-      const currentIndex = nextIndex++;
-      if (currentIndex >= items.length) {
-        return;
-      }
-      await worker(items[currentIndex]);
-    }
-  };
-
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 }
 
 type CatalogEntry = {
@@ -1331,7 +1304,7 @@ export class GxShadowService {
             onDirectoryCreated(task.label);
           }
         },
-        signal,
+        { signal },
       );
     }
 
@@ -1351,7 +1324,7 @@ export class GxShadowService {
           throwIfCancelled(signal);
           existingDirEntriesByDir.set(dirPath, await this.listExistingDirEntries(dirPath));
         },
-        signal,
+        { signal },
       );
     }
 
@@ -1380,7 +1353,7 @@ export class GxShadowService {
         indexEntries.push(this.buildIndexEntry(filePath, task.child));
         onFilePrepared(task.progressLabel);
       },
-      signal,
+      { signal },
     );
   }
 
@@ -1511,7 +1484,7 @@ export class GxShadowService {
               indexEntries.push(this.buildIndexEntry(filePath, child));
               onFilePrepared(progressLabel);
             },
-            signal,
+            { signal },
           );
         }
 
