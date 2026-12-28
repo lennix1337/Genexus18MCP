@@ -1283,11 +1283,15 @@ export class CommandManager {
       vscode.commands.registerCommand(
         "nexus-ide.runLinter",
         async (item?: GxTreeItem) => {
-          let objName = item?.gxName;
+          let targetUri: vscode.Uri | undefined = item?.resourceUri;
+          let objName =
+            item?.gxName ||
+            (targetUri ? GxUriParser.getObjectName(targetUri) : undefined);
           if (!objName) {
-            const targetUri = GxUriParser.getActiveGxUri();
-            if (targetUri) {
-              objName = GxUriParser.getObjectName(targetUri);
+            const activeUri = GxUriParser.getActiveGxUri();
+            if (activeUri) {
+              targetUri = activeUri;
+              objName = GxUriParser.getObjectName(activeUri);
             }
           }
           if (!objName) {
@@ -1305,10 +1309,15 @@ export class CommandManager {
             },
             async () => {
               try {
-                await this.diagnosticProvider.refreshAll();
-                vscode.window.showInformationMessage(
-                  `Linter completed for ${objName}. Check Problems tab.`,
+                const issueCount = await this.diagnosticProvider.lintObject(
+                  objName,
+                  targetUri,
                 );
+                const summary =
+                  issueCount === 0
+                    ? `Linter completed for ${objName}: no issues found.`
+                    : `Linter completed for ${objName}: ${issueCount} ${issueCount === 1 ? "issue" : "issues"} found. Check Problems tab.`;
+                vscode.window.showInformationMessage(summary);
               } catch (e) {
                 Logger.error(`[Nexus IDE] runLinter failed for ${objName}: ${e}`);
                 vscode.window.showErrorMessage(
