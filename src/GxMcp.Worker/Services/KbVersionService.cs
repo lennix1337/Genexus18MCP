@@ -1,8 +1,10 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using Artech.Architecture.Common.Helpers;
 using Artech.Architecture.Common.Objects;
 using Artech.Architecture.Common.Services;
@@ -32,12 +34,24 @@ namespace GxMcp.Worker.Services
     /// </summary>
     public class KbVersionService
     {
+        internal const int DeltaCacheMaxEntries = 4;
+        internal static readonly TimeSpan DeltaCacheTtl = TimeSpan.FromSeconds(30);
+
         private readonly KbService _kb;
+        private readonly ChangedObjectsSnapshotCache _deltaCache;
 
         public KbVersionService(KbService kb)
+            : this(kb, new ChangedObjectsSnapshotCache(DeltaCacheMaxEntries, DeltaCacheTtl))
+        {
+        }
+
+        internal KbVersionService(KbService kb, ChangedObjectsSnapshotCache deltaCache)
         {
             _kb = kb;
+            _deltaCache = deltaCache ?? new ChangedObjectsSnapshotCache(DeltaCacheMaxEntries, DeltaCacheTtl);
         }
+
+        internal ChangedObjectsSnapshotCache DeltaCache => _deltaCache;
 
         public string Run(JObject args)
         {
@@ -83,13 +97,19 @@ namespace GxMcp.Worker.Services
 
         /// <summary>
         /// Runs a version-tree operation that may change the active version: the engine's view of the
-        /// active Design model is withdrawn first and observed again once the SDK call returns or throws.
+        /// active Design model and any cached version delta snapshots are cleared first and the active
+        /// model snapshot is observed again once the SDK call returns or throws.
         /// </summary>
-        private static string ChangingActiveVersion(KnowledgeBase kbase, Func<string> operation)
+        internal string ChangingActiveVersion(KnowledgeBase kbase, Func<string> operation)
         {
+            _deltaCache.Clear();
             ActiveModelSnapshot.Clear();
             try { return operation(); }
-            finally { ActiveModelSnapshot.Capture(kbase); }
+            finally
+            {
+                _deltaCache.Clear();
+                ActiveModelSnapshot.Capture(kbase);
+            }
         }
 
         private string ListVersions(KnowledgeBase kbase)
@@ -141,64 +161,52 @@ namespace GxMcp.Worker.Services
                 if (design == null || design.Objects == null)
                     return ChangedObjectsNotSupported();
 
-                FrozenObjectSnapshot frozenSnapshot = TryGetFrozenObjects(design, frozen);
-                if (frozenSnapshot?.Objects == null)
-                    return ChangedObjectsNotSupported();
+                ChangedObjectsCacheKey cacheKey = BuildChangedObjectsCacheKey(kbase, design, frozen);
+                IndexStamp indexStamp = CaptureIndexStamp();
 
-                var baselineByIdentity = BuildObjectMap(frozenSnapshot.Objects, out int baselineMetadataExcluded);
-                var changes = new List<JObject>();
-                int designMetadataExcluded = 0;
-                IComparerService comparer = null;
-                var seenDesign = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (KBObject current in design.Objects.GetAll() ?? Enumerable.Empty<KBObject>())
+                if (!_deltaCache.TryGet(cacheKey, indexStamp, out ChangedObjectsSnapshot snapshot))
                 {
-                    string identity = StableObjectIdentity(current);
-                    if (string.IsNullOrWhiteSpace(identity) || string.IsNullOrWhiteSpace(current?.Name))
-                    {
-                        designMetadataExcluded++;
-                        continue;
-                    }
-                    if (!seenDesign.Add(identity)) continue;
-
-                    string changeType;
-                    if (!baselineByIdentity.TryGetValue(identity, out var previous))
-                        changeType = "NEW";
-                    else if (!TryCompareContent(ref comparer, previous, current, out bool changed))
+                    FrozenObjectSnapshot frozenSnapshot = TryGetFrozenObjects(design, frozen);
+                    if (frozenSnapshot?.Objects == null)
                         return ChangedObjectsNotSupported();
-                    else if (changed)
-                        changeType = "CHANGED";
-                    else
-                        continue;
 
-                    changes.Add(DescribeChangedObject(current, changeType, identity));
+                    var baselineByIdentity = BuildObjectMap(frozenSnapshot.Objects, out int baselineMetadataExcluded);
+                    var changes = new List<ChangedObjectRecord>();
+                    int designMetadataExcluded = 0;
+                    IComparerService comparer = null;
+                    var seenDesign = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var parentPathCache = new Dictionary<Guid, string>();
+                    foreach (KBObject current in design.Objects.GetAll() ?? Enumerable.Empty<KBObject>())
+                    {
+                        string identity = StableObjectIdentity(current);
+                        if (string.IsNullOrWhiteSpace(identity) || string.IsNullOrWhiteSpace(current?.Name))
+                        {
+                            designMetadataExcluded++;
+                            continue;
+                        }
+                        if (!seenDesign.Add(identity)) continue;
+
+                        string changeType;
+                        if (!baselineByIdentity.TryGetValue(identity, out var previous))
+                            changeType = "NEW";
+                        else if (!TryCompareContent(ref comparer, previous, current, out bool changed))
+                            return ChangedObjectsNotSupported();
+                        else if (changed)
+                            changeType = "CHANGED";
+                        else
+                            continue;
+
+                        changes.Add(CaptureChangedObjectRecord(current, changeType, identity, parentPathCache));
+                    }
+
+                    snapshot = new ChangedObjectsSnapshot(
+                        SortChangedObjects(changes),
+                        baselineMetadataExcluded + designMetadataExcluded,
+                        frozenSnapshot.Source);
+                    _deltaCache.Set(cacheKey, indexStamp, snapshot);
                 }
 
-                changes = changes
-                    .OrderBy(item => item["name"]?.ToString() ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-                    .ThenBy(item => item["type"]?.ToString() ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-                    .ThenBy(item => item["guid"]?.ToString() ?? item["entityKey"]?.ToString() ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
-                int total = changes.Count;
-                var page = changes.Skip(offset).Take(limit).ToArray();
-                int nextOffset = offset + page.Length;
-                var result = new JObject
-                {
-                    ["fromVersion"] = frozen.Name,
-                    ["fromVersionFrozen"] = true,
-                    ["activeModel"] = "Design",
-                    ["changeDetection"] = "sdk:KBObject.LastUpdate(candidate)+IComparerService.AreEqualInContent",
-                    ["items"] = new JArray(page),
-                    ["offset"] = offset,
-                    ["limit"] = limit,
-                    ["returned"] = page.Length,
-                    ["total"] = total,
-                    ["hasMore"] = nextOffset < total,
-                    ["nextOffset"] = nextOffset < total ? nextOffset : (JToken)null,
-                    ["metadataExcluded"] = baselineMetadataExcluded + designMetadataExcluded,
-                    ["baselineSource"] = frozenSnapshot.Source,
-                    ["source"] = frozenSnapshot.Source
-                };
+                JObject result = BuildChangedObjectsPageResult(frozen.Name, snapshot, offset, limit);
                 return McpResponse.Ok(code: "ChangedObjectsListed", result: result);
             }
             catch (Exception ex)
@@ -473,23 +481,426 @@ namespace GxMcp.Worker.Services
             return result;
         }
 
-        private static JObject DescribeChangedObject(KBObject obj, string changeType, string identity)
+        internal sealed class ChangedObjectRecord
+        {
+            public ChangedObjectRecord(
+                string changeType,
+                string name,
+                string type,
+                string lastUpdate,
+                string identity,
+                string parentPath)
+            {
+                ChangeType = changeType ?? string.Empty;
+                Name = name ?? string.Empty;
+                Type = type;
+                LastUpdate = lastUpdate ?? string.Empty;
+                Identity = identity ?? string.Empty;
+                ParentPath = parentPath;
+                IsGuidIdentity = Identity.StartsWith("guid:", StringComparison.OrdinalIgnoreCase);
+                if (IsGuidIdentity)
+                    IdentityValue = Identity.Substring("guid:".Length);
+                else if (Identity.StartsWith("entityKey:", StringComparison.OrdinalIgnoreCase))
+                    IdentityValue = Identity.Substring("entityKey:".Length);
+                else
+                    IdentityValue = Identity;
+            }
+
+            public string ChangeType { get; }
+            public string Name { get; }
+            public string Type { get; }
+            public string LastUpdate { get; }
+            public string Identity { get; }
+            public string ParentPath { get; }
+            public bool IsGuidIdentity { get; }
+            public string IdentityValue { get; }
+        }
+
+        internal sealed class ChangedObjectsSnapshot
+        {
+            public ChangedObjectsSnapshot(ChangedObjectRecord[] items, int metadataExcluded, string baselineSource)
+            {
+                Items = items ?? Array.Empty<ChangedObjectRecord>();
+                MetadataExcluded = metadataExcluded;
+                BaselineSource = baselineSource;
+            }
+
+            public ChangedObjectRecord[] Items { get; }
+            public int MetadataExcluded { get; }
+            public string BaselineSource { get; }
+        }
+
+        internal readonly struct IndexStamp : IEquatable<IndexStamp>
+        {
+            public static readonly IndexStamp None = new IndexStamp(false, DateTime.MinValue, 0);
+
+            public IndexStamp(bool hasIndex, DateTime lastUpdated, long graphRevision)
+            {
+                HasIndex = hasIndex;
+                LastUpdated = lastUpdated;
+                GraphRevision = graphRevision;
+            }
+
+            public bool HasIndex { get; }
+            public DateTime LastUpdated { get; }
+            public long GraphRevision { get; }
+
+            public static IndexStamp FromIndex(SearchIndex index)
+            {
+                if (index == null) return None;
+                long revision = Interlocked.Read(ref index.GraphRevision);
+                return new IndexStamp(true, index.LastUpdated, revision);
+            }
+
+            public bool Equals(IndexStamp other)
+            {
+                return HasIndex == other.HasIndex
+                    && LastUpdated == other.LastUpdated
+                    && GraphRevision == other.GraphRevision;
+            }
+
+            public override bool Equals(object obj)
+            {
+                return obj is IndexStamp other && Equals(other);
+            }
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int hash = 17;
+                    hash = hash * 31 + HasIndex.GetHashCode();
+                    hash = hash * 31 + LastUpdated.GetHashCode();
+                    hash = hash * 31 + GraphRevision.GetHashCode();
+                    return hash;
+                }
+            }
+        }
+
+        internal sealed class ChangedObjectsCacheKey : IEquatable<ChangedObjectsCacheKey>
+        {
+            public ChangedObjectsCacheKey(
+                string kbLocation,
+                int designModelId,
+                Guid activeVersionGuid,
+                Guid frozenVersionGuid,
+                DateTime frozenLastUpdateUtc,
+                string frozenVersionName = null)
+            {
+                KbLocation = NormalizeKbLocation(kbLocation);
+                DesignModelId = designModelId;
+                ActiveVersionGuid = activeVersionGuid;
+                FrozenVersionGuid = frozenVersionGuid;
+                FrozenLastUpdateUtc = frozenLastUpdateUtc.Kind == DateTimeKind.Unspecified
+                    ? DateTime.SpecifyKind(frozenLastUpdateUtc, DateTimeKind.Utc)
+                    : frozenLastUpdateUtc.ToUniversalTime();
+                FrozenVersionName = (frozenVersionName ?? string.Empty).Trim();
+            }
+
+            public string KbLocation { get; }
+            public int DesignModelId { get; }
+            public Guid ActiveVersionGuid { get; }
+            public Guid FrozenVersionGuid { get; }
+            public DateTime FrozenLastUpdateUtc { get; }
+            public string FrozenVersionName { get; }
+
+            internal static string NormalizeKbLocation(string kbLocation)
+            {
+                if (string.IsNullOrWhiteSpace(kbLocation)) return string.Empty;
+                string trimmed = kbLocation.Trim();
+                try
+                {
+                    trimmed = Path.GetFullPath(trimmed);
+                }
+                catch { }
+                return trimmed.TrimEnd('\\', '/');
+            }
+
+            public bool Equals(ChangedObjectsCacheKey other)
+            {
+                if (ReferenceEquals(other, null)) return false;
+                if (ReferenceEquals(this, other)) return true;
+                return string.Equals(KbLocation, other.KbLocation, StringComparison.OrdinalIgnoreCase)
+                    && DesignModelId == other.DesignModelId
+                    && ActiveVersionGuid == other.ActiveVersionGuid
+                    && FrozenVersionGuid == other.FrozenVersionGuid
+                    && FrozenLastUpdateUtc == other.FrozenLastUpdateUtc
+                    && string.Equals(FrozenVersionName, other.FrozenVersionName, StringComparison.OrdinalIgnoreCase);
+            }
+
+            public override bool Equals(object obj)
+            {
+                return Equals(obj as ChangedObjectsCacheKey);
+            }
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int hash = 17;
+                    hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(KbLocation ?? string.Empty);
+                    hash = hash * 31 + DesignModelId.GetHashCode();
+                    hash = hash * 31 + ActiveVersionGuid.GetHashCode();
+                    hash = hash * 31 + FrozenVersionGuid.GetHashCode();
+                    hash = hash * 31 + FrozenLastUpdateUtc.GetHashCode();
+                    hash = hash * 31 + StringComparer.OrdinalIgnoreCase.GetHashCode(FrozenVersionName ?? string.Empty);
+                    return hash;
+                }
+            }
+        }
+
+        internal sealed class ChangedObjectsSnapshotCache
+        {
+            private sealed class Entry
+            {
+                public Entry(ChangedObjectsSnapshot snapshot, IndexStamp indexStamp, DateTime createdAtUtc)
+                {
+                    Snapshot = snapshot;
+                    IndexStamp = indexStamp;
+                    CreatedAtUtc = createdAtUtc;
+                    LastAccessedUtc = createdAtUtc;
+                }
+
+                public ChangedObjectsSnapshot Snapshot { get; }
+                public IndexStamp IndexStamp { get; }
+                public DateTime CreatedAtUtc { get; }
+                public DateTime LastAccessedUtc { get; set; }
+            }
+
+            private readonly object _gate = new object();
+            private readonly Dictionary<ChangedObjectsCacheKey, Entry> _entries = new Dictionary<ChangedObjectsCacheKey, Entry>();
+            private readonly int _maxEntries;
+            private readonly TimeSpan _ttl;
+            private readonly Func<DateTime> _utcNow;
+
+            public ChangedObjectsSnapshotCache(int maxEntries, TimeSpan ttl, Func<DateTime> utcNow = null)
+            {
+                _maxEntries = Math.Max(1, maxEntries);
+                _ttl = ttl > TimeSpan.Zero ? ttl : TimeSpan.Zero;
+                _utcNow = utcNow ?? (() => DateTime.UtcNow);
+            }
+
+            public int Count
+            {
+                get
+                {
+                    lock (_gate)
+                    {
+                        return _entries.Count;
+                    }
+                }
+            }
+
+            public bool TryGet(ChangedObjectsCacheKey key, IndexStamp currentStamp, out ChangedObjectsSnapshot snapshot)
+            {
+                snapshot = null;
+                if (key == null) return false;
+
+                lock (_gate)
+                {
+                    if (!_entries.TryGetValue(key, out Entry entry))
+                        return false;
+
+                    DateTime nowUtc = _utcNow();
+                    if (IsExpired(entry, nowUtc) || !entry.IndexStamp.Equals(currentStamp))
+                    {
+                        _entries.Remove(key);
+                        return false;
+                    }
+
+                    entry.LastAccessedUtc = nowUtc;
+                    snapshot = entry.Snapshot;
+                    return true;
+                }
+            }
+
+            public void Set(ChangedObjectsCacheKey key, IndexStamp indexStamp, ChangedObjectsSnapshot snapshot)
+            {
+                if (key == null || snapshot == null) return;
+
+                lock (_gate)
+                {
+                    DateTime nowUtc = _utcNow();
+                    PurgeExpiredLocked(nowUtc);
+
+                    if (!_entries.ContainsKey(key) && _entries.Count >= _maxEntries)
+                    {
+                        EvictLeastRecentlyUsedLocked();
+                    }
+
+                    _entries[key] = new Entry(snapshot, indexStamp, nowUtc);
+                }
+            }
+
+            public ChangedObjectsSnapshot GetOrAdd(
+                ChangedObjectsCacheKey key,
+                IndexStamp currentStamp,
+                Func<ChangedObjectsSnapshot> factory)
+            {
+                if (TryGet(key, currentStamp, out ChangedObjectsSnapshot cached))
+                    return cached;
+
+                ChangedObjectsSnapshot computed = factory();
+                if (computed != null)
+                    Set(key, currentStamp, computed);
+                return computed;
+            }
+
+            public void Clear()
+            {
+                lock (_gate)
+                {
+                    _entries.Clear();
+                }
+            }
+
+            private bool IsExpired(Entry entry, DateTime nowUtc)
+            {
+                return nowUtc - entry.CreatedAtUtc >= _ttl;
+            }
+
+            private void PurgeExpiredLocked(DateTime nowUtc)
+            {
+                List<ChangedObjectsCacheKey> expired = null;
+                foreach (var kv in _entries)
+                {
+                    if (IsExpired(kv.Value, nowUtc))
+                    {
+                        expired = expired ?? new List<ChangedObjectsCacheKey>();
+                        expired.Add(kv.Key);
+                    }
+                }
+                if (expired == null) return;
+                foreach (var key in expired)
+                {
+                    _entries.Remove(key);
+                }
+            }
+
+            private void EvictLeastRecentlyUsedLocked()
+            {
+                ChangedObjectsCacheKey oldestKey = null;
+                DateTime oldestAccess = DateTime.MaxValue;
+                foreach (var kv in _entries)
+                {
+                    if (kv.Value.LastAccessedUtc < oldestAccess)
+                    {
+                        oldestAccess = kv.Value.LastAccessedUtc;
+                        oldestKey = kv.Key;
+                    }
+                }
+                if (oldestKey != null)
+                {
+                    _entries.Remove(oldestKey);
+                }
+            }
+        }
+
+        private IndexStamp CaptureIndexStamp()
+        {
+            try
+            {
+                SearchIndex index = _kb?.GetIndexCache()?.GetIndex();
+                return IndexStamp.FromIndex(index);
+            }
+            catch
+            {
+                return IndexStamp.None;
+            }
+        }
+
+        private static ChangedObjectsCacheKey BuildChangedObjectsCacheKey(KnowledgeBase kbase, KBModel design, KBVersion frozen)
+        {
+            string kbLocation = SdkReflection.Safe(() => kbase.Location);
+            int designModelId = SdkReflection.Safe(() => design.Id);
+            KBVersion active = SafeGetActive(kbase);
+            Guid activeGuid = SdkReflection.Safe(() => active != null ? active.Guid : Guid.Empty);
+            Guid frozenGuid = SdkReflection.Safe(() => frozen != null ? frozen.Guid : Guid.Empty);
+            DateTime frozenLastUpdate = SdkReflection.Safe(() => frozen != null ? frozen.LastUpdate : DateTime.MinValue).ToUniversalTime();
+            string frozenName = SdkReflection.Safe(() => frozen?.Name);
+            return new ChangedObjectsCacheKey(kbLocation, designModelId, activeGuid, frozenGuid, frozenLastUpdate, frozenName);
+        }
+
+        private static ChangedObjectRecord CaptureChangedObjectRecord(
+            KBObject obj,
+            string changeType,
+            string identity,
+            Dictionary<Guid, string> parentPathCache)
+        {
+            return new ChangedObjectRecord(
+                changeType: changeType,
+                name: obj.Name,
+                type: SdkReflection.Safe(() => obj.TypeDescriptor?.Name),
+                lastUpdate: SdkReflection.Safe(() => obj.LastUpdate).ToUniversalTime().ToString("o"),
+                identity: identity,
+                parentPath: ParentPath(obj, parentPathCache));
+        }
+
+        internal static ChangedObjectRecord[] SortChangedObjects(IEnumerable<ChangedObjectRecord> records)
+        {
+            if (records == null) return Array.Empty<ChangedObjectRecord>();
+            return records
+                .OrderBy(item => item.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(item => item.Type ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(item => item.IdentityValue ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+
+        internal static JObject ToChangedObjectJson(ChangedObjectRecord record)
         {
             var result = new JObject
             {
-                ["changeType"] = changeType,
-                ["name"] = obj.Name,
-                ["type"] = SdkReflection.Safe(() => obj.TypeDescriptor?.Name),
-                ["lastUpdate"] = SdkReflection.Safe(() => obj.LastUpdate).ToUniversalTime().ToString("o"),
-                ["identitySource"] = identity.StartsWith("guid:", StringComparison.OrdinalIgnoreCase) ? "guid" : "entityKey"
+                ["changeType"] = record.ChangeType,
+                ["name"] = record.Name,
+                ["type"] = record.Type,
+                ["lastUpdate"] = record.LastUpdate,
+                ["identitySource"] = record.IsGuidIdentity ? "guid" : "entityKey"
             };
-            if (identity.StartsWith("guid:", StringComparison.OrdinalIgnoreCase))
-                result["guid"] = identity.Substring("guid:".Length);
+            if (record.IsGuidIdentity)
+                result["guid"] = record.IdentityValue;
             else
-                result["entityKey"] = identity.Substring("entityKey:".Length);
-            string parentPath = ParentPath(obj);
-            if (!string.IsNullOrWhiteSpace(parentPath)) result["parentPath"] = parentPath;
+                result["entityKey"] = record.IdentityValue;
+            if (!string.IsNullOrWhiteSpace(record.ParentPath))
+                result["parentPath"] = record.ParentPath;
             return result;
+        }
+
+        internal static JObject BuildChangedObjectsPageResult(
+            string fromVersionName,
+            ChangedObjectsSnapshot snapshot,
+            int offset,
+            int limit,
+            Action<ChangedObjectRecord> onProject = null)
+        {
+            ChangedObjectRecord[] items = snapshot?.Items ?? Array.Empty<ChangedObjectRecord>();
+            int total = items.Length;
+            int start = Math.Min(offset, total);
+            int count = Math.Min(limit, total - start);
+            var page = new JArray();
+            for (int i = 0; i < count; i++)
+            {
+                ChangedObjectRecord record = items[start + i];
+                onProject?.Invoke(record);
+                page.Add(ToChangedObjectJson(record));
+            }
+            int nextOffset = offset + count;
+            return new JObject
+            {
+                ["fromVersion"] = fromVersionName,
+                ["fromVersionFrozen"] = true,
+                ["activeModel"] = "Design",
+                ["changeDetection"] = "sdk:KBObject.LastUpdate(candidate)+IComparerService.AreEqualInContent",
+                ["items"] = page,
+                ["offset"] = offset,
+                ["limit"] = limit,
+                ["returned"] = count,
+                ["total"] = total,
+                ["hasMore"] = nextOffset < total,
+                ["nextOffset"] = nextOffset < total ? nextOffset : (JToken)null,
+                ["metadataExcluded"] = snapshot?.MetadataExcluded ?? 0,
+                ["baselineSource"] = snapshot?.BaselineSource,
+                ["source"] = snapshot?.BaselineSource
+            };
         }
 
         private static string StableObjectIdentity(KBObject obj)
@@ -544,23 +955,82 @@ namespace GxMcp.Worker.Services
             }
         }
 
-        private static string ParentPath(KBObject obj)
+        private static string ParentPath(KBObject obj, Dictionary<Guid, string> parentPathCache = null)
         {
-            var names = new List<string>();
-            var seen = new HashSet<Guid>();
+            KBObject startParent;
             try
             {
-                object parent = obj?.Parent;
-                while (parent is KBObject parentObject)
+                startParent = obj?.Parent as KBObject;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+
+            return ResolveParentPath(
+                startParent,
+                parent => parent.Guid,
+                parent => parent.Name,
+                parent => parent.Parent as KBObject,
+                parentPathCache);
+        }
+
+        internal static string ResolveParentPath<TNode>(
+            TNode startParent,
+            Func<TNode, Guid> getGuid,
+            Func<TNode, string> getName,
+            Func<TNode, TNode> getParent,
+            Dictionary<Guid, string> parentPathCache)
+            where TNode : class
+        {
+            if (startParent == null) return string.Empty;
+
+            var chain = new List<KeyValuePair<Guid, string>>();
+            var seen = new HashSet<Guid>();
+            string cachedPrefix = string.Empty;
+            bool canCache = parentPathCache != null;
+
+            try
+            {
+                TNode current = startParent;
+                while (current != null)
                 {
-                    if (parentObject.Guid != Guid.Empty && !seen.Add(parentObject.Guid)) break;
-                    if (!string.IsNullOrWhiteSpace(parentObject.Name)) names.Add(parentObject.Name);
-                    parent = parentObject.Parent;
+                    Guid guid = getGuid(current);
+                    if (guid != Guid.Empty && parentPathCache != null && parentPathCache.TryGetValue(guid, out string hit))
+                    {
+                        cachedPrefix = hit ?? string.Empty;
+                        break;
+                    }
+                    if (guid != Guid.Empty && !seen.Add(guid))
+                    {
+                        canCache = false;
+                        break;
+                    }
+                    string name = getName(current);
+                    chain.Add(new KeyValuePair<Guid, string>(guid, name));
+                    current = getParent(current);
                 }
             }
-            catch { }
-            names.Reverse();
-            return string.Join("/", names);
+            catch
+            {
+                canCache = false;
+            }
+
+            string path = cachedPrefix;
+            for (int i = chain.Count - 1; i >= 0; i--)
+            {
+                string segment = chain[i].Value;
+                if (!string.IsNullOrWhiteSpace(segment))
+                {
+                    path = string.IsNullOrEmpty(path) ? segment : path + "/" + segment;
+                }
+                Guid guid = chain[i].Key;
+                if (canCache && guid != Guid.Empty)
+                {
+                    parentPathCache[guid] = path;
+                }
+            }
+            return path;
         }
 
         private static string ChangedObjectsNotSupported()
