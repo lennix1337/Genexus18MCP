@@ -40,12 +40,12 @@ namespace GxMcp.Worker.Services
         internal static Func<string> InjectedVerificationFailure { get; set; }
 
         private readonly ObjectService _objectService;
-        private readonly WriteService _writeService;
+        private readonly ControlWebFormTransaction _transaction;
 
         internal ControlParametersService(ObjectService objectService, WriteService writeService)
         {
             _objectService = objectService;
-            _writeService = writeService;
+            _transaction = new ControlWebFormTransaction(objectService, writeService);
         }
 
         internal static bool IsParametersProperty(string propertyName)
@@ -210,7 +210,48 @@ namespace GxMcp.Worker.Services
                     return McpResponse.Ok(target: target, code: "ControlParametersDryRun", result: result);
                 }
 
-                return Apply(target, control, typeFilter, context, newXml, newTokens, resolved, changes, result);
+                return _transaction.Apply(target, typeFilter, context, newXml, result, new ControlWebFormTransaction.Options
+                {
+                    PropertyName = PropertyName,
+                    LogTag = "[ControlParameters]",
+                    Noun = "parameters",
+                    UnreadableWriteSubject = "the control's parameters",
+                    SnapshotFailedCode = "ControlParametersSnapshotFailed",
+                    WriteFailedCode = "ControlParametersWriteFailed",
+                    VerificationFailedCode = "ControlParametersVerificationFailed",
+                    AppliedCode = "ControlParametersApplied",
+                    InjectedVerificationFailure = InjectedVerificationFailure,
+                    EnrichPipelineFailure = write =>
+                    {
+                        write["parameterEdit"] = new JObject
+                        {
+                            ["control"] = DescribeControl(context.Control),
+                            ["requestedExpressions"] = new JArray(resolved),
+                            ["beforeExpressions"] = new JArray(context.BeforeExpressions)
+                        };
+                    },
+                    ReadFresh = () =>
+                    {
+                        var fresh = ReadBack(target, control, typeFilter, out string readBackFailure);
+                        if (fresh == null)
+                            return new ControlWebFormTransaction.FreshReadResult(null, null,
+                                "The saved parameters could not be read back from a fresh instance of the object" + (readBackFailure == null ? "." : ": " + readBackFailure));
+                        return new ControlWebFormTransaction.FreshReadResult(fresh, fresh.Object, null);
+                    },
+                    VerifyPersistedValue = fresh =>
+                        SameStoredTokens(fresh.StoredTokens, newTokens) || SameExpressions(fresh.BeforeExpressions, resolved)
+                            ? null
+                            : "The saved parameters differ from the requested list (persisted: " + ParameterListText.Join(fresh.BeforeExpressions) + ").",
+                    DescribeLayoutDifference = (beforeXml, afterXml, isTarget) =>
+                        DescribeLayoutDifference(beforeXml, afterXml, isTarget: isTarget),
+                    EnrichSuccessResult = (receipt, fresh, snapshot) =>
+                    {
+                        receipt["expressions"] = new JArray(fresh.BeforeExpressions);
+                        receipt["parameterCount"] = fresh.BeforeExpressions.Count;
+                        receipt["preservedParts"] = snapshot.PreservedParts;
+                        receipt["details"] = "Parameters updated; read back from a fresh instance and compared with the request.";
+                    }
+                });
             }
             catch (Exception ex)
             {
@@ -222,94 +263,6 @@ namespace GxMcp.Worker.Services
             }
         }
 
-        private string Apply(string target, string control, string typeFilter, ControlContext before, string newXml,
-            string newTokens, List<string> expected, JArray changes, JObject result)
-        {
-            ObjectMoveSnapshot snapshot;
-            try { snapshot = ObjectMoveSnapshot.Capture(before.Object); }
-            catch (Exception ex)
-            {
-                return McpResponse.Err(code: "ControlParametersSnapshotFailed", target: target,
-                    message: "The complete object could not be captured before editing, so nothing was written: " + ex.Message,
-                    extra: new JObject { ["persisted"] = false });
-            }
-
-            string raw = _writeService.WriteObject(
-                target, "WebForm", newXml, typeFilter,
-                autoValidate: true, preferFastSourceSave: false, autoInjectVariables: false, dryRun: false,
-                explicitBase64: false, strictVerify: true, rollbackOnFailure: true, forceWrite: false,
-                baseVersion: before.CurrentVersion);
-
-            if (!TryParseWriteResponse(raw, out JObject write, out string unreadable))
-            {
-                Logger.Error("[ControlParameters] the write pipeline answered something that is not JSON: " + unreadable);
-                return McpResponse.Err(code: "ControlParametersWriteFailed", target: target,
-                    message: "The write pipeline's answer could not be read, so the control's parameters may or may not be persisted: " + unreadable,
-                    hint: "Read the control's parameters again to see what is persisted before retrying.",
-                    extra: new JObject { ["persistenceStateKnown"] = false });
-            }
-
-            bool pipelineOk = string.Equals(write["status"]?.ToString(), "ok", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(write["status"]?.ToString(), "success", StringComparison.OrdinalIgnoreCase);
-            if (!pipelineOk)
-            {
-                write["property"] = PropertyName;
-                write["parameterEdit"] = new JObject
-                {
-                    ["control"] = DescribeControl(before.Control),
-                    ["requestedExpressions"] = new JArray(expected),
-                    ["beforeExpressions"] = new JArray(before.BeforeExpressions)
-                };
-                return write.ToString(Newtonsoft.Json.Formatting.None);
-            }
-
-            string injected = InjectedVerificationFailure?.Invoke();
-            if (injected != null) return RollBack(target, typeFilter, before, snapshot, injected);
-
-            // The pipeline's own check compares the form; this one reads the control back from a
-            // fresh instance of the object and compares the parameter list itself.
-            var fresh = ReadBack(target, control, typeFilter, out string readBackFailure);
-            if (fresh == null)
-                return RollBack(target, typeFilter, before, snapshot,
-                    "The saved parameters could not be read back from a fresh instance of the object" + (readBackFailure == null ? "." : ": " + readBackFailure));
-
-            // The token list is the engine's deterministic output for the requested text, so the
-            // persisted tokens are compared first; the rendered expressions are the fallback for an
-            // SDK that respells the token XML on save.
-            if (!SameStoredTokens(fresh.StoredTokens, newTokens) && !SameExpressions(fresh.BeforeExpressions, expected))
-                return RollBack(target, typeFilter, before, snapshot,
-                    "The saved parameters differ from the requested list (persisted: " + ParameterListText.Join(fresh.BeforeExpressions) + ").");
-
-            var freshObject = fresh.Object;
-            var otherParts = snapshot.CompareParts(freshObject, "WebForm");
-            if (!otherParts.Equal)
-                return RollBack(target, typeFilter, before, snapshot,
-                    "The save changed another part of the object (" + string.Join(", ", otherParts.ChangedPartKeys ?? new string[0]) + ").");
-
-            string layoutDifference = DescribeLayoutDifference(before.CurrentXml, fresh.CurrentXml, isTarget: MatchControlElement(before.Control));
-            if (layoutDifference != null)
-                return RollBack(target, typeFilter, before, snapshot,
-                    "The save changed something other than the control's parameters: " + layoutDifference);
-
-            PropertyService.InvalidatePropertyCache(before.Object);
-            PropertyService.InvalidatePropertyCache(freshObject);
-
-            result["persisted"] = true;
-            result["sdkSaveCompleted"] = true;
-            result["reReadConfirmed"] = true;
-            result["verified"] = true;
-            result["expressions"] = new JArray(fresh.BeforeExpressions);
-            result["parameterCount"] = fresh.BeforeExpressions.Count;
-            result["versionToken"] = fresh.CurrentVersion;
-            result["previousVersion"] = before.CurrentVersion;
-            result["layoutPreserved"] = true;
-            result["otherPartsPreserved"] = true;
-            result["preservedParts"] = snapshot.PreservedParts;
-            result["details"] = "Parameters updated; read back from a fresh instance and compared with the request.";
-            var ok = JObject.Parse(McpResponse.Ok(target: target, code: "ControlParametersApplied", result: result));
-            return ok.ToString(Newtonsoft.Json.Formatting.None);
-        }
-
         /// <summary>The write pipeline's envelope as JSON; false, with the parse failure, when it is not JSON.</summary>
         internal static bool TryParseWriteResponse(string raw, out JObject write, out string failure)
         {
@@ -318,62 +271,6 @@ namespace GxMcp.Worker.Services
             try { write = JObject.Parse(raw ?? string.Empty); }
             catch (JsonReaderException ex) { failure = ex.Message; }
             return write != null;
-        }
-
-        // ------------------------------------------------------------ rollback
-
-        // The pipeline accepted the write but the control-level check did not: put the form back
-        // as it was, then prove with a fresh read that it IS back. Whatever cannot be proven is
-        // said so; "rolled back" is never asserted without that read.
-        private string RollBack(string target, string typeFilter, ControlContext before, ObjectMoveSnapshot snapshot, string reason)
-        {
-            bool attempted = false, restored = false, verified = false;
-            string rollbackNote = null;
-            try
-            {
-                attempted = true;
-                string raw = _writeService.WriteObject(
-                    target, "WebForm", before.CurrentXml, typeFilter,
-                    autoValidate: true, preferFastSourceSave: false, autoInjectVariables: false, dryRun: false,
-                    explicitBase64: false, strictVerify: true, rollbackOnFailure: false, forceWrite: false);
-                var restoreResponse = JObject.Parse(raw);
-                restored = string.Equals(restoreResponse["status"]?.ToString(), "ok", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(restoreResponse["status"]?.ToString(), "success", StringComparison.OrdinalIgnoreCase);
-                if (!restored) rollbackNote = restoreResponse["error"]?["message"]?.ToString() ?? restoreResponse["message"]?.ToString();
-
-                var current = _objectService.ReadObjectSourceForVerification(target, "WebForm", typeFilter);
-                var currentJson = JObject.Parse(current);
-                string currentXml = currentJson["source"]?.ToString();
-                var fresh = _objectService.FindObjectFreshByIdentity(before.Object);
-                verified = restored && currentXml != null
-                    && DescribeLayoutDifference(before.CurrentXml, currentXml, includeTarget: true) == null
-                    && fresh != null && snapshot.Compare(fresh).Equal;
-            }
-            catch (Exception ex)
-            {
-                rollbackNote = ex.Message;
-            }
-
-            PropertyService.InvalidatePropertyCache(before.Object);
-
-            return McpResponse.Err(
-                code: "ControlParametersVerificationFailed", target: target,
-                message: reason + (verified
-                    ? " The complete object was restored and verified by a fresh read."
-                    : " The restore could not be verified: read the control again before deciding on another edit."),
-                hint: verified ? "Nothing changed; correct the request and retry." : "Do not retry automatically; read the control's parameters and the WebForm first.",
-                extra: new JObject
-                {
-                    ["persisted"] = !verified,
-                    ["persistenceStateKnown"] = verified,
-                    ["rollback"] = new JObject
-                    {
-                        ["attempted"] = attempted,
-                        ["restored"] = restored,
-                        ["verified"] = verified,
-                        ["note"] = rollbackNote
-                    }
-                });
         }
 
         // -------------------------------------------------------------- context

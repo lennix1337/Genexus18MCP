@@ -84,6 +84,7 @@ for the complete check matrix and evidence rules. Start with the narrowest
 behavior test; an authorized release uses the canonical preflight described in
 [`docs/release_protocol.md`](docs/release_protocol.md), not repeated manual suites.
 Run `.\build.ps1` **last** to preserve the published Worker/x86 fingerprint.
+Run `dotnet build src/GxMcp.Gateway.Tests/GxMcp.Gateway.Tests.csproj -c Release --nologo` and `dotnet build src/GxMcp.Benchmarks/GxMcp.Benchmarks.csproj -c Release --nologo` for local `Release` warning-as-error and benchmark compilation validation.
 Run `pwsh -NoProfile -File scripts/tests/run-release-script-tests.ps1` for local PowerShell release, CI, and offline KB-guard script tests.
 Run `npm --prefix src/nexus-ide run lint` for local Nexus IDE ESLint validation (zero warnings enforced).
 Run `npm --prefix src/nexus-ide run package` followed by `NEXUS_VSIX=src/nexus-ide/nexus-ide-<version>.vsix node --test scripts/nexus-package.test.js` (in `pwsh`: `$env:NEXUS_VSIX = 'src/nexus-ide/nexus-ide-<version>.vsix'; node --test scripts/nexus-package.test.js`) for local Nexus IDE VSIX content verification.
