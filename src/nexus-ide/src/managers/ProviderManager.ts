@@ -33,6 +33,7 @@ export class ProviderManager {
   public historyProvider: any;
   public autoFixPreviewProvider: AiAutoFixPreviewProvider;
   public referenceProvider: GxReferenceProvider;
+  public codeLensProvider: GxCodeLensProvider;
   public callHierarchyProvider: GxCallHierarchyProvider;
   public inlayHintsProvider: GxInlayHintsProvider;
   public semanticTokensProvider: GxSemanticTokensProvider;
@@ -49,6 +50,7 @@ export class ProviderManager {
       this.provider,
       this.navigationErrorNotifier,
     );
+    this.codeLensProvider = new GxCodeLensProvider(this.provider);
     this.callHierarchyProvider = new GxCallHierarchyProvider(
       this.provider,
       undefined,
@@ -126,8 +128,9 @@ export class ProviderManager {
       ),
       vscode.languages.registerCodeLensProvider(
         "genexus",
-        new GxCodeLensProvider(this.provider),
+        this.codeLensProvider,
       ),
+      this.codeLensProvider,
       vscode.languages.registerReferenceProvider(
         "genexus",
         this.referenceProvider,
