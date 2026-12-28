@@ -1646,7 +1646,8 @@ namespace GxMcp.Gateway
 
         private static JObject BuildStartupFailureHealth(string alias, WorkerStartupFailure failure)
         {
-            bool sdkFailure = SdkDiagnosticClassifier.IsFatalCode(failure.Code);
+            bool sdkFailure = SdkDiagnosticClassifier.IsFatalCode(failure.Code)
+                || SdkDiagnosticClassifier.IsFatalDiagnostic(failure.Diagnostic);
             var health = new JObject
             {
                 ["status"] = sdkFailure ? "sdk_incompatible" : "startup_failed",

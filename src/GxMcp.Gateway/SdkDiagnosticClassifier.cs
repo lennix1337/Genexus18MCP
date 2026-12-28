@@ -38,6 +38,13 @@ namespace GxMcp.Gateway
             "GXMCP_SDK_FINGERPRINT_DRIFT"
         };
 
+        // Drift is informational, except for the file the Worker could not trust: that line refuses startup.
+        private const string RefusedDriftMarker = "authenticode=failed";
+
+        private static bool IsRefusedDrift(string? diagnostic)
+            => diagnostic != null && diagnostic.Contains(RefusedDriftMarker, StringComparison.OrdinalIgnoreCase)
+                && ExtractCodes(diagnostic).Contains("GXMCP_SDK_FINGERPRINT_DRIFT", StringComparer.OrdinalIgnoreCase);
+
         /// <summary>
         /// Extracts every GXMCP_SDK_ token that appears in the diagnostic, in order,
         /// scanning by position so tokens embedded in single-line payloads are found.
@@ -71,7 +78,8 @@ namespace GxMcp.Gateway
             var codes = ExtractCodes(diagnostic);
             if (codes.Count == 0) return NonSdkCode;
             string? fatal = codes.FirstOrDefault(IsFatalCode);
-            return fatal ?? codes[0];
+            if (fatal != null) return fatal;
+            return IsRefusedDrift(diagnostic) ? "GXMCP_SDK_FINGERPRINT_DRIFT" : codes[0];
         }
 
         public static bool IsFatalCode(string? code)
@@ -92,11 +100,11 @@ namespace GxMcp.Gateway
         public static bool IsInformationalDiagnostic(string? diagnostic)
         {
             var codes = ExtractCodes(diagnostic);
-            return codes.Count > 0 && codes.All(IsInformationalCode);
+            return codes.Count > 0 && codes.All(IsInformationalCode) && !IsRefusedDrift(diagnostic);
         }
 
         /// <summary>True when any SDK code in the diagnostic is fatal (fail closed).</summary>
         public static bool IsFatalDiagnostic(string? diagnostic)
-            => ExtractCodes(diagnostic).Any(IsFatalCode);
+            => ExtractCodes(diagnostic).Any(IsFatalCode) || IsRefusedDrift(diagnostic);
     }
 }

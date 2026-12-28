@@ -58,7 +58,7 @@ The build target runs `scripts/validate-gx-sdk.ps1` before resolving references.
 
 - `authenticode=unsigned`: the file has no Authenticode signature, but its strong name carries a GeneXus public key token and verifies. GeneXus ships its assemblies this way, so another build is a diagnostic only and the Worker starts.
 - `authenticode=verified`: a valid GeneXus/Artech signature. The Worker starts.
-- `authenticode=failed`: a signature is invalid or belongs to another publisher, or an unsigned file has no valid GeneXus strong name. The Worker refuses to start.
+- `authenticode=failed`: a signature is invalid or belongs to another publisher, or an unsigned file has no valid GeneXus strong name. The Worker refuses to start, and the Gateway and `genexus_doctor` report `GXMCP_SDK_FINGERPRINT_DRIFT` with the path.
 
 The Gateway also starts the Worker only on a configured installation root, and UNC paths are refused.
 
