@@ -355,7 +355,8 @@ namespace GxMcp.Worker
         }
 
         // Public key tokens of the assemblies listed in the SDK manifests (GeneXus 16, 17 and 18).
-        private static readonly string[] GeneXusPublicKeyTokens = { "6f5bf81c27b6b8aa", "345cfb9b3a335f14" };
+        // 560b7a861f66753b signs GeneXus.TeamDevClient.Architecture.BL.dll in some GeneXus 18 builds.
+        private static readonly string[] GeneXusPublicKeyTokens = { "6f5bf81c27b6b8aa", "345cfb9b3a335f14", "560b7a861f66753b" };
 
         private static bool HasGeneXusStrongName(string filePath)
         {
