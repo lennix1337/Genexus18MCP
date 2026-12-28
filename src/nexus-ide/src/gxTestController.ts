@@ -9,6 +9,7 @@ import { Logger } from "./utils/Logger";
 import { formatMcpErrorMessage } from "./utils/McpErrorFormatter";
 import { BackendManager } from "./managers/BackendManager";
 import { isAbortError, toAbortSignal } from "./utils/cancellation";
+import { runBoundedTasks } from "./utils/boundedConcurrency";
 
 export const GX_TEST_CONTROLLER_ID = "nexus-ide.gxtest";
 export const GX_TEST_CONTROLLER_LABEL = "GeneXus GXtest";
@@ -521,30 +522,22 @@ export class GxTestController implements vscode.Disposable {
     }
 
     const outcomes: Array<SingleTypeDiscoveryOutcome | undefined> = new Array(testTypes.length);
-    const workerCount = Math.min(DEFAULT_TYPED_QUERY_CONCURRENCY, testTypes.length);
-    let nextIndex = 0;
     let cancelled = false;
 
-    const worker = async (): Promise<void> => {
-      while (!cancelled && !token?.isCancellationRequested) {
-        const index = nextIndex++;
-        if (index >= testTypes.length) {
-          return;
-        }
-
-        const typeFilter = testTypes[index];
+    await runBoundedTasks(
+      testTypes,
+      DEFAULT_TYPED_QUERY_CONCURRENCY,
+      async (typeFilter, index) => {
         const outcome = await this.discoverTestType(typeFilter, token);
         outcomes[index] = outcome;
         if (outcome.status === "cancelled") {
           cancelled = true;
-          return;
         }
-      }
-    };
-
-    if (workerCount > 0) {
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
-    }
+      },
+      {
+        shouldStop: () => cancelled || Boolean(token?.isCancellationRequested),
+      },
+    );
 
     if (cancelled || token?.isCancellationRequested) {
       return {
