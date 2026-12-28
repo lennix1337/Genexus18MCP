@@ -180,7 +180,7 @@ namespace GxMcp.Gateway
             // must not consult a change signal. The genexus_read branch below uses
             // RefreshIfChanged() instead; the asymmetry is deliberate, do not unify.
             if (isMutating && !IsMutationPreview(tArgs))
-                _mutationRecovery.Refresh();
+                await _mutationRecovery.RefreshAsync();
             if (isMutating
                 && !IsMutationPreview(tArgs)
                 && !_mutationRecovery.IsHealthy)

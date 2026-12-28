@@ -465,14 +465,19 @@ namespace GxMcp.Worker.Tests
         public void Wiring_TheWriteGoesThroughTheVersionCheckedRollbackPipeline()
         {
             string service = Source("Services", "ControlConditionsService.cs");
+            string transaction = Source("Services", "ControlWebFormTransaction.cs");
 
-            Assert.Contains("rollbackOnFailure: true", service);
-            Assert.Contains("baseVersion: before.CurrentVersion", service);
-            Assert.Contains("strictVerify: true", service);
-            Assert.DoesNotContain("forceWrite: true", service);
-            Assert.Contains("ObjectMoveSnapshot.Capture(", service);
+            Assert.Contains("new ControlWebFormTransaction(objectService, writeService)", service);
+            Assert.Contains("_transaction.Apply(", service);
             Assert.Contains("ValidateProspectiveLayout(", service);
-            Assert.True(System.Text.RegularExpressions.Regex.Matches(service, @"PropertyService\.InvalidatePropertyCache\(").Count >= 2);
+            Assert.DoesNotContain("forceWrite: true", service);
+
+            Assert.Contains("rollbackOnFailure: true", transaction);
+            Assert.Contains("baseVersion: before.CurrentVersion", transaction);
+            Assert.Contains("strictVerify: true", transaction);
+            Assert.DoesNotContain("forceWrite: true", transaction);
+            Assert.Contains("ObjectMoveSnapshot.Capture(", transaction);
+            Assert.True(System.Text.RegularExpressions.Regex.Matches(transaction, @"PropertyService\.InvalidatePropertyCache\(").Count >= 3);
         }
 
         [Fact]

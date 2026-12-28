@@ -137,7 +137,7 @@ namespace GxMcp.Gateway
                     return cached!;
                 if (_journal != null)
                 {
-                    switch (BeginJournal(kbPath, tool, key, payloadHash, evidence))
+                    switch (await BeginJournalAsync(kbPath, tool, key, payloadHash, evidence).ConfigureAwait(false))
                     {
                         case MutationOperationJournal.BeginResult.Conflict:
                             throw new IdempotencyConflictException(
@@ -159,7 +159,7 @@ namespace GxMcp.Gateway
                 {
                     var result = await factory().ConfigureAwait(false);
                     Put(kbPath, tool, key, payloadHash, result);
-                    CompleteJournal(kbPath, tool, key, payloadHash);
+                    await CompleteJournalAsync(kbPath, tool, key, payloadHash).ConfigureAwait(false);
                     return result;
                 }
                 catch (ErrorNotCacheable ex)
@@ -167,7 +167,7 @@ namespace GxMcp.Gateway
                     // An error response is not necessarily a known failure:
                     // unknown execution outcomes must retain the retry fence.
                     if (!ex.MutationOutcomeUnknown)
-                        FailJournal(kbPath, tool, key, payloadHash);
+                        await FailJournalAsync(kbPath, tool, key, payloadHash).ConfigureAwait(false);
                     return ex.Result;
                 }
                 catch (Exception ex) when (PreDispatchFailureClassifier.Is(ex))
@@ -179,7 +179,7 @@ namespace GxMcp.Gateway
                     // PreDispatchFailureClassifier: a failure raised AFTER dispatch
                     // deliberately keeps the fence, because "may have committed" is
                     // then the truth.
-                    FailJournal(kbPath, tool, key, payloadHash);
+                    await FailJournalAsync(kbPath, tool, key, payloadHash).ConfigureAwait(false);
                     // The caller still sees the original failure. This branch only
                     // corrects the durable journal state, never the response.
                     throw;
@@ -208,24 +208,26 @@ namespace GxMcp.Gateway
             MutationOperationEvidence? evidence = null)
             => GetOrCompute(ScopedIdentity(stateScopeId, kbId, generation), tool, key, payloadHash, factory, evidence);
 
-        private MutationOperationJournal.BeginResult BeginJournal(string kbPath, string tool, string key,
+        private Task<MutationOperationJournal.BeginResult> BeginJournalAsync(string kbPath, string tool, string key,
             string payloadHash, MutationOperationEvidence? evidence)
             => _owner.HasValue
-                ? _journal!.Begin(_owner.Value, tool, key, payloadHash, evidence)
-                : _journal!.Begin(kbPath, tool, key, payloadHash, evidence);
+                ? _journal!.BeginAsync(_owner.Value, tool, key, payloadHash, evidence)
+                : _journal!.BeginAsync(kbPath, tool, key, payloadHash, evidence);
 
-        private void CompleteJournal(string kbPath, string tool, string key, string payloadHash)
+        private Task CompleteJournalAsync(string kbPath, string tool, string key, string payloadHash)
         {
-            if (_journal == null) return;
-            if (_owner.HasValue) _journal.Complete(_owner.Value, tool, key, payloadHash);
-            else _journal.Complete(kbPath, tool, key, payloadHash);
+            if (_journal == null) return Task.CompletedTask;
+            return _owner.HasValue
+                ? _journal.CompleteAsync(_owner.Value, tool, key, payloadHash)
+                : _journal.CompleteAsync(kbPath, tool, key, payloadHash);
         }
 
-        private void FailJournal(string kbPath, string tool, string key, string payloadHash)
+        private Task FailJournalAsync(string kbPath, string tool, string key, string payloadHash)
         {
-            if (_journal == null) return;
-            if (_owner.HasValue) _journal.Fail(_owner.Value, tool, key, payloadHash);
-            else _journal.Fail(kbPath, tool, key, payloadHash);
+            if (_journal == null) return Task.CompletedTask;
+            return _owner.HasValue
+                ? _journal.FailAsync(_owner.Value, tool, key, payloadHash)
+                : _journal.FailAsync(kbPath, tool, key, payloadHash);
         }
 
         private static string ScopedIdentity(StateScopeId stateScopeId, string kbId, long generation)

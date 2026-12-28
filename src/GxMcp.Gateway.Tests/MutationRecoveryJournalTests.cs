@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -169,6 +170,43 @@ namespace GxMcp.Gateway.Tests
 
             Assert.True(registry.ConfirmRead("kb", "Beta", "Source"));
             Assert.Equal(0, registry.Count);
+        }
+
+        [Fact]
+        public async Task RefreshAsyncSkipsFullParseWhenUnchangedAndReloadsOnPeerEdit()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "gx-recovery-stamp-" + Guid.NewGuid().ToString("N"));
+            string path = Path.Combine(root, "recovery.json");
+            try
+            {
+                Directory.CreateDirectory(root);
+                var seeder = new MutationRecoveryRegistry(path);
+                seeder.RequireRead("kb", "SeedObject", "Source", "seed-op");
+
+                var instance = new MutationRecoveryRegistry(path);
+                Assert.True(instance.IsHealthy);
+                Assert.Equal(1, instance.FullReloadCount);
+
+                // Consecutive RefreshAsync calls on an unchanged healthy journal
+                // take the cross-process lease but skip ReadJournal JSON parsing.
+                await instance.RefreshAsync();
+                await instance.RefreshAsync();
+                Assert.Equal(1, instance.FullReloadCount);
+                Assert.True(instance.TryGet("kb", "SeedObject", "Source", out _));
+
+                // A peer process adds a new fence, invalidating the metadata stamp.
+                var peer = new MutationRecoveryRegistry(path);
+                peer.RequireRead("kb", "PeerObject", "Source", "peer-op");
+
+                await instance.RefreshAsync();
+                Assert.Equal(2, instance.FullReloadCount);
+                Assert.True(instance.TryGet("kb", "PeerObject", "Source", out var peerFence));
+                Assert.Equal("peer-op", peerFence.OperationId);
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
+            }
         }
     }
 }

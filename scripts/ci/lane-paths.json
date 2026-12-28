@@ -192,6 +192,7 @@
       "src/GxMcp.Worker/*",
       "src/GxMcpHub/*",
       "src/GxMcp.Shared/*",
+      "src/GxMcp.Benchmarks/*",
       "src/Directory.Build.props",
       "scripts/coverage/*",
       "scripts/gx-version-catalog.ps1",
