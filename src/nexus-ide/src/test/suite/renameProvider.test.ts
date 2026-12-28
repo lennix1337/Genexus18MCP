@@ -227,7 +227,7 @@ suite("GxRenameProvider - pre-rename dirty document guard", () => {
     try {
       const provider = new GxRenameProvider(fsProvider, shadowService);
       const wordStart = doc.getText().indexOf("Total");
-      const position = new vscode.Position(0, wordStart + 1);
+      const position = doc.positionAt(wordStart + 1);
 
       const result = await provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN);
 
@@ -265,7 +265,7 @@ suite("GxRenameProvider - pre-rename dirty document guard", () => {
     try {
       const provider = new GxRenameProvider(fsProvider, shadowService);
       const wordStart = doc.getText().indexOf("Total");
-      const position = new vscode.Position(0, wordStart + 1);
+      const position = doc.positionAt(wordStart + 1);
 
       const result = await provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN);
 
@@ -390,5 +390,263 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
       (vscode.window as any).showErrorMessage = origShowError;
       fs.rmSync(shadowRoot, { recursive: true, force: true });
     }
+  });
+
+  test("renaming a variable with cursor directly on '&' and '&'-prefixed newName strips '&'", async () => {
+    const shadowRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-rename-amp-"));
+    try {
+      const shadowService = new GxShadowService("http://127.0.0.1:1", shadowRoot);
+      const filePath = path.join(shadowRoot, "Total.gx");
+      fs.writeFileSync(filePath, "&Total = 1");
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+
+      const fsProvider = new GxFileSystemProvider();
+      (fsProvider as any).fireFileChange = () => {};
+      (shadowService as any).hydrateOpenedFile = async () => true;
+
+      let receivedArgs: any;
+      (fsProvider as any).refactor = async (args: any) => {
+        receivedArgs = args;
+        return { message: "Renamed OK" };
+      };
+
+      const provider = new GxRenameProvider(fsProvider, shadowService);
+      const position = new vscode.Position(0, 0); // cursor directly on '&'
+
+      const edit = await provider.provideRenameEdits(doc, position, "&NewTotal", NO_TOKEN);
+
+      assert.ok(edit, "expected WorkspaceEdit on valid variable rename");
+      assert.ok(receivedArgs, "expected provider.refactor to be called");
+      assert.strictEqual(receivedArgs.action, "RenameVariable");
+      assert.strictEqual(receivedArgs.target, "Total");
+      assert.strictEqual(receivedArgs.newName, "NewTotal");
+    } finally {
+      fs.rmSync(shadowRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("provideRenameEdits returns undefined without calling refactor on non-renameable tokens", async () => {
+    const doc = await vscode.workspace.openTextDocument({
+      language: "genexus",
+      content: "For Each\n// &CommentVar\nEndFor",
+    });
+
+    const fsProvider = new GxFileSystemProvider();
+    let refactorCalled = false;
+    (fsProvider as any).refactor = async () => {
+      refactorCalled = true;
+      return { message: "Renamed OK" };
+    };
+
+    const provider = new GxRenameProvider(fsProvider);
+    const keywordResult = await provider.provideRenameEdits(
+      doc,
+      new vscode.Position(0, 1), // "For"
+      "Other",
+      NO_TOKEN,
+    );
+    const commentResult = await provider.provideRenameEdits(
+      doc,
+      new vscode.Position(1, 5), // "&CommentVar" inside // comment
+      "Other",
+      NO_TOKEN,
+    );
+
+    assert.strictEqual(keywordResult, undefined);
+    assert.strictEqual(commentResult, undefined);
+    assert.strictEqual(refactorCalled, false);
+  });
+});
+
+suite("GxRenameProvider - prepareRename token validation", () => {
+  async function openGxDoc(content: string): Promise<vscode.TextDocument> {
+    return vscode.workspace.openTextDocument({ language: "genexus", content });
+  }
+
+  function createProvider(): GxRenameProvider {
+    return new GxRenameProvider(new GxFileSystemProvider());
+  }
+
+  test("accepts a valid variable when cursor is inside the identifier", async () => {
+    const doc = await openGxDoc("&Total = 1");
+    const provider = createProvider();
+
+    const prepared = provider.prepareRename(doc, new vscode.Position(0, 3), NO_TOKEN);
+    assert.strictEqual(prepared.placeholder, "Total");
+    assert.strictEqual(prepared.range.start.line, 0);
+    assert.strictEqual(prepared.range.start.character, 1);
+    assert.strictEqual(prepared.range.end.line, 0);
+    assert.strictEqual(prepared.range.end.character, 6);
+  });
+
+  test("accepts a valid variable when cursor is directly on the leading '&'", async () => {
+    const doc = await openGxDoc("  &Total = 1");
+    const provider = createProvider();
+
+    const prepared = provider.prepareRename(doc, new vscode.Position(0, 2), NO_TOKEN);
+    assert.strictEqual(prepared.placeholder, "Total");
+    assert.strictEqual(prepared.range.start.character, 3);
+    assert.strictEqual(prepared.range.end.character, 8);
+  });
+
+  test("accepts variables whose names match GeneXus keywords or native functions", async () => {
+    const doc = await openGxDoc("&Date = Today()\n&Error = Str(&Total, 10, 0)");
+    const provider = createProvider();
+
+    const datePrepared = provider.prepareRename(doc, new vscode.Position(0, 2), NO_TOKEN);
+    assert.strictEqual(datePrepared.placeholder, "Date");
+
+    const errorPrepared = provider.prepareRename(doc, new vscode.Position(1, 2), NO_TOKEN);
+    assert.strictEqual(errorPrepared.placeholder, "Error");
+  });
+
+  test("accepts a valid bare attribute", async () => {
+    const doc = await openGxDoc("AttributeBlue = 1");
+    const provider = createProvider();
+
+    const prepared = provider.prepareRename(doc, new vscode.Position(0, 4), NO_TOKEN);
+    assert.strictEqual(prepared.placeholder, "AttributeBlue");
+    assert.strictEqual(prepared.range.start.character, 0);
+    assert.strictEqual(prepared.range.end.character, "AttributeBlue".length);
+  });
+
+  test("rejects GeneXus keywords", async () => {
+    const doc = await openGxDoc("For Each\nIf &Total > 0\nEndIf\nEndFor");
+    const provider = createProvider();
+
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, 1), NO_TOKEN),
+      /keyword/i,
+    );
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(1, 1), NO_TOKEN),
+      /keyword/i,
+    );
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(2, 2), NO_TOKEN),
+      /keyword/i,
+    );
+  });
+
+  test("rejects tokens inside // line comments", async () => {
+    const doc = await openGxDoc("AttributeBlue = 1 // AttributeBlue &Total");
+    const provider = createProvider();
+
+    const commentAttrCol = doc.lineAt(0).text.lastIndexOf("AttributeBlue") + 2;
+    const commentVarCol = doc.lineAt(0).text.indexOf("&Total") + 2;
+    const commentAmpCol = doc.lineAt(0).text.indexOf("&Total");
+
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, commentAttrCol), NO_TOKEN),
+      /comment|string/i,
+    );
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, commentVarCol), NO_TOKEN),
+      /comment|string/i,
+    );
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, commentAmpCol), NO_TOKEN),
+      /No renameable|comment|string/i,
+    );
+  });
+
+  test("rejects tokens inside multi-line /* ... */ block comments opened on an earlier line", async () => {
+    const doc = await openGxDoc("/* start comment\nAttributeBlue = &Total\nend */ AttributeGreen = 2");
+    const provider = createProvider();
+
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(1, 3), NO_TOKEN),
+      /comment|string/i,
+    );
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(1, 18), NO_TOKEN),
+      /comment|string/i,
+    );
+
+    // Code after closing */ on line 2 must still be renameable.
+    const afterCloseCol = doc.lineAt(2).text.indexOf("AttributeGreen") + 2;
+    const prepared = provider.prepareRename(doc, new vscode.Position(2, afterCloseCol), NO_TOKEN);
+    assert.strictEqual(prepared.placeholder, "AttributeGreen");
+  });
+
+  test("rejects tokens inside single- and double-quoted string literals", async () => {
+    const doc = await openGxDoc('&Msg = "AttributeBlue &Total"\n&Other = \'AttributeGreen &Count\'');
+    const provider = createProvider();
+
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, 10), NO_TOKEN),
+      /comment|string/i,
+    );
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, 24), NO_TOKEN),
+      /comment|string/i,
+    );
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(1, 12), NO_TOKEN),
+      /comment|string/i,
+    );
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(1, 27), NO_TOKEN),
+      /comment|string/i,
+    );
+  });
+
+  test("rejects numeric literals", async () => {
+    const doc = await openGxDoc("&Total = 12345");
+    const provider = createProvider();
+
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, 11), NO_TOKEN),
+      /not a valid GeneXus identifier/i,
+    );
+  });
+
+  test("rejects built-in GeneXus native functions", async () => {
+    const doc = await openGxDoc("&Now = ServerNow()\n&Day = Today()");
+    const provider = createProvider();
+
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, 10), NO_TOKEN),
+      /built-in/i,
+    );
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(1, 9), NO_TOKEN),
+      /built-in/i,
+    );
+  });
+
+  test("rejects dot-qualified member accesses", async () => {
+    const doc = await openGxDoc("&Customer.MemberName = 'Ada'");
+    const provider = createProvider();
+
+    const memberCol = doc.lineAt(0).text.indexOf("MemberName") + 2;
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, memberCol), NO_TOKEN),
+      /member/i,
+    );
+
+    // The root variable before the dot remains renameable.
+    const prepared = provider.prepareRename(doc, new vscode.Position(0, 3), NO_TOKEN);
+    assert.strictEqual(prepared.placeholder, "Customer");
+  });
+
+  test("rejects whitespace, punctuation, and cancelled tokens", async () => {
+    const doc = await openGxDoc("   &Total = 1");
+    const provider = createProvider();
+
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, 0), NO_TOKEN),
+      /No renameable/i,
+    );
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, 10), NO_TOKEN),
+      /No renameable/i,
+    );
+
+    const cancelledToken = { isCancellationRequested: true } as vscode.CancellationToken;
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, 5), cancelledToken),
+      /cancelled/i,
+    );
   });
 });
