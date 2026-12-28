@@ -589,4 +589,69 @@ suite("GxReferenceProvider - real reference locations", () => {
     assert.deepStrictEqual(loggedErrors, []);
     assert.deepStrictEqual(loggedWarns, []);
   });
+
+  test("resolves local Sub and Do references from the shared subroutine index without calling queryObjects", async () => {
+    const doc = await openDoc(
+      [
+        "Do 'ValidateOrder'", // 0
+        "Do \"validateorder\"", // 1
+        "// Do 'ValidateOrder'", // 2
+        "&s = \"Do 'ValidateOrder'\"", // 3
+        "Sub 'ValidateOrder'", // 4
+        "    &ok = True", // 5
+        "EndSub", // 6
+      ].join("\n"),
+    );
+    const fsProvider = new GxFileSystemProvider();
+
+    let queryObjectsCalled = false;
+    (fsProvider as any).queryObjects = async () => {
+      queryObjectsCalled = true;
+      return { results: [] };
+    };
+
+    const provider = new GxReferenceProvider(fsProvider);
+
+    // Cursor on `Sub 'ValidateOrder'` name with includeDeclaration: true
+    const subPos = new vscode.Position(4, doc.lineAt(4).text.indexOf("ValidateOrder") + 2);
+    const withDecl = await provider.provideReferences(
+      doc,
+      subPos,
+      { includeDeclaration: true } as vscode.ReferenceContext,
+      NO_TOKEN,
+    );
+    assert.strictEqual(queryObjectsCalled, false, "subroutine references must not invoke queryObjects");
+    assert.deepStrictEqual(
+      withDecl.map((l) => l.range.start.line),
+      [0, 1, 4],
+    );
+    assert.ok(withDecl.every((l) => l.uri.toString() === doc.uri.toString()));
+
+    // Cursor on `Sub 'ValidateOrder'` name with includeDeclaration: false
+    const withoutDecl = await provider.provideReferences(
+      doc,
+      subPos,
+      { includeDeclaration: false } as vscode.ReferenceContext,
+      NO_TOKEN,
+    );
+    assert.strictEqual(queryObjectsCalled, false);
+    assert.deepStrictEqual(
+      withoutDecl.map((l) => l.range.start.line),
+      [0, 1],
+    );
+
+    // Cursor on `Do "validateorder"` call site name
+    const doPos = new vscode.Position(1, doc.lineAt(1).text.indexOf("validateorder") + 3);
+    const fromCall = await provider.provideReferences(
+      doc,
+      doPos,
+      { includeDeclaration: false } as vscode.ReferenceContext,
+      NO_TOKEN,
+    );
+    assert.strictEqual(queryObjectsCalled, false);
+    assert.deepStrictEqual(
+      fromCall.map((l) => l.range.start.line),
+      [0, 1],
+    );
+  });
 });

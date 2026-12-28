@@ -12,6 +12,11 @@ import {
   escapeRegExp,
   scanGxObjectSourcesInBatches,
 } from "./utils/GxSourceBatchScanner";
+import {
+  findSubroutineAtPosition,
+  getSubroutineIndex,
+  getSubroutineReferences,
+} from "./utils/GxSubroutineIndex";
 
 export class GxReferenceProvider implements vscode.ReferenceProvider {
   constructor(
@@ -26,6 +31,23 @@ export class GxReferenceProvider implements vscode.ReferenceProvider {
     token: vscode.CancellationToken,
   ): Promise<vscode.Location[]> {
     if (!GxUriParser.isGeneXusUri(document.uri)) return [];
+    if (token?.isCancellationRequested) return [];
+
+    const subroutineIndex = getSubroutineIndex(document, token);
+    if (token?.isCancellationRequested) return [];
+    if (subroutineIndex) {
+      const subroutineTarget = findSubroutineAtPosition(
+        subroutineIndex,
+        position,
+      );
+      if (subroutineTarget) {
+        return getSubroutineReferences(
+          subroutineIndex,
+          subroutineTarget.normalizedName,
+          context?.includeDeclaration !== false,
+        );
+      }
+    }
 
     const range = document.getWordRangeAtPosition(position);
     if (!range) return [];
