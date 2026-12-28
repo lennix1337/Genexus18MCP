@@ -182,6 +182,17 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void AFirstPageNeverReusesAnEarlierScan()
+        {
+            var cache = new KbVersionService.ChangedObjectsSnapshotCache(4, TimeSpan.FromSeconds(30));
+            var stamp = KbVersionService.IndexStamp.FromIndex(null);
+            cache.Set(MakeKey(), stamp, new KbVersionService.ChangedObjectsSnapshot(new[] { MakeRecord("Obj") }, 0, "sdk:KBVersion.Model"));
+
+            Assert.False(cache.TryGetPage(MakeKey(), stamp, 0, out _));
+            Assert.True(cache.TryGetPage(MakeKey(), stamp, 50, out _));
+        }
+
+        [Fact]
         public void DeltaCacheExpiresAfterTtlAndHandlesColdStartNullIndex()
         {
             DateTime now = new DateTime(2026, 9, 21, 12, 0, 0, DateTimeKind.Utc);

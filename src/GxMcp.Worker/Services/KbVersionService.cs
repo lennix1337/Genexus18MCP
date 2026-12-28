@@ -164,7 +164,7 @@ namespace GxMcp.Worker.Services
                 ChangedObjectsCacheKey cacheKey = BuildChangedObjectsCacheKey(kbase, design, frozen);
                 IndexStamp indexStamp = CaptureIndexStamp();
 
-                if (!_deltaCache.TryGet(cacheKey, indexStamp, out ChangedObjectsSnapshot snapshot))
+                if (!_deltaCache.TryGetPage(cacheKey, indexStamp, offset, out ChangedObjectsSnapshot snapshot))
                 {
                     FrozenObjectSnapshot frozenSnapshot = TryGetFrozenObjects(design, frozen);
                     if (frozenSnapshot?.Objects == null)
@@ -712,6 +712,14 @@ namespace GxMcp.Worker.Services
                     snapshot = entry.Snapshot;
                     return true;
                 }
+            }
+
+            // Only a later page reuses the scan. The index stamp moves after a write is indexed, or
+            // never for some writes, so a first page always reads the model again.
+            public bool TryGetPage(ChangedObjectsCacheKey key, IndexStamp currentStamp, int offset, out ChangedObjectsSnapshot snapshot)
+            {
+                snapshot = null;
+                return offset > 0 && TryGet(key, currentStamp, out snapshot);
             }
 
             public void Set(ChangedObjectsCacheKey key, IndexStamp indexStamp, ChangedObjectsSnapshot snapshot)
