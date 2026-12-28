@@ -2,6 +2,12 @@ import * as vscode from 'vscode';
 import { GxFileSystemProvider } from './gxFileSystem';
 import { GxUriParser } from './utils/GxUriParser';
 import { Logger } from './utils/Logger';
+import {
+    formatMcpErrorMessage,
+    hasMcpError,
+    throwIfMcpError,
+} from './utils/McpErrorFormatter';
+import { unwrapMcpResponsePayload } from './utils/McpResponseEnvelope';
 
 export class GxDiagnosticProvider {
     private diagnosticCollection: vscode.DiagnosticCollection;
@@ -30,28 +36,81 @@ export class GxDiagnosticProvider {
         }
 
         const refresh = (async () => {
-        try {
-            const objName = this.getObjName(document);
-            const result = await this.fsProvider.analyzeObject(
-                objName,
-                'linter',
-                30000,
-            );
+            try {
+                const objName = this.getObjName(document);
+                const result = await this.fsProvider.analyzeObject(
+                    objName,
+                    'linter',
+                    30000,
+                );
 
-            if (result && result.issues) {
-                this.setDiagnostics(document, result.issues);
-            } else {
-                this.diagnosticCollection.delete(document.uri);
+                if (hasMcpError(result)) {
+                    Logger.error(
+                        `[Nexus IDE] Diagnostic error for ${objName}: ${formatMcpErrorMessage('Linter failed', result)}`,
+                    );
+                    return;
+                }
+
+                const payload = unwrapMcpResponsePayload(result);
+                if (!Array.isArray(payload?.issues)) {
+                    Logger.warn(
+                        `[Nexus IDE] Malformed diagnostic response for ${objName}: missing issues array.`,
+                    );
+                    return;
+                }
+
+                this.setDiagnostics(document, payload.issues);
+            } catch (e) {
+                Logger.error(`[Nexus IDE] Diagnostic error: ${e}`);
+            } finally {
+                this.pendingRefreshes.delete(docKey);
             }
-        } catch (e) {
-            Logger.error(`[Nexus IDE] Diagnostic error: ${e}`);
-        } finally {
-            this.pendingRefreshes.delete(docKey);
-        }
         })();
 
         this.pendingRefreshes.set(docKey, refresh);
         return refresh;
+    }
+
+    public async lintObject(objName: string, targetUri?: vscode.Uri): Promise<number> {
+        const trimmedName = objName.trim();
+        const result = await this.fsProvider.analyzeObject(
+            trimmedName,
+            'linter',
+            30000,
+        );
+
+        throwIfMcpError(result, `Performance Linter failed for ${trimmedName}`);
+
+        const payload = unwrapMcpResponsePayload(result);
+        if (!Array.isArray(payload?.issues)) {
+            throw new Error(
+                `Performance Linter returned a malformed response for ${trimmedName}: missing issues array.`,
+            );
+        }
+
+        const issues = payload.issues;
+        const normalizedTarget = trimmedName.toLowerCase();
+        const matchingDocs = vscode.workspace.textDocuments.filter(
+            (doc) =>
+                doc.languageId === 'genexus' &&
+                !doc.getText().startsWith('// GXMCP_PLACEHOLDER:') &&
+                this.getObjName(doc).toLowerCase() === normalizedTarget,
+        );
+
+        if (matchingDocs.length > 0) {
+            for (const doc of matchingDocs) {
+                this.setDiagnostics(doc, issues);
+            }
+        } else {
+            const resolvedUri =
+                targetUri ?? this.resolveFallbackUri(trimmedName, payload);
+            const diagnostics = issues.map((issue) =>
+                this.buildDiagnostic(issue, this.buildUnopenedRange(issue)),
+            );
+            this.diagnosticCollection.set(resolvedUri, diagnostics);
+        }
+
+        return issues.length;
     }
 
     public setDiagnostics(document: vscode.TextDocument, issues: any[]): void {
@@ -65,7 +124,7 @@ export class GxDiagnosticProvider {
             } else {
                 if (issue.part === 'Variables') continue;
                 if (issue.part !== currentPart && issue.part !== 'Logic') {
-                    if (!(currentPart === 'Source' && issue.part === 'Procedure') && 
+                    if (!(currentPart === 'Source' && issue.part === 'Procedure') &&
                         !(currentPart === 'Procedure' && issue.part === 'Source')) {
                         continue;
                     }
@@ -75,7 +134,7 @@ export class GxDiagnosticProvider {
             const maxLine = Math.max(0, document.lineCount - 1);
             const line = Math.min(maxLine, Math.max(0, (issue.line || 1) - 1));
             let col = Math.max(0, (issue.column || 1) - 1);
-            
+
             let range: vscode.Range;
             if (issue.snippet && issue.snippet.length > 0) {
                 try {
@@ -98,15 +157,8 @@ export class GxDiagnosticProvider {
                     range = new vscode.Range(line, col, line, col + 1);
                 }
             }
-            
-            let severity = vscode.DiagnosticSeverity.Information;
-            if (issue.severity === 'Critical' || issue.severity === 'Error') severity = vscode.DiagnosticSeverity.Error;
-            else if (issue.severity === 'Warning') severity = vscode.DiagnosticSeverity.Warning;
 
-            const diagnostic = new vscode.Diagnostic(range, issue.description, severity);
-            diagnostic.code = issue.code;
-            diagnostic.source = 'GeneXus LSP (Elite)';
-            diagnostics.push(diagnostic);
+            diagnostics.push(this.buildDiagnostic(issue, range));
         }
         this.diagnosticCollection.set(document.uri, diagnostics);
     }
@@ -123,6 +175,61 @@ export class GxDiagnosticProvider {
         this.diagnosticCollection.delete(document.uri);
     }
 
+    public dispose(): void {
+        this.diagnosticCollection.dispose();
+    }
+
+    private buildUnopenedRange(issue: any): vscode.Range {
+        const line = Math.max(0, (issue.line || 1) - 1);
+        const col = Math.max(0, (issue.column || 1) - 1);
+        const length =
+            typeof issue.snippet === 'string' && issue.snippet.length > 0
+                ? issue.snippet.length
+                : 1;
+        return new vscode.Range(line, col, line, col + length);
+    }
+
+    private mapIssueSeverity(severity?: string): vscode.DiagnosticSeverity {
+        if (severity === 'Critical' || severity === 'Error') {
+            return vscode.DiagnosticSeverity.Error;
+        }
+        if (severity === 'Warning') {
+            return vscode.DiagnosticSeverity.Warning;
+        }
+        return vscode.DiagnosticSeverity.Information;
+    }
+
+    private buildDiagnostic(issue: any, range: vscode.Range): vscode.Diagnostic {
+        const message =
+            issue.description || issue.message || 'GeneXus linter issue';
+        const diagnostic = new vscode.Diagnostic(
+            range,
+            message,
+            this.mapIssueSeverity(issue.severity),
+        );
+        diagnostic.code = issue.code;
+        diagnostic.source = 'GeneXus LSP (Elite)';
+        return diagnostic;
+    }
+
+    private resolveFallbackUri(
+        objName: string,
+        payload: Record<string, unknown>,
+    ): vscode.Uri {
+        const normalizedTarget = objName.toLowerCase();
+        const payloadType =
+            typeof payload.objectType === 'string' && payload.objectType.trim().length > 0
+                ? payload.objectType.trim()
+                : undefined;
+        const indexedType =
+            payloadType ??
+            GxUriParser.getMirrorIndexSnapshot().find(
+                (entry) => entry.name.toLowerCase() === normalizedTarget,
+            )?.type;
+
+        return GxUriParser.toEditorUri(indexedType || 'Object', objName);
+    }
+
     private getObjName(document: vscode.TextDocument): string {
         return GxUriParser.getObjectName(document.uri);
     }
@@ -134,7 +241,7 @@ export class GxDiagnosticProvider {
     public subscribeToEvents(context: vscode.ExtensionContext): void {
         context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(doc => this.refreshDiagnostics(doc)));
         context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(doc => this.refreshDiagnostics(doc)));
-        
+
         // Debounced refresh for on-type diagnostics (Phase 1.1)
         let timeout: NodeJS.Timeout | undefined;
         context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(e => {
