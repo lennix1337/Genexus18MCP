@@ -245,6 +245,12 @@
         "icon": "$(edit)"
       },
       {
+        "command": "nexus-ide.buildKb",
+        "title": "Build KB",
+        "category": "GeneXus",
+        "icon": "$(play)"
+      },
+      {
         "command": "nexus-ide.buildObject",
         "title": "Build with this only",
         "category": "GeneXus",

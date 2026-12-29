@@ -301,7 +301,11 @@ export class GxUriParser {
    * Parses a GeneXus URI into its components.
    * Format: gxkb18:/Type/Name.gx#Part or gxkb18:/Type/Name.Part.gx
    */
-  static parse(uri: vscode.Uri): GxUriInfo | null {
+  static parse(uri: vscode.Uri | undefined | null): GxUriInfo | null {
+    if (!uri || typeof uri.scheme !== "string") {
+      return null;
+    }
+
     if (uri.scheme === "file") {
       return this.parseFileUri(uri);
     }
