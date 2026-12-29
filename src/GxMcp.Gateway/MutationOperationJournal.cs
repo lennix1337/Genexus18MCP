@@ -36,11 +36,9 @@ namespace GxMcp.Gateway
         /// </summary>
         internal static readonly TimeSpan LeaseWaitCap = TimeSpan.FromMilliseconds(2000);
 
-        private const int LeaseRetryDelayMs = 20;
         private const string LeaseBusyError =
             "Mutation operation journal is held by another Gateway process; retry after it finishes.";
         private readonly string _path;
-        private readonly string _lockPath;
         private readonly IMonotonicClock _clock;
         private readonly OperationalStateKey? _owner;
         private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
@@ -55,7 +53,7 @@ namespace GxMcp.Gateway
         private volatile bool _leaseBusy;
         // Metadata stamp of the last trusted load or persist performed by this
         // instance under the cross-process lease; null until loaded or persisted.
-        private FileStamp? _loadedStamp;
+        private JournalFileStamp? _loadedStamp;
         private long _fullReloadCount;
 
         public MutationOperationJournal(string path)
@@ -70,7 +68,6 @@ namespace GxMcp.Gateway
         private MutationOperationJournal(string path, OperationalStateKey? owner, IMonotonicClock clock)
         {
             _path = path ?? throw new ArgumentNullException(nameof(path));
-            _lockPath = _path + ".lock";
             _owner = owner;
             _clock = clock ?? throw new ArgumentNullException(nameof(clock));
             Load();
@@ -515,7 +512,7 @@ namespace GxMcp.Gateway
         /// <summary>
         /// Runs <paramref name="body"/> as the journal's async read-modify-write:
         /// in-process callers serialize asynchronously via <see cref="_gate"/> so they
-        /// hand off without hitting <see cref="LeaseRetryDelayMs"/> sleeps, and then
+        /// hand off without hitting <see cref="JournalDiskIo.DefaultLeaseRetryDelayMs"/> sleeps, and then
         /// acquire the cross-process <see cref="FileShare.None"/> lease.
         /// Returns false when the lease stays held past <see cref="LeaseWaitCap"/>,
         /// in which case <paramref name="body"/> did not run and nothing was
@@ -529,9 +526,11 @@ namespace GxMcp.Gateway
                 FileStream? lease;
                 try
                 {
-                    lease = await AcquireLeaseAsync(cancellationToken).ConfigureAwait(false);
+                    lease = await JournalDiskIo.AcquireLeaseAsync(_path, LeaseWaitCap, cancellationToken, _clock)
+                        .ConfigureAwait(false);
+                    _leaseBusy = false;
                 }
-                catch (LeaseBusyException)
+                catch (JournalLeaseBusyException)
                 {
                     _leaseBusy = true;
                     return false;
@@ -546,45 +545,6 @@ namespace GxMcp.Gateway
             {
                 _gate.Release();
             }
-        }
-
-        private async Task<FileStream> AcquireLeaseAsync(CancellationToken cancellationToken)
-        {
-            string? directory = Path.GetDirectoryName(Path.GetFullPath(_path));
-            if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
-            var started = _clock.Now;
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                try
-                {
-                    // FileShare.None is what makes this cross-process: a second
-                    // Gateway cannot hold the same lease file, so its
-                    // read-modify-write cannot interleave with this one.
-                    var lease = new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                    _leaseBusy = false;
-                    return lease;
-                }
-                catch (IOException ex) when (JournalDiskIo.IsSharingViolation(ex))
-                {
-                    if (_clock.Now - started >= LeaseWaitCap) throw new LeaseBusyException();
-                    await Task.Delay(LeaseRetryDelayMs, cancellationToken).ConfigureAwait(false);
-                }
-            }
-        }
-
-        private sealed class LeaseBusyException : IOException { }
-
-        private sealed class FileStamp
-        {
-            internal FileStamp(DateTime lastWriteUtc, long length)
-            {
-                LastWriteUtc = lastWriteUtc;
-                Length = length;
-            }
-
-            internal DateTime LastWriteUtc { get; }
-            internal long Length { get; }
         }
 
         private void Load()
@@ -687,7 +647,7 @@ namespace GxMcp.Gateway
                 }
                 else
                 {
-                    _loadedStamp = new FileStamp(info.LastWriteTimeUtc, info.Length);
+                    _loadedStamp = new JournalFileStamp(info.LastWriteTimeUtc, info.Length);
                 }
             }
             catch (Exception ex)
@@ -737,16 +697,11 @@ namespace GxMcp.Gateway
                 if (bytes.LongLength > MaxBytes)
                     throw new InvalidDataException("mutation operation journal exceeded its byte limit");
                 await JournalDiskIo.WriteAndSyncNewFileAsync(temporary, bytes, cancellationToken).ConfigureAwait(false);
-                string tempToCommit = temporary;
-                await JournalDiskIo.RunAsync(() =>
-                {
-                    if (File.Exists(_path)) File.Replace(tempToCommit, _path, null);
-                    else File.Move(tempToCommit, _path);
-                }, cancellationToken).ConfigureAwait(false);
+                await JournalDiskIo.CommitTemporaryFileAsync(temporary, _path, cancellationToken).ConfigureAwait(false);
                 temporary = null;
                 var committedInfo = new FileInfo(_path);
                 _loadedStamp = committedInfo.Exists
-                    ? new FileStamp(committedInfo.LastWriteTimeUtc, committedInfo.Length)
+                    ? new JournalFileStamp(committedInfo.LastWriteTimeUtc, committedInfo.Length)
                     : null;
                 return true;
             }
@@ -795,7 +750,7 @@ namespace GxMcp.Gateway
             return Hash(normalized);
         }
 
-        private static string Hash(string value)
+        internal static string Hash(string value)
         {
             return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value ?? string.Empty)));
         }
@@ -873,10 +828,10 @@ namespace GxMcp.Gateway
                 AppendValues(environments, property.Name, property.Value);
             }
 
-            string targetHash = targets.Count == 0 ? string.Empty : Hash(string.Join("|", targets.OrderBy(v => v, StringComparer.Ordinal)));
-            string revisionHash = revisions.Count == 0 ? string.Empty : Hash(string.Join("|", revisions.OrderBy(v => v, StringComparer.Ordinal)));
-            string modelHash = models.Count == 0 ? string.Empty : Hash(string.Join("|", models.OrderBy(v => v, StringComparer.Ordinal)));
-            string environmentHash = environments.Count == 0 ? string.Empty : Hash(string.Join("|", environments.OrderBy(v => v, StringComparer.Ordinal)));
+            string targetHash = targets.Count == 0 ? string.Empty : MutationOperationJournal.Hash(string.Join("|", targets.OrderBy(v => v, StringComparer.Ordinal)));
+            string revisionHash = revisions.Count == 0 ? string.Empty : MutationOperationJournal.Hash(string.Join("|", revisions.OrderBy(v => v, StringComparer.Ordinal)));
+            string modelHash = models.Count == 0 ? string.Empty : MutationOperationJournal.Hash(string.Join("|", models.OrderBy(v => v, StringComparer.Ordinal)));
+            string environmentHash = environments.Count == 0 ? string.Empty : MutationOperationJournal.Hash(string.Join("|", environments.OrderBy(v => v, StringComparer.Ordinal)));
             return targetHash.Length == 0 && revisionHash.Length == 0 && modelHash.Length == 0 && environmentHash.Length == 0
                 ? null
                 : new MutationOperationEvidence(targetHash, revisionHash, modelHash, environmentHash);
@@ -891,16 +846,16 @@ namespace GxMcp.Gateway
             var targets = new List<string>();
             if (targetIds != null && targetIds.Type != JTokenType.Null)
                 AppendValues(targets, "target", targetIds);
-            var targetHash = targets.Count == 0 ? string.Empty : Hash(string.Join("|", targets.OrderBy(v => v, StringComparer.Ordinal)));
+            var targetHash = targets.Count == 0 ? string.Empty : MutationOperationJournal.Hash(string.Join("|", targets.OrderBy(v => v, StringComparer.Ordinal)));
             var revisionHash = string.IsNullOrWhiteSpace(revision)
                 ? string.Empty
-                : Hash(new JValue(revision.Trim()).ToString(Newtonsoft.Json.Formatting.None));
+                : MutationOperationJournal.Hash(new JValue(revision.Trim()).ToString(Newtonsoft.Json.Formatting.None));
             var modelHash = string.IsNullOrWhiteSpace(model)
                 ? string.Empty
-                : Hash(new JValue(model.Trim()).ToString(Newtonsoft.Json.Formatting.None));
+                : MutationOperationJournal.Hash(new JValue(model.Trim()).ToString(Newtonsoft.Json.Formatting.None));
             var environmentHash = string.IsNullOrWhiteSpace(environment)
                 ? string.Empty
-                : Hash(new JValue(environment.Trim()).ToString(Newtonsoft.Json.Formatting.None));
+                : MutationOperationJournal.Hash(new JValue(environment.Trim()).ToString(Newtonsoft.Json.Formatting.None));
             return targetHash.Length == 0 && revisionHash.Length == 0 && modelHash.Length == 0 && environmentHash.Length == 0
                 ? null
                 : new MutationOperationEvidence(targetHash, revisionHash, modelHash, environmentHash);
@@ -950,11 +905,6 @@ namespace GxMcp.Gateway
                 return;
             }
             values.Add(token.ToString(Newtonsoft.Json.Formatting.None));
-        }
-
-        private static string Hash(string value)
-        {
-            return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value ?? string.Empty)));
         }
     }
 }

@@ -95,6 +95,11 @@ suite("GxUriParser.parse gxkb18-scheme containment", () => {
     assert.strictEqual(info!.type, "Procedure");
     assert.strictEqual(info!.name, "MyProc");
   });
+
+  test("returns null instead of throwing when given undefined or null URI", () => {
+    assert.strictEqual(GxUriParser.parse(undefined as any), null);
+    assert.strictEqual(GxUriParser.parse(null as any), null);
+  });
 });
 
 suite("GxUriParser authoritative in-memory mirror index helpers", () => {

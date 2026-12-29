@@ -1,6 +1,9 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
 using GxMcp.Worker.Services;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -306,6 +309,42 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void LoadLive_KeepsOtherMemoriesWhenOneHitCounterIsInvalid()
+        {
+            string kb = NewKb();
+            try
+            {
+                AppendRawLine(kb, "good", "good fact", "Obj", "Transaction", new string[0], hits: 2);
+                AppendRawLine(kb, "bad", "bad fact", "Obj", "Transaction", new string[0]);
+                string path = Path.Combine(kb, ".gx", "memory", "memory.jsonl");
+                File.WriteAllText(path, File.ReadAllText(path).Replace("\"hits\":0", "\"hits\":\"abc\""));
+
+                Assert.Equal(new[] { "good", "bad" }, MemoryService.LoadLive(kb).Select(r => (string)r["id"]!).ToArray());
+            }
+            finally { try { Directory.Delete(kb, true); } catch { } }
+        }
+
+        [Fact]
+        public void LoadLive_ReloadsAFileRestoredWithTheSameSizeAndTime()
+        {
+            string kb = NewKb();
+            try
+            {
+                AppendRawLine(kb, "one", "fact A", "Obj", "Transaction", new string[0]);
+                string path = Path.Combine(kb, ".gx", "memory", "memory.jsonl");
+                Assert.Equal("fact A", (string)MemoryService.LoadLive(kb)[0]["fact"]!);
+                var writeTime = File.GetLastWriteTimeUtc(path);
+
+                System.Threading.Thread.Sleep(50);
+                File.WriteAllText(path, File.ReadAllText(path).Replace("fact A", "fact B"));
+                File.SetLastWriteTimeUtc(path, writeTime);
+
+                Assert.Equal("fact B", (string)MemoryService.LoadLive(kb)[0]["fact"]!);
+            }
+            finally { try { Directory.Delete(kb, true); } catch { } }
+        }
+
+        [Fact]
         public void ConsolidateCore_MergesExactDuplicateFactsWithinScope()
         {
             string kb = NewKb();
@@ -482,6 +521,242 @@ namespace GxMcp.Worker.Tests
                 string result = MemoryService.AttachRelevantMemory(kb, errorJson, objName, "Transaction");
 
                 Assert.Equal(JObject.Parse(errorJson).ToString(), JObject.Parse(result).ToString());
+            }
+            finally { try { Directory.Delete(kb, true); } catch { } }
+        }
+
+        // ---- Snapshot cache, invalidation, and deferred JSON parsing ----------
+
+        [Fact]
+        public void SnapshotCache_ReusesCachedSnapshot_AndInvalidatesOnWritesAndExternalAppend()
+        {
+            string kb = NewKb();
+            string objName = "Obj_" + Guid.NewGuid().ToString("N");
+            try
+            {
+                var saved = JObject.Parse(MemoryService.SaveCore(kb, "initial cached fact", objName, "Transaction", new[] { "v1" }));
+                string savedId = (string)saved["result"]!["id"]!;
+
+                long reloadsBefore = MemoryService.SnapshotReloadCount;
+                var firstLoad = MemoryService.LoadLive(kb);
+                Assert.Single(firstLoad);
+                Assert.Equal(reloadsBefore + 1, MemoryService.SnapshotReloadCount);
+
+                // Subsequent LoadLive calls hit the file-validated cache with zero disk reloads.
+                var secondLoad = MemoryService.LoadLive(kb);
+                Assert.Single(secondLoad);
+                Assert.Equal(reloadsBefore + 1, MemoryService.SnapshotReloadCount);
+
+                // Mutating returned JObject must not corrupt the cached snapshot.
+                secondLoad[0]["fact"] = "MUTATED_IN_CALLER";
+                var thirdLoad = MemoryService.LoadLive(kb);
+                Assert.Equal("initial cached fact", (string)thirdLoad[0]["fact"]!);
+                Assert.Equal(reloadsBefore + 1, MemoryService.SnapshotReloadCount);
+
+                // SaveCore invalidates cache immediately.
+                MemoryService.SaveCore(kb, "initial cached fact", objName, "Transaction", new[] { "v2" });
+                var afterBump = MemoryService.LoadLive(kb);
+                Assert.Single(afterBump);
+                Assert.Equal(1, (int)afterBump[0]["hits"]!);
+                Assert.Equal(reloadsBefore + 2, MemoryService.SnapshotReloadCount);
+
+                // External append is detected via FileInfo.Length / LastWriteTimeUtc.
+                string externalId = Guid.NewGuid().ToString("N");
+                AppendRawLine(kb, externalId, "external appended fact", objName, "Transaction", null);
+                var afterExternal = MemoryService.LoadLive(kb);
+                Assert.Equal(2, afterExternal.Count);
+                Assert.Equal(reloadsBefore + 3, MemoryService.SnapshotReloadCount);
+
+                // ConsolidateCore invalidates cache immediately.
+                AppendRawLine(kb, Guid.NewGuid().ToString("N"), "external appended fact", objName, "Transaction", null);
+                MemoryService.ConsolidateCore(kb, objName, null, null, dryRun: false);
+                var afterConsolidate = MemoryService.LoadLive(kb);
+                Assert.Equal(2, afterConsolidate.Count);
+
+                // ForgetCore invalidates cache immediately.
+                MemoryService.ForgetCore(kb, savedId);
+                var afterForget = MemoryService.LoadLive(kb);
+                Assert.Single(afterForget);
+                Assert.DoesNotContain(afterForget, r => string.Equals((string)r["id"]!, savedId, StringComparison.OrdinalIgnoreCase));
+
+                // Deleting memory.jsonl evicts the stale cache entry and returns empty without throwing.
+                File.Delete(Path.Combine(kb, ".gx", "memory", "memory.jsonl"));
+                Assert.Empty(MemoryService.LoadLive(kb));
+                Assert.False(MemoryService.HasAnyUnsurfacedMemories(kb));
+            }
+            finally { try { Directory.Delete(kb, true); } catch { } }
+        }
+
+        [Fact]
+        public void AttachRelevantMemory_ErrorEnvelope_DoesNotBurnSurfacedIds()
+        {
+            string kb = NewKb();
+            string objName = "Obj_" + Guid.NewGuid().ToString("N");
+            try
+            {
+                MemoryService.SaveCore(kb, "must survive error envelope for " + objName, objName, "Transaction", null);
+
+                string errorStatusJson = new JObject { ["status"] = "Error", ["message"] = "transient failure" }.ToString();
+                string errorFieldJson = new JObject { ["status"] = "ok", ["error"] = new JObject { ["code"] = "Boom" } }.ToString();
+
+                Assert.Equal(errorStatusJson, MemoryService.AttachRelevantMemory(kb, errorStatusJson, objName, "Transaction"));
+                Assert.Equal(errorFieldJson, MemoryService.AttachRelevantMemory(kb, errorFieldJson, objName, "Transaction"));
+
+                // The memory must still be unsurfaced and attach cleanly to the subsequent ok response.
+                Assert.True(MemoryService.HasAnyUnsurfacedMemories(kb));
+                string okJson = new JObject { ["status"] = "ok", ["name"] = objName }.ToString();
+                string attached = MemoryService.AttachRelevantMemory(kb, okJson, objName, "Transaction");
+
+                var parsed = JObject.Parse(attached);
+                Assert.NotNull(parsed["relevantMemory"]);
+                Assert.Equal(1, (int)parsed["relevantMemory"]!["count"]!);
+                Assert.False(MemoryService.HasAnyUnsurfacedMemories(kb));
+            }
+            finally { try { Directory.Delete(kb, true); } catch { } }
+        }
+
+        [Fact]
+        public void AttachRelevantMemory_NonMatchingAndAlreadySurfaced_SkipJsonParseAndDiskReload()
+        {
+            string kb = NewKb();
+            string objName = "Obj_" + Guid.NewGuid().ToString("N");
+            string otherObj = "Other_" + Guid.NewGuid().ToString("N");
+            try
+            {
+                MemoryService.SaveCore(kb, "scoped fact for " + objName, objName, "Procedure", null);
+
+                // Prime snapshot cache.
+                Assert.True(MemoryService.HasAnyUnsurfacedMemories(kb));
+                long reloadsAfterPrime = MemoryService.SnapshotReloadCount;
+                long parsesBeforeNonMatch = MemoryService.AttachJsonParseCount;
+
+                // Non-matching read skips JObject.Parse and disk reload.
+                string nonMatchPayload = new JObject { ["status"] = "ok", ["name"] = otherObj }.ToString();
+                string nonMatchResult = MemoryService.AttachRelevantMemory(kb, nonMatchPayload, otherObj, "Transaction");
+                Assert.Same(nonMatchPayload, nonMatchResult);
+                Assert.Equal(reloadsAfterPrime, MemoryService.SnapshotReloadCount);
+                Assert.Equal(parsesBeforeNonMatch, MemoryService.AttachJsonParseCount);
+
+                // First matching read parses once and attaches.
+                string matchPayload = new JObject { ["status"] = "ok", ["name"] = objName }.ToString();
+                string attached = MemoryService.AttachRelevantMemory(kb, matchPayload, objName, "Procedure");
+                Assert.NotSame(matchPayload, attached);
+                Assert.Equal(reloadsAfterPrime, MemoryService.SnapshotReloadCount);
+                Assert.Equal(parsesBeforeNonMatch + 1, MemoryService.AttachJsonParseCount);
+
+                // Subsequent steady-state read skips both JObject.Parse and disk reload.
+                long parsesBeforeSteady = MemoryService.AttachJsonParseCount;
+                string steadyResult = MemoryService.AttachRelevantMemory(kb, matchPayload, objName, "Procedure");
+                Assert.Same(matchPayload, steadyResult);
+                Assert.Equal(reloadsAfterPrime, MemoryService.SnapshotReloadCount);
+                Assert.Equal(parsesBeforeSteady, MemoryService.AttachJsonParseCount);
+                Assert.False(MemoryService.HasAnyUnsurfacedMemories(kb));
+            }
+            finally { try { Directory.Delete(kb, true); } catch { } }
+        }
+
+        [Fact]
+        public async Task AttachRelevantMemory_ConcurrentReads_ClaimEachIdAtomicallyOnce()
+        {
+            string kb = NewKb();
+            string objName = "ConcurrentObj_" + Guid.NewGuid().ToString("N");
+            try
+            {
+                MemoryService.SaveCore(kb, "single-claim concurrent fact", objName, "Procedure", null);
+                string payload = new JObject { ["status"] = "ok", ["name"] = objName }.ToString();
+
+                var tasks = Enumerable.Range(0, 16)
+                    .Select(_ => Task.Run(() => MemoryService.AttachRelevantMemory(kb, payload, objName, "Procedure")))
+                    .ToArray();
+                string[] results = await Task.WhenAll(tasks);
+
+                int attachedCount = results.Count(r => !ReferenceEquals(r, payload) && JObject.Parse(r)["relevantMemory"] != null);
+                Assert.Equal(1, attachedCount);
+            }
+            finally { try { Directory.Delete(kb, true); } catch { } }
+        }
+
+        [Fact]
+        public void TakeFreshRelevant_NameAndTypeMatches_PreservesRankingAndDeduplicates()
+        {
+            string kb = NewKb();
+            string objName = "RankObj_" + Guid.NewGuid().ToString("N");
+            string objType = "RankType_" + Guid.NewGuid().ToString("N");
+            try
+            {
+                AppendRawLine(kb, Guid.NewGuid().ToString("N"), "low hits both", objName, objType, null, hits: 1);
+                AppendRawLine(kb, Guid.NewGuid().ToString("N"), "high hits type only", "OtherObj", objType, null, hits: 5);
+                AppendRawLine(kb, Guid.NewGuid().ToString("N"), "mid hits name only", objName, "OtherType", null, hits: 3);
+
+                var results = MemoryService.TakeFreshRelevant(kb, objName, objType, max: 5);
+                Assert.Equal(3, results.Count);
+                Assert.Equal("high hits type only", (string)results[0]["fact"]!);
+                Assert.Equal("mid hits name only", (string)results[1]["fact"]!);
+                Assert.Equal("low hits both", (string)results[2]["fact"]!);
+            }
+            finally { try { Directory.Delete(kb, true); } catch { } }
+        }
+
+        [Fact]
+        public void AttachRelevantMemory_RepeatableBenchmark_256KbPayload_500LineMemoryFile()
+        {
+            string kb = NewKb();
+            string targetObj = "BenchObj_" + Guid.NewGuid().ToString("N");
+            string targetType = "BenchType_" + Guid.NewGuid().ToString("N");
+            try
+            {
+                string path = Path.Combine(kb, ".gx", "memory", "memory.jsonl");
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+
+                var sb = new StringBuilder();
+                for (int i = 0; i < 500; i++)
+                {
+                    string obj = i < 5 ? targetObj : $"OtherObj_{i}";
+                    var entry = new JObject
+                    {
+                        ["id"] = Guid.NewGuid().ToString("N"),
+                        ["createdUtc"] = DateTime.UtcNow.AddMinutes(-500 + i).ToString("o"),
+                        ["updatedUtc"] = DateTime.UtcNow.AddMinutes(-500 + i).ToString("o"),
+                        ["objectName"] = obj,
+                        ["objectType"] = i < 5 ? targetType : "Transaction",
+                        ["tags"] = new JArray("bench"),
+                        ["fact"] = $"Benchmark fact {i} for {obj}",
+                        ["source"] = "explicit",
+                        ["hits"] = i % 7,
+                        ["supersedes"] = new JArray(),
+                        ["tombstone"] = false
+                    };
+                    sb.AppendLine(entry.ToString(Newtonsoft.Json.Formatting.None));
+                }
+                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+
+                string payload = new JObject
+                {
+                    ["status"] = "ok",
+                    ["name"] = targetObj,
+                    ["type"] = targetType,
+                    ["source"] = new string('x', 256 * 1024)
+                }.ToString(Newtonsoft.Json.Formatting.None);
+
+                // Cold-match call attaches 5 relevant memories.
+                string coldResult = MemoryService.AttachRelevantMemory(kb, payload, targetObj, targetType);
+                Assert.NotSame(payload, coldResult);
+                Assert.Equal(5, (int)JObject.Parse(coldResult)["relevantMemory"]!["count"]!);
+
+                // Steady-state already-surfaced: 1,000 calls should incur zero disk reloads and zero JSON parses.
+                long reloadsBefore = MemoryService.SnapshotReloadCount;
+                long parsesBefore = MemoryService.AttachJsonParseCount;
+                var sw = Stopwatch.StartNew();
+                for (int i = 0; i < 1000; i++)
+                {
+                    string res = MemoryService.AttachRelevantMemory(kb, payload, targetObj, targetType);
+                    Assert.Same(payload, res);
+                }
+                sw.Stop();
+
+                Assert.Equal(reloadsBefore, MemoryService.SnapshotReloadCount);
+                Assert.Equal(parsesBefore, MemoryService.AttachJsonParseCount);
+                Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"Expected 1,000 steady-state calls to stay fast, took {sw.Elapsed.TotalMilliseconds:F2} ms.");
             }
             finally { try { Directory.Delete(kb, true); } catch { } }
         }

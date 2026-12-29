@@ -1,6 +1,10 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
 import { GxDocumentHighlightProvider } from "../../documentHighlightProvider";
+import {
+  clearSubroutineIndexCache,
+  getCachedSubroutineIndex,
+} from "../../utils/GxSubroutineIndex";
 
 async function openDoc(content: string): Promise<vscode.TextDocument> {
   return vscode.workspace.openTextDocument({ content, language: "genexus" });
@@ -319,6 +323,115 @@ suite("GxDocumentHighlightProvider", () => {
       createToken(),
     );
     assert.deepStrictEqual(fromPlainString, []);
+  });
+
+  test("reuses cached GxSubroutineIndex on the same document version and refreshes after edits", () => {
+    clearSubroutineIndexCache();
+    try {
+      const uri = vscode.Uri.parse("gxkb18:/Procedure/HighlightCacheProc.gx");
+      const createCountingDoc = (content: string, version: number) => {
+        const lines = content.split("\n");
+        let lineAtCalls = 0;
+        const doc = {
+          uri,
+          version,
+          languageId: "genexus",
+          lineCount: lines.length,
+          getText: (range?: vscode.Range) => {
+            if (!range) {
+              return content;
+            }
+            return (lines[range.start.line] ?? "").slice(
+              range.start.character,
+              range.end.character,
+            );
+          },
+          lineAt: (lineOrPos: number | vscode.Position) => {
+            lineAtCalls += 1;
+            const lineNumber =
+              typeof lineOrPos === "number" ? lineOrPos : lineOrPos.line;
+            const text = lines[lineNumber] ?? "";
+            return {
+              lineNumber,
+              text,
+              range: new vscode.Range(lineNumber, 0, lineNumber, text.length),
+            } as vscode.TextLine;
+          },
+        } as unknown as vscode.TextDocument;
+        return { doc, getLineAtCalls: () => lineAtCalls };
+      };
+
+      const provider = new GxDocumentHighlightProvider();
+      const v1 = createCountingDoc(
+        ["Do 'Calc'", "Sub 'Calc'", "    &x = 1", "EndSub"].join("\n"),
+        1,
+      );
+
+      // First call scans the document once and populates the shared subroutine index cache.
+      const firstHighlights = toSimple(
+        v1.doc,
+        provider.provideDocumentHighlights(
+          v1.doc,
+          new vscode.Position(1, 6),
+          createToken(),
+        ),
+      );
+      assert.deepStrictEqual(firstHighlights, [
+        { line: 0, start: 4, end: 8, text: "Calc", kind: vscode.DocumentHighlightKind.Text },
+        { line: 1, start: 5, end: 9, text: "Calc", kind: vscode.DocumentHighlightKind.Text },
+      ]);
+      const cachedV1 = getCachedSubroutineIndex(uri, 1);
+      assert.ok(cachedV1, "expected shared GxSubroutineIndex cache entry for version 1");
+      assert.strictEqual(v1.getLineAtCalls(), 4);
+
+      // Second call on the same document version reuses the cached index with zero rescanning.
+      const secondHighlights = toSimple(
+        v1.doc,
+        provider.provideDocumentHighlights(
+          v1.doc,
+          new vscode.Position(0, 5),
+          createToken(),
+        ),
+      );
+      assert.deepStrictEqual(secondHighlights, firstHighlights);
+      assert.strictEqual(
+        getCachedSubroutineIndex(uri, 1),
+        cachedV1,
+        "expected identical cached index instance on unchanged version",
+      );
+      assert.strictEqual(
+        v1.getLineAtCalls(),
+        4,
+        "expected no additional lineAt scans on cache hit",
+      );
+
+      // After an edit (version increments), the index refreshes and reflects the new Do call.
+      const v2 = createCountingDoc(
+        ["Do 'Calc'", "Do 'CALC'", "Sub 'Calc'", "    &x = 1", "EndSub"].join(
+          "\n",
+        ),
+        2,
+      );
+      const updatedHighlights = toSimple(
+        v2.doc,
+        provider.provideDocumentHighlights(
+          v2.doc,
+          new vscode.Position(2, 6),
+          createToken(),
+        ),
+      );
+      assert.deepStrictEqual(updatedHighlights, [
+        { line: 0, start: 4, end: 8, text: "Calc", kind: vscode.DocumentHighlightKind.Text },
+        { line: 1, start: 4, end: 8, text: "CALC", kind: vscode.DocumentHighlightKind.Text },
+        { line: 2, start: 5, end: 9, text: "Calc", kind: vscode.DocumentHighlightKind.Text },
+      ]);
+      const cachedV2 = getCachedSubroutineIndex(uri, 2);
+      assert.ok(cachedV2, "expected refreshed GxSubroutineIndex cache entry for version 2");
+      assert.notStrictEqual(cachedV2, cachedV1);
+      assert.strictEqual(v2.getLineAtCalls(), 5);
+    } finally {
+      clearSubroutineIndexCache();
+    }
   });
 
   test("highlights paired control-flow block keywords only at the matching nesting level", async () => {

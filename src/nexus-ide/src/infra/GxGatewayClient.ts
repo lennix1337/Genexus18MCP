@@ -1,7 +1,7 @@
 import * as http from "http";
 import * as vscode from "vscode";
 import { GxShadowService } from "../gxShadowService";
-import { DEFAULT_MCP_PORT } from "../constants";
+import { COMMAND_SHOW_OUTPUT, DEFAULT_MCP_PORT } from "../constants";
 import { Logger } from "../utils/Logger";
 
 const LEGACY_MCP_PROTOCOL_VERSION = "2025-11-25";
@@ -70,8 +70,14 @@ export class GxGatewayClient {
   private readonly _requestIdPrefix = `nexus-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   private readonly _modernClientId = `${this._requestIdPrefix}-client`;
   private _requestSequence = 0;
-  private static readonly statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10);
+  private static readonly statusBarItem = GxGatewayClient.createStatusBarItem();
   private static activeRequests = 0;
+
+  private static createStatusBarItem(): vscode.StatusBarItem {
+    const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10);
+    item.command = COMMAND_SHOW_OUTPUT;
+    return item;
+  }
 
   constructor(baseUrl: string, shadowService?: GxShadowService) {
     this._baseUrl = baseUrl;
@@ -710,6 +716,7 @@ export class GxGatewayClient {
     const suffix = requestLabel ? ` ${requestLabel}` : "";
     GxGatewayClient.statusBarItem.text = `$(sync~spin) GeneXus MCP: ${GxGatewayClient.activeRequests} op${GxGatewayClient.activeRequests === 1 ? "" : "s"}${suffix}`;
     GxGatewayClient.statusBarItem.tooltip = "MCP operations in progress";
+    GxGatewayClient.statusBarItem.command = COMMAND_SHOW_OUTPUT;
     GxGatewayClient.statusBarItem.show();
   }
 

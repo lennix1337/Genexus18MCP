@@ -1,8 +1,12 @@
 import * as vscode from "vscode";
 import {
   BlockKind,
+  CASE_BRANCH_REGEX,
   CLOSE_PATTERNS,
+  ELSE_REGEX,
   OPEN_PATTERNS,
+  REGION_END_REGEX,
+  REGION_START_REGEX,
   createGxScannerState,
   scanGxLine,
 } from "./utils/GxBlockScanner";
@@ -12,12 +16,6 @@ interface BlockFrame {
   start: number;
   branchStart?: number;
 }
-
-const REGION_START_REGEX = /^\s*\/\/\s*#?region\b/i;
-const REGION_END_REGEX = /^\s*\/\/\s*#?endregion\b/i;
-
-const ELSE_REGEX = /^else\b/i;
-const CASE_BRANCH_REGEX = /^(?:case|otherwise)\b/i;
 
 export class GxFoldingRangeProvider implements vscode.FoldingRangeProvider {
   public provideFoldingRanges(

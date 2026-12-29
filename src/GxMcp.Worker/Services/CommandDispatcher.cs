@@ -1816,6 +1816,10 @@ namespace GxMcp.Worker.Services
                 try
                 {
                     string kbPath = _kbService?.GetKbPath();
+                    if (!MemoryService.HasAnyUnsurfacedMemories(kbPath))
+                    {
+                        return fullJson;
+                    }
                     string objectType = typeFilter;
                     if (string.IsNullOrEmpty(objectType))
                     {
@@ -1849,6 +1853,10 @@ namespace GxMcp.Worker.Services
                 try
                 {
                     string kbPath = _kbService?.GetKbPath();
+                    if (!MemoryService.HasAnyUnsurfacedMemories(kbPath))
+                    {
+                        return readJson;
+                    }
                     string objectType = typeFilter;
                     if (string.IsNullOrEmpty(objectType))
                     {

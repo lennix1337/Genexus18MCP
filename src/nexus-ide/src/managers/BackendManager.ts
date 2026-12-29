@@ -58,10 +58,36 @@ export type BackendPreflightResult =
   | ({ ok: true } & ResolvedStartupEnvironment)
   | BackendStartFailure;
 
+export type BackendStatusKind =
+  | "untrusted-workspace"
+  | "missing-kb"
+  | "auto-start-disabled"
+  | "starting"
+  | "connected"
+  | "degraded"
+  | "disconnected"
+  | "stopped"
+  | "error";
+
+export interface BackendStatusEvent {
+  kind: BackendStatusKind;
+  message?: string;
+  detail?: string;
+  kbPath?: string;
+  reused?: boolean;
+  consecutiveFailures?: number;
+  failureReason?: BackendStartFailureReason;
+}
+
 export class BackendManager {
   private backendProcess: cp.ChildProcess | undefined;
   private healthMonitor: BackendHealthMonitor | undefined;
   private ownsBackendProcess = false;
+  private isStopping = false;
+  private pendingRestartPromise: Promise<BackendStartResult> | undefined;
+  private readonly _onDidChangeStatus = new vscode.EventEmitter<BackendStatusEvent>();
+  public readonly onDidChangeStatus: vscode.Event<BackendStatusEvent> = this._onDidChangeStatus.event;
+  private _currentStatus: BackendStatusEvent | undefined;
   public onRecovered: (() => Promise<void>) | undefined;
   private static readonly STARTUP_RETRIES = 20;
   private static readonly STARTUP_DELAY_MS = 1500;
@@ -72,6 +98,53 @@ export class BackendManager {
       this.context.extensionPath,
       "backend_manager_debug.log",
     );
+    this.context.subscriptions?.push(this._onDidChangeStatus);
+  }
+
+  public get currentStatus(): BackendStatusEvent | undefined {
+    return this._currentStatus;
+  }
+
+  public notifyHealthStatus(event: BackendStatusEvent): void {
+    this.emitStatus(event);
+  }
+
+  private emitStatus(event: BackendStatusEvent): void {
+    const nextEvent: BackendStatusEvent = {
+      ...event,
+      kbPath: event.kbPath ?? this._currentStatus?.kbPath,
+    };
+    this._currentStatus = nextEvent;
+    this._onDidChangeStatus.fire(nextEvent);
+  }
+
+  private emitPreflightFailure(failure: BackendStartFailure): void {
+    if (failure.reason === "untrusted-workspace") {
+      this.emitStatus({
+        kind: "untrusted-workspace",
+        message: failure.message,
+        failureReason: failure.reason,
+      });
+      return;
+    }
+
+    if (failure.reason === "missing-kb-path") {
+      this.emitStatus({
+        kind: "missing-kb",
+        message: failure.message,
+        detail: failure.path,
+        kbPath: "",
+        failureReason: failure.reason,
+      });
+      return;
+    }
+
+    this.emitStatus({
+      kind: "error",
+      message: failure.message,
+      detail: failure.detail ?? failure.path,
+      failureReason: failure.reason,
+    });
   }
 
   /**
@@ -239,6 +312,7 @@ export class BackendManager {
   ): Promise<BackendStartResult> {
     const preflight = await this.checkPreflight();
     if (!preflight.ok) {
+      this.emitPreflightFailure(preflight);
       return preflight;
     }
 
@@ -268,17 +342,35 @@ export class BackendManager {
       this.healthMonitor?.stop();
       this.healthMonitor = new BackendHealthMonitor(provider, this.context, this);
       this.healthMonitor.start();
+      this.emitStatus({
+        kind: "connected",
+        kbPath,
+        reused: true,
+        message: "MCP Gateway connected",
+      });
       return { ok: true, reused: true };
     }
 
     if (!BackendManager.shouldPersistRuntimeConfig(forceStart, autoStart)) {
       this.trace("Auto-start disabled and no ready gateway was detected.");
+      this.emitStatus({
+        kind: "auto-start-disabled",
+        kbPath,
+        message: "Backend auto-start is disabled and no running MCP Gateway was detected.",
+        failureReason: "auto-start-disabled",
+      });
       return {
         ok: false,
         reason: "auto-start-disabled",
         message: "Backend auto-start is disabled and no running MCP Gateway was detected.",
       };
     }
+
+    this.emitStatus({
+      kind: "starting",
+      kbPath,
+      message: "Starting MCP Gateway...",
+    });
 
     // Persist only after an effective start was authorized. In particular,
     // autoStart=false must not rewrite the shared config as a background side
@@ -321,21 +413,46 @@ export class BackendManager {
       this.trace(`Spawned gateway PID=${this.backendProcess?.pid ?? "unknown"}`);
 
       if (this.backendProcess) {
+        const spawned = this.backendProcess;
         this.backendProcess.on("error", (error) => {
           this.trace(`Gateway spawn error: ${error.message}`);
           Logger.error(`[BackendManager] Gateway spawn failed: ${error}`);
+          this.emitStatus({
+            kind: "error",
+            kbPath,
+            message: "Failed to start the GeneXus MCP Gateway process.",
+            detail: error.message,
+            failureReason: "gateway-startup-error",
+          });
         });
 
         this.backendProcess.on("exit", (code) => {
           this.trace(`Gateway process exit. code=${code ?? "null"}`);
           Logger.info(`[BackendManager] Gateway exited with code ${code}`);
+          // stop() or a restart already let go of this process: its late exit
+          // says nothing about the current gateway.
+          if (this.backendProcess !== spawned) return;
           this.backendProcess = undefined;
+          if (!this.isStopping) {
+            this.emitStatus({
+              kind: "disconnected",
+              kbPath,
+              message: `MCP Gateway exited (code ${code ?? "null"})`,
+            });
+          }
         });
       }
     } catch (e) {
       const detail = e instanceof Error ? e.message : String(e);
       this.trace(`Failed to spawn gateway: ${detail}`);
       Logger.error(`[BackendManager] Failed to spawn Gateway: ${detail}`);
+      this.emitStatus({
+        kind: "error",
+        kbPath,
+        message: "Failed to start the GeneXus MCP Gateway process.",
+        detail,
+        failureReason: "gateway-startup-error",
+      });
       return {
         ok: false,
         reason: "gateway-startup-error",
@@ -351,6 +468,13 @@ export class BackendManager {
       const detail = e instanceof Error ? e.message : String(e);
       this.trace(`waitForGatewayReady failed: ${detail}`);
       Logger.error(`[BackendManager] Gateway startup failed: ${detail}`);
+      this.emitStatus({
+        kind: "error",
+        kbPath,
+        message: "GeneXus MCP Gateway did not become ready in time.",
+        detail,
+        failureReason: "gateway-startup-error",
+      });
       return {
         ok: false,
         reason: "gateway-startup-error",
@@ -362,19 +486,36 @@ export class BackendManager {
     this.healthMonitor?.stop();
     this.healthMonitor = new BackendHealthMonitor(provider, this.context, this);
     this.healthMonitor.start();
+    this.emitStatus({
+      kind: "connected",
+      kbPath,
+      reused: false,
+      message: "MCP Gateway connected",
+    });
     return { ok: true, reused: false };
   }
 
-  stop() {
+  stop(emitStopped = true) {
     this.trace(
       `stop() called. ownsBackendProcess=${this.ownsBackendProcess} pid=${this.backendProcess?.pid ?? "none"}`,
     );
-    this.healthMonitor?.stop();
-    if (this.backendProcess && this.ownsBackendProcess) {
-      this.backendProcess.kill();
+    this.isStopping = true;
+    try {
+      this.healthMonitor?.stop();
+      if (this.backendProcess && this.ownsBackendProcess) {
+        this.backendProcess.kill();
+      }
+      this.backendProcess = undefined;
+      this.ownsBackendProcess = false;
+    } finally {
+      this.isStopping = false;
     }
-    this.backendProcess = undefined;
-    this.ownsBackendProcess = false;
+    if (emitStopped) {
+      this.emitStatus({
+        kind: "stopped",
+        message: "MCP Gateway stopped",
+      });
+    }
   }
 
   private async findBestKbPath(
@@ -453,13 +594,45 @@ export class BackendManager {
     provider: GxFileSystemProvider,
     forceStart = false,
   ): Promise<BackendStartResult> {
-    this.stop();
-    const result = await this.start(provider, forceStart);
-    if (result.ok && this.onRecovered) {
-      try { await this.onRecovered(); }
-      catch (e) { Logger.error(`[BackendManager] onRecovered callback failed: ${e}`); }
+    if (this.pendingRestartPromise) {
+      return this.pendingRestartPromise;
     }
-    return result;
+
+    const runRestart = async (): Promise<BackendStartResult> => {
+      this.emitStatus({
+        kind: "starting",
+        message: "Restarting MCP Gateway...",
+      });
+
+      this.stop(false);
+      let result: BackendStartResult;
+      try {
+        result = await this.start(provider, forceStart);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        this.emitStatus({
+          kind: "error",
+          message: "Failed to restart the GeneXus MCP Gateway.",
+          detail,
+          failureReason: "gateway-startup-error",
+        });
+        throw error;
+      }
+
+      if (result.ok && this.onRecovered) {
+        try { await this.onRecovered(); }
+        catch (e) { Logger.error(`[BackendManager] onRecovered callback failed: ${e}`); }
+      }
+      return result;
+    };
+
+    const restartPromise = runRestart().finally(() => {
+      if (this.pendingRestartPromise === restartPromise) {
+        this.pendingRestartPromise = undefined;
+      }
+    });
+    this.pendingRestartPromise = restartPromise;
+    return restartPromise;
   }
 
   private resolveLaunchSpec(backendDir: string): { command: string; args: string[] } {
@@ -721,6 +894,10 @@ export class BackendHealthMonitor {
       const status = await this.provider.callMcpMethod("ping", undefined, timeout);
       if (status) {
         this._consecutiveFailures = 0;
+        this.manager.notifyHealthStatus?.({
+          kind: "connected",
+          message: "MCP Gateway connected",
+        });
       } else {
         throw new Error("No response");
       }
@@ -729,7 +906,18 @@ export class BackendHealthMonitor {
 
       this._consecutiveFailures++;
       if (this._consecutiveFailures >= 3) {
+        this.manager.notifyHealthStatus?.({
+          kind: "disconnected",
+          consecutiveFailures: this._consecutiveFailures,
+          message: "GeneXus MCP Server stopped responding.",
+        });
         void this.showWarning();
+      } else {
+        this.manager.notifyHealthStatus?.({
+          kind: "degraded",
+          consecutiveFailures: this._consecutiveFailures,
+          message: `MCP Gateway health check retry (${this._consecutiveFailures}/3)`,
+        });
       }
     }
   }
