@@ -750,26 +750,29 @@ suite("GxCompletionItemProvider - cancellation, parallelism, and caching", () =>
     const capProvider = new GxCompletionItemProvider(fsProvider, () => "Source");
     queryCalls = 0;
     const maxEntries = GxCompletionItemProvider.QUERY_CACHE_MAX_ENTRIES;
-    const firstWordDoc = await openDoc("Word0");
-    await capProvider.provideCompletionItems(firstWordDoc, new vscode.Position(0, 5), NO_TOKEN, NO_CONTEXT);
-    for (let i = 1; i < maxEntries; i++) {
-      const d = await openDoc(`Word${i}`);
-      await capProvider.provideCompletionItems(d, new vscode.Position(0, `Word${i}`.length), NO_TOKEN, NO_CONTEXT);
+    // One line per word: the cache is keyed by the word, and opening one document
+    // per entry made the test spend its time budget in the VS Code host.
+    const words = await openDoc(
+      Array.from({ length: maxEntries + 1 }, (_, i) => `Word${i}`).join("\n"),
+    );
+    const complete = (i: number) =>
+      capProvider.provideCompletionItems(words, new vscode.Position(i, `Word${i}`.length), NO_TOKEN, NO_CONTEXT);
+
+    for (let i = 0; i < maxEntries; i++) {
+      await complete(i);
     }
     assert.strictEqual(queryCalls, maxEntries);
 
     // Adding one more entry evicts Word0 (oldest)
-    const overflowDoc = await openDoc(`Word${maxEntries}`);
-    await capProvider.provideCompletionItems(overflowDoc, new vscode.Position(0, `Word${maxEntries}`.length), NO_TOKEN, NO_CONTEXT);
+    await complete(maxEntries);
     assert.strictEqual(queryCalls, maxEntries + 1);
 
     // Word1 is still cached
-    const word1Doc = await openDoc("Word1");
-    await capProvider.provideCompletionItems(word1Doc, new vscode.Position(0, 5), NO_TOKEN, NO_CONTEXT);
+    await complete(1);
     assert.strictEqual(queryCalls, maxEntries + 1, "second-oldest entry should remain cached");
 
     // Word0 was evicted and triggers a new RPC
-    await capProvider.provideCompletionItems(firstWordDoc, new vscode.Position(0, 5), NO_TOKEN, NO_CONTEXT);
+    await complete(0);
     assert.strictEqual(queryCalls, maxEntries + 2, "oldest entry should have been evicted at capacity");
   });
 
