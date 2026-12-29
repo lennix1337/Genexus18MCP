@@ -182,6 +182,10 @@ export class CommandManager {
     private readonly shadowService?: GxShadowService,
     private readonly kbIndexingOptions?: Partial<KbIndexingOptions>,
     private readonly testController?: GxTestController,
+    private readonly revealInExplorer?: (
+      uri: vscode.Uri | undefined,
+      options?: { automatic: boolean; focus?: boolean },
+    ) => Promise<boolean>,
   ) {
     this.autoFixPreviewProvider =
       autoFixPreviewProvider ?? new AiAutoFixPreviewProvider();
@@ -583,55 +587,116 @@ export class CommandManager {
         );
       }),
 
-      vscode.commands.registerCommand("nexus-ide.newObject", async () => {
-        const types = Object.keys(TYPE_SUFFIX);
-        const selectedType = await vscode.window.showQuickPick(types, {
-          placeHolder: "Select object type to create",
-        });
-        if (!selectedType) return;
-        const name = await vscode.window.showInputBox({
-          prompt: `Enter name for the new ${selectedType}`,
-          placeHolder: "e.g. MyNewObject",
-        });
-        if (!name) return;
+      vscode.commands.registerCommand(
+        "nexus-ide.newObject",
+        async (containerItem?: GxTreeItem) => {
+          const isContainerTreeItem =
+            containerItem instanceof GxTreeItem ||
+            (!!containerItem &&
+              typeof containerItem === "object" &&
+              "resourceUri" in containerItem &&
+              (containerItem as { resourceUri?: unknown }).resourceUri instanceof
+                vscode.Uri);
+          const validContainer =
+            isContainerTreeItem && !containerItem.isVirtualGroup
+              ? containerItem
+              : undefined;
 
-        await vscode.window.withProgress(
-          {
-            location: vscode.ProgressLocation.Notification,
-            title: `Creating ${selectedType}: ${name}...`,
-            cancellable: false,
-          },
-          async () => {
-            try {
-              const result = await this.provider.callMcpTool(
-                "genexus_create_object",
-                {
+          let parentPath: string | undefined;
+          if (validContainer) {
+            if (typeof this.treeProvider.getRelativePath === "function") {
+              parentPath = this.treeProvider.getRelativePath(validContainer);
+            } else if (
+              this.shadowService?.shadowRoot &&
+              validContainer.resourceUri.scheme === "file"
+            ) {
+              const rel = path
+                .relative(
+                  path.resolve(this.shadowService.shadowRoot),
+                  path.resolve(validContainer.resourceUri.fsPath),
+                )
+                .replace(/\\/g, "/");
+              if (
+                rel &&
+                rel !== "." &&
+                !rel.startsWith("..") &&
+                !path.isAbsolute(rel)
+              ) {
+                parentPath = rel;
+              }
+            }
+          }
+
+          const types = Object.keys(TYPE_SUFFIX);
+          const selectedType = await vscode.window.showQuickPick(types, {
+            placeHolder: parentPath
+              ? `Select object type to create in ${parentPath}`
+              : "Select object type to create",
+          });
+          if (!selectedType) return;
+          const name = await vscode.window.showInputBox({
+            prompt: parentPath
+              ? `Enter name for the new ${selectedType} in ${parentPath}`
+              : `Enter name for the new ${selectedType}`,
+            placeHolder: "e.g. MyNewObject",
+          });
+          if (!name) return;
+
+          await vscode.window.withProgress(
+            {
+              location: vscode.ProgressLocation.Notification,
+              title: `Creating ${selectedType}: ${name}...`,
+              cancellable: false,
+            },
+            async () => {
+              try {
+                const payload: Record<string, unknown> = {
                   type: selectedType,
                   name: name,
-                },
-                60000,
-              );
-              if (isMcpSuccessResponse(result)) {
-                vscode.window.showInformationMessage(
-                  `${selectedType} '${name}' created!`,
+                };
+                if (parentPath) {
+                  payload.parentPath = parentPath;
+                }
+                const result = await this.provider.callMcpTool(
+                  "genexus_create_object",
+                  payload,
+                  60000,
                 );
-                const uri = GxUriParser.toEditorUri(selectedType, name);
-                await vscode.commands.executeCommand("vscode.open", uri);
-                this.provider.clearDirCache();
-                this.treeProvider.refresh();
-              } else {
+                if (isMcpSuccessResponse(result)) {
+                  vscode.window.showInformationMessage(
+                    `${selectedType} '${name}' created!`,
+                  );
+                  const uri = GxUriParser.toEditorUri(selectedType, name);
+                  await vscode.commands.executeCommand("vscode.open", uri);
+                  this.provider.clearDirCache();
+                  if (
+                    validContainer &&
+                    typeof this.treeProvider.refreshNode === "function"
+                  ) {
+                    this.treeProvider.refreshNode(validContainer);
+                  } else {
+                    this.treeProvider.refresh();
+                  }
+                  if (this.revealInExplorer) {
+                    await this.revealInExplorer(uri, {
+                      automatic: false,
+                      focus: false,
+                    });
+                  }
+                } else {
+                  vscode.window.showErrorMessage(
+                    formatMcpErrorMessage("Failed to create object:", result),
+                  );
+                }
+              } catch (e) {
                 vscode.window.showErrorMessage(
-                  formatMcpErrorMessage("Failed to create object:", result),
+                  formatMcpErrorMessage("Error creating object:", e),
                 );
               }
-            } catch (e) {
-              vscode.window.showErrorMessage(
-                formatMcpErrorMessage("Error creating object:", e),
-              );
-            }
-          },
-        );
-      }),
+            },
+          );
+        },
+      ),
     );
   }
 
@@ -972,19 +1037,70 @@ export class CommandManager {
         await vscode.window.showTextDocument(doc, { preview: false });
       }),
 
-      vscode.commands.registerCommand("nexus-ide.refreshTree", async () => {
-        const { ensureKbExplorerReady } = require("../extension");
-        const ready = await ensureKbExplorerReady(this.context, {
-          forceRematerialize: true,
-          reason: "Refresh Tree",
-        });
-        if (ready) {
-          this.contextManager.setStatusBarMessage(
-            "$(refresh) Nexus IDE: Tree refreshed",
-            3000,
-          );
-        }
-      }),
+      vscode.commands.registerCommand(
+        "nexus-ide.refreshTree",
+        async (item?: GxTreeItem) => {
+          const isTreeItem =
+            item instanceof GxTreeItem ||
+            (!!item &&
+              typeof item === "object" &&
+              "resourceUri" in item &&
+              (item as { resourceUri?: unknown }).resourceUri instanceof
+                vscode.Uri);
+
+          if (isTreeItem && !item.isVirtualGroup) {
+            this.treeProvider.refreshNode(item);
+            const label = item.label?.toString() || item.gxName;
+            this.contextManager.setStatusBarMessage(
+              label
+                ? `$(refresh) Nexus IDE: Refreshed ${label}`
+                : "$(refresh) Nexus IDE: Folder refreshed",
+              3000,
+            );
+            return;
+          }
+
+          const { ensureKbExplorerReady } = require("../extension");
+          const ready = await ensureKbExplorerReady(this.context, {
+            forceRematerialize: true,
+            reason: "Refresh Tree",
+          });
+          if (ready) {
+            this.contextManager.setStatusBarMessage(
+              "$(refresh) Nexus IDE: Tree refreshed",
+              3000,
+            );
+          }
+        },
+      ),
+
+      vscode.commands.registerCommand(
+        "nexus-ide.revealInExplorer",
+        async (uri?: vscode.Uri) => {
+          const targetUri =
+            uri instanceof vscode.Uri ? uri : GxUriParser.getActiveGxUri();
+          if (!targetUri || !GxUriParser.isGeneXusUri(targetUri)) {
+            vscode.window.showWarningMessage(
+              "Open a GeneXus object to reveal it in KB Explorer.",
+            );
+            return;
+          }
+
+          if (!this.revealInExplorer) {
+            return;
+          }
+
+          const revealed = await this.revealInExplorer(targetUri, {
+            automatic: false,
+            focus: true,
+          });
+          if (!revealed) {
+            vscode.window.showInformationMessage(
+              "Could not locate the active GeneXus object in KB Explorer.",
+            );
+          }
+        },
+      ),
 
       vscode.commands.registerCommand(
         "nexus-ide.refreshDiagnostics",
@@ -1065,15 +1181,48 @@ export class CommandManager {
       ),
       vscode.commands.registerCommand(
         "nexus-ide.showProperties",
-        async (uri?: vscode.Uri, controlName?: string) => {
-          const targetUri = uri || GxUriParser.getActiveGxUri();
+        async (target?: vscode.Uri | GxTreeItem, controlName?: unknown) => {
+          const resolvedControlName =
+            typeof controlName === "string" ? controlName : null;
+          const isTreeItem =
+            target instanceof GxTreeItem ||
+            (!!target &&
+              typeof target === "object" &&
+              "resourceUri" in target &&
+              (target as { resourceUri?: unknown }).resourceUri instanceof
+                vscode.Uri);
+
+          if (isTreeItem) {
+            const item = target as GxTreeItem;
+            if (item.isVirtualGroup) return;
+
+            const info = GxUriParser.parse(item.resourceUri);
+            const objType = info?.type || item.gxType;
+            const objName = info?.name || item.gxName;
+            if (!objType || !objName) return;
+
+            await PropertiesView.show(
+              `${objType}:${objName}`,
+              resolvedControlName,
+              this.provider,
+            );
+            return;
+          }
+
+          const targetUri =
+            (target instanceof vscode.Uri ? target : undefined) ||
+            GxUriParser.getActiveGxUri();
           if (!targetUri) return;
 
           const info = GxUriParser.parse(targetUri);
           if (!info) return;
 
-          const target = `${info.type}:${info.name}`;
-          await PropertiesView.show(target, controlName || null, this.provider);
+          const propTarget = `${info.type}:${info.name}`;
+          await PropertiesView.show(
+            propTarget,
+            resolvedControlName,
+            this.provider,
+          );
         },
       ),
 

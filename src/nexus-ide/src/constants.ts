@@ -6,6 +6,7 @@ export const CONFIG_MCP_PORT = "mcpPort";
 export const CONFIG_AUTO_START = "autoStartBackend";
 export const CONFIG_KB_PATH = "kbPath";
 export const CONFIG_INSTALL_PATH = "installationPath";
+export const CONFIG_EXPLORER_AUTO_REVEAL = "explorer.autoReveal";
 
 // Default values
 export const DEFAULT_MCP_PORT = 5000;

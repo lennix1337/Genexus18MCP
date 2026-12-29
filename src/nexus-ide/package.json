@@ -333,6 +333,18 @@
         "icon": "$(history)"
       },
       {
+        "command": "nexus-ide.showProperties",
+        "title": "Show Properties",
+        "category": "GeneXus",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "nexus-ide.revealInExplorer",
+        "title": "Reveal in KB Explorer",
+        "category": "GeneXus",
+        "icon": "$(target)"
+      },
+      {
         "command": "nexus-ide.switchPart.Structure",
         "title": "Structure",
         "icon": "$(layout)"
@@ -508,18 +520,57 @@
         {
           "command": "nexus-ide.autoFix.dismiss",
           "when": "resourceScheme == gx-autofix"
+        },
+        {
+          "command": "nexus-ide.revealInExplorer",
+          "when": "resourceLangId == genexus"
         }
       ],
       "view/item/context": [
         {
           "command": "nexus-ide.buildObject",
-          "when": "view == genexusExplorer && viewItem =~ /gx_(procedure|transaction|webpanel|sdpanel|dataprovider)/",
-          "group": "navigation"
+          "when": "view == genexusExplorer && viewItem =~ /^gx_(procedure|transaction|webpanel|sdpanel|dataprovider)$/",
+          "group": "1_build@1"
         },
         {
           "command": "nexus-ide.getSQL",
-          "when": "view == genexusExplorer && viewItem =~ /gx_(transaction|table)/",
-          "group": "navigation"
+          "when": "view == genexusExplorer && viewItem =~ /^gx_(transaction|table)$/",
+          "group": "1_build@2"
+        },
+        {
+          "command": "nexus-ide.runTest",
+          "when": "view == genexusExplorer && viewItem =~ /^gx_/ && viewItem != gx_folder && viewItem != gx_module",
+          "group": "2_quality@1"
+        },
+        {
+          "command": "nexus-ide.runLinter",
+          "when": "view == genexusExplorer && viewItem =~ /^gx_/ && viewItem != gx_folder && viewItem != gx_module",
+          "group": "2_quality@2"
+        },
+        {
+          "command": "nexus-ide.generateDiagram",
+          "when": "view == genexusExplorer && viewItem =~ /^gx_/ && viewItem != gx_folder && viewItem != gx_module",
+          "group": "3_inspect@1"
+        },
+        {
+          "command": "nexus-ide.viewHistory",
+          "when": "view == genexusExplorer && viewItem =~ /^gx_/ && viewItem != gx_folder && viewItem != gx_module",
+          "group": "3_inspect@2"
+        },
+        {
+          "command": "nexus-ide.showProperties",
+          "when": "view == genexusExplorer && viewItem =~ /^gx_/ && viewItem != gx_folder && viewItem != gx_module",
+          "group": "3_inspect@3"
+        },
+        {
+          "command": "nexus-ide.newObject",
+          "when": "view == genexusExplorer && viewItem =~ /^gx_(folder|module)$/",
+          "group": "1_creation@1"
+        },
+        {
+          "command": "nexus-ide.refreshTree",
+          "when": "view == genexusExplorer && viewItem =~ /^gx_(folder|module)$/",
+          "group": "2_refresh@1"
         }
       ],
       "editor/context": [
@@ -532,6 +583,11 @@
           "command": "nexus-ide.getSQL",
           "when": "resourceLangId == genexus && resourceFilename =~ /\\.(trn|tab)\\.gx$/",
           "group": "navigation"
+        },
+        {
+          "command": "nexus-ide.revealInExplorer",
+          "when": "resourceLangId == genexus",
+          "group": "navigation"
         }
       ],
       "editor/title/context": [
@@ -543,6 +599,11 @@
         {
           "command": "nexus-ide.getSQL",
           "when": "resourceLangId == genexus && resourceFilename =~ /\\.(trn|tab)\\.gx$/",
+          "group": "navigation"
+        },
+        {
+          "command": "nexus-ide.revealInExplorer",
+          "when": "resourceLangId == genexus",
           "group": "navigation"
         }
       ],
@@ -663,6 +724,11 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically start the MCP backend when the extension activates."
+        },
+        "genexus.explorer.autoReveal": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically reveal and select the active GeneXus object in KB Explorer when the view is visible."
         },
         "genexus.logLevel": {
           "type": "string",
