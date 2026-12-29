@@ -9,11 +9,14 @@ use super::{
 use crate::{
     catalog::{Catalog, KbObject, ObjectKind},
     csharp::webform,
+    kb::{CatalogTypeResolver, CatalogTypeSnapshot},
     navigation::{
         ExtendedTable, NavigationReport, compute_extended_tables, specify_procedure_with_tables,
         specify_transaction_attribute_formula,
     },
-    table::{SqlDialect, Table, derive_tables_from_transaction, derive_tables_partial},
+    table::{
+        SqlDialect, Table, derive_tables_from_transaction, derive_tables_partial_with_resolver,
+    },
     transaction::{TransactionLevel, TransactionStructure},
 };
 use std::{
@@ -43,7 +46,10 @@ pub(super) fn specify_phase(
 
     // Each Transaction derives or is refused on its own. A refused one is an error naming it, and the tables
     // of the others are still derived, so the Procedures that do not use it are specified.
-    let (tables, physical_failures) = derive_tables_partial(catalog);
+    let mut type_resolver = CatalogTypeResolver::new(catalog);
+    let (tables, physical_failures) =
+        derive_tables_partial_with_resolver(catalog, &mut type_resolver);
+    let type_snapshot = type_resolver.into_snapshot();
     if options.fail_fast {
         if let Some(err) = physical_failures.first() {
             return Err(format!("failed to derive physical tables: {err}"));
@@ -105,7 +111,7 @@ pub(super) fn specify_phase(
         })
         .collect();
     for chunk_findings in map_chunks(&manifest.transactions, concurrency, |chunk| {
-        verify_transactions(chunk, catalog, &tables, &web_checked, dialect)
+        verify_transactions(chunk, &type_snapshot, &tables, &web_checked, dialect)
     }) {
         findings.merge(chunk_findings);
     }
@@ -175,7 +181,7 @@ fn specify_procedures(
 /// Verifies the formulas of each Transaction and warns about what its STRUCTURE part leaves unchecked.
 fn verify_transactions(
     transactions: &[&KbObject],
-    catalog: &Catalog,
+    type_snapshot: &CatalogTypeSnapshot<'_>,
     all_tables: &[Table],
     web_checked: &BTreeSet<String>,
     dialect: SqlDialect,
@@ -199,10 +205,8 @@ fn verify_transactions(
                 .warnings
                 .push(key_references_warning(&txn.name, web_checked));
         }
-        let resolve_attr = |name: &str| -> Option<crate::model::DataType> {
-            let mut visited = BTreeSet::new();
-            crate::kb::resolve_domain_or_attribute_data_type(catalog, name, &mut visited, 0).ok()
-        };
+        let resolve_attr =
+            |name: &str| -> Option<crate::model::DataType> { type_snapshot.resolve(name).ok() };
         let txn_tables =
             derive_tables_from_transaction(&structure, resolve_attr).unwrap_or_default();
         verify_level_formulas(

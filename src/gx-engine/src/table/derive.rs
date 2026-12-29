@@ -185,11 +185,18 @@ pub fn derive_tables_from_catalog(catalog: &Catalog) -> Result<Vec<Table>, Strin
 /// is refused the same way (see `resolve_key_references`). The tables returned are those of the Transactions that
 /// derived, with their key references and the cross-Transaction foreign keys inferred among them.
 pub fn derive_tables_partial(catalog: &Catalog) -> (Vec<Table>, Vec<String>) {
-    // Map attribute name -> DataType using catalog Attributes and Domains
-    let resolve_attr = |name: &str| -> Option<DataType> {
-        let mut visited = BTreeSet::new();
-        crate::kb::resolve_domain_or_attribute_data_type(catalog, name, &mut visited, 0).ok()
-    };
+    let mut resolver = crate::kb::CatalogTypeResolver::new(catalog);
+    derive_tables_partial_with_resolver(catalog, &mut resolver)
+}
+
+pub(crate) fn derive_tables_partial_with_resolver(
+    catalog: &Catalog,
+    resolver: &mut crate::kb::CatalogTypeResolver<'_>,
+) -> (Vec<Table>, Vec<String>) {
+    // Map attribute name -> DataType using the scoped catalog type resolver
+    let resolver = std::cell::RefCell::new(resolver);
+    let resolve_attr =
+        |name: &str| -> Option<DataType> { resolver.borrow_mut().resolve(name).ok() };
 
     // One outcome per Transaction, in catalog order: its tables, or the reason they cannot be derived.
     let mut outcomes: Vec<Result<DerivedTransaction, String>> = Vec::new();
@@ -508,4 +515,226 @@ fn derive_transaction_tables(
         tables,
         key_references: structure.key_references,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        catalog::{Edit, ObjectId, Reference, ReferenceKind, SourcePart},
+        transaction::TransactionAttributeRef,
+    };
+
+    fn make_domain_concrete(id: &str, name: &str, dt: DataType) -> KbObject {
+        let mut obj = KbObject::new(ObjectId::new(id).unwrap(), name, ObjectKind::Domain);
+        obj.source_parts.push(SourcePart {
+            name: "TYPE".into(),
+            source: serde_json::to_string(&dt).unwrap(),
+        });
+        obj
+    }
+
+    fn make_based_on(
+        id: &str,
+        name: &str,
+        kind: ObjectKind,
+        target_id: &str,
+        target_name: &str,
+    ) -> KbObject {
+        let mut obj = KbObject::new(ObjectId::new(id).unwrap(), name, kind);
+        obj.references.push(Reference {
+            kind: ReferenceKind::BasedOn,
+            target: ObjectId::new(target_id).unwrap(),
+        });
+        obj.source_parts.push(SourcePart {
+            name: "TYPE".into(),
+            source: format!(r#"{{"based_on":"{target_name}"}}"#),
+        });
+        obj
+    }
+
+    fn make_transaction(id: &str, name: &str, key_attr: &str, non_key_attrs: &[&str]) -> KbObject {
+        let mut attrs = vec![TransactionAttributeRef {
+            name: key_attr.into(),
+            is_key: true,
+            data_type: None,
+            formula: None,
+            is_nullable: false,
+            is_foreign_key: false,
+        }];
+        for &attr_name in non_key_attrs {
+            attrs.push(TransactionAttributeRef {
+                name: attr_name.into(),
+                is_key: false,
+                data_type: None,
+                formula: None,
+                is_nullable: true,
+                is_foreign_key: false,
+            });
+        }
+        let structure = TransactionStructure {
+            root: TransactionLevel {
+                name: name.into(),
+                description: None,
+                attributes: attrs,
+                levels: Vec::new(),
+            },
+            is_business_component: false,
+            rules: Vec::new(),
+            key_references: Vec::new(),
+        };
+        let mut obj = KbObject::new(ObjectId::new(id).unwrap(), name, ObjectKind::Transaction);
+        obj.source_parts.push(SourcePart {
+            name: "STRUCTURE".into(),
+            source: serde_json::to_string(&structure).unwrap(),
+        });
+        obj
+    }
+
+    fn catalog_of(objects: Vec<KbObject>) -> Catalog {
+        let edits: Vec<Edit> = objects.into_iter().map(Edit::Upsert).collect();
+        let mut catalog = Catalog::empty();
+        catalog.apply(0, &edits).unwrap();
+        catalog
+    }
+
+    #[test]
+    fn derive_tables_partial_parses_each_type_part_at_most_once_across_many_transactions() {
+        let id_dt = DataType::Numeric {
+            precision: 9,
+            scale: 0,
+        };
+        let name_dt = DataType::Varchar { length: 80 };
+        let mut objects = vec![
+            make_domain_concrete("d-id-0", "IdRoot", id_dt.clone()),
+            make_based_on("d-id-1", "IdMid", ObjectKind::Domain, "d-id-0", "IdRoot"),
+            make_based_on("d-id-2", "IdLeaf", ObjectKind::Domain, "d-id-1", "IdMid"),
+            make_domain_concrete("d-nm-0", "NameRoot", name_dt.clone()),
+            make_based_on(
+                "d-nm-1",
+                "NameLeaf",
+                ObjectKind::Domain,
+                "d-nm-0",
+                "NameRoot",
+            ),
+            make_based_on(
+                "a-id",
+                "SharedId",
+                ObjectKind::Attribute,
+                "d-id-2",
+                "IdLeaf",
+            ),
+            make_based_on(
+                "a-nm",
+                "SharedName",
+                ObjectKind::Attribute,
+                "d-nm-1",
+                "NameLeaf",
+            ),
+        ];
+        // 50 transactions all referencing the same chained attributes
+        for i in 0..50 {
+            objects.push(make_transaction(
+                &format!("t-{i:02}"),
+                &format!("Txn{i}"),
+                "SharedId",
+                &["SharedName"],
+            ));
+        }
+        let catalog = catalog_of(objects);
+        let mut resolver = crate::kb::CatalogTypeResolver::new(&catalog);
+        let (tables, failures) = derive_tables_partial_with_resolver(&catalog, &mut resolver);
+
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(tables.len(), 50);
+        for table in &tables {
+            assert_eq!(table.columns[0].data_type, id_dt);
+            assert_eq!(table.columns[1].data_type, name_dt);
+        }
+        // Only 7 Domain/Attribute objects exist; each TYPE part must be parsed exactly once.
+        assert_eq!(resolver.type_parse_count(), 7);
+    }
+
+    #[test]
+    fn derive_tables_partial_enforces_depth_limit_cycle_and_module_collision() {
+        let base_dt = DataType::Numeric {
+            precision: 6,
+            scale: 0,
+        };
+        let mut objects = vec![make_domain_concrete("d-00", "D0", base_dt.clone())];
+        for i in 1..=16 {
+            objects.push(make_based_on(
+                &format!("d-{i:02}"),
+                &format!("D{i}"),
+                ObjectKind::Domain,
+                &format!("d-{:02}", i - 1),
+                &format!("D{}", i - 1),
+            ));
+        }
+        // AttrOk at depth 16 (AttrOk -> D15 -> ... -> D0 => 16 hops)
+        objects.push(make_based_on(
+            "a-ok",
+            "AttrOk",
+            ObjectKind::Attribute,
+            "d-15",
+            "D15",
+        ));
+        // AttrTooDeep at depth 17 (AttrTooDeep -> D16 -> ... -> D0 => 17 hops)
+        objects.push(make_based_on(
+            "a-deep",
+            "AttrTooDeep",
+            ObjectKind::Attribute,
+            "d-16",
+            "D16",
+        ));
+        // Cycle attributes
+        objects.push(make_based_on(
+            "a-cyc-1",
+            "CycA",
+            ObjectKind::Attribute,
+            "a-cyc-2",
+            "CycB",
+        ));
+        objects.push(make_based_on(
+            "a-cyc-2",
+            "CycB",
+            ObjectKind::Attribute,
+            "a-cyc-1",
+            "CycA",
+        ));
+        // Earlier-ID Module colliding with Attribute name
+        objects.push(KbObject::new(
+            ObjectId::new("a-000-mod").unwrap(),
+            "CollidingAttr",
+            ObjectKind::Module,
+        ));
+        objects.push(make_based_on(
+            "z-999-att",
+            "CollidingAttr",
+            ObjectKind::Attribute,
+            "d-00",
+            "D0",
+        ));
+        // Transactions
+        objects.push(make_transaction("t-1", "TxnOk", "AttrOk", &[]));
+        objects.push(make_transaction("t-2", "TxnDeep", "AttrTooDeep", &[]));
+        objects.push(make_transaction("t-3", "TxnCycle", "CycA", &[]));
+        objects.push(make_transaction(
+            "t-4",
+            "TxnCollision",
+            "CollidingAttr",
+            &[],
+        ));
+
+        let catalog = catalog_of(objects);
+        let (tables, failures) = derive_tables_partial(&catalog);
+
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].name, "TxnOk");
+        assert_eq!(tables[0].columns[0].data_type, base_dt);
+        assert_eq!(failures.len(), 3);
+        assert!(failures[0].contains("TxnDeep") && failures[0].contains("AttrTooDeep"));
+        assert!(failures[1].contains("TxnCycle") && failures[1].contains("CycA"));
+        assert!(failures[2].contains("TxnCollision") && failures[2].contains("CollidingAttr"));
+    }
 }
