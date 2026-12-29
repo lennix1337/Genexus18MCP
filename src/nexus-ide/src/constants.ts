@@ -16,6 +16,12 @@ export const HEALTH_CHECK_TIMEOUT_INDEXING = 15000;
 
 // Command, View, and MCP Provider IDs
 export const COMMAND_PREFIX = "nexus-ide";
+export const COMMAND_OPEN_KB = "nexus-ide.openKb";
+export const COMMAND_INDEX_KB = "nexus-ide.indexKb";
+export const COMMAND_RESTART_BACKEND = "nexus-ide.restartBackend";
+export const COMMAND_SHOW_OUTPUT = "nexus-ide.showOutput";
+export const LANGUAGE_STATUS_BACKEND_ID = "nexus-ide.backendStatus";
+export const LANGUAGE_STATUS_KB_CONTEXT_ID = "nexus-ide.kbContextStatus";
 export const VIEW_EXPLORER = "genexusExplorer";
 export const VIEW_ACTIONS = "genexusActions";
 export const MCP_SERVER_PROVIDER_ID = "genexus-mcp";

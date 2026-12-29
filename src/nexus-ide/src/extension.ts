@@ -19,6 +19,10 @@ import { KbIndexingOptions, runKbIndexing } from "./managers/KbIndexingControlle
 import { ShadowManager } from "./managers/ShadowManager";
 import { ContextManager } from "./managers/ContextManager";
 import { CommandManager } from "./managers/CommandManager";
+import {
+  IndexingStatusReporter,
+  LanguageStatusManager,
+} from "./managers/LanguageStatusManager";
 import { ProviderManager } from "./managers/ProviderManager";
 import { McpDiscoveryManager } from "./managers/McpDiscoveryManager";
 import { SyncManager } from "./managers/SyncManager";
@@ -27,6 +31,8 @@ import { resolveGatewayHttpPort, tryReadGatewayConfig } from "./utils/GatewayCon
 import { throwIfMcpError } from "./utils/McpErrorFormatter";
 import { Logger } from "./utils/Logger";
 import { 
+  COMMAND_RESTART_BACKEND,
+  COMMAND_SHOW_OUTPUT,
   GX_SCHEME, 
   STATE_KEY_FOLDER_ADDED, 
   VIEW_EXPLORER, 
@@ -42,11 +48,13 @@ let isActivated = false;
 let activeShadowRoot: string | undefined;
 let pendingMountPromise: Promise<void> | undefined;
 let pendingKbBootstrapPromise: Promise<void> | undefined;
+let pendingManualRestartPromise: Promise<void> | undefined;
 let lifecycleLogPath: string | undefined;
 let activeProvider: GxFileSystemProvider | undefined;
 let activeTreeProvider: GxTreeProvider | undefined;
 let activeShadowService: GxShadowService | undefined;
 let activeTestController: GxTestController | undefined;
+let activeLanguageStatusManager: LanguageStatusManager | undefined;
 let initializationPromise: Promise<void> | undefined;
 
 type BootstrapReporter = (message: string) => void;
@@ -187,31 +195,42 @@ export async function rebuildSearchIndex(
   provider: GxFileSystemProvider,
   report?: BootstrapReporter,
   options?: Partial<KbIndexingOptions>,
+  indexingReporter: IndexingStatusReporter | undefined = activeLanguageStatusManager,
 ): Promise<void> {
   reportBootstrapStatus("Starting KB reindex...", report);
+  indexingReporter?.reportIndexingStarted("Rebuilding KB index...");
   vscode.window.setStatusBarMessage(
     "$(sync~spin) GeneXus: Rebuilding KB index...",
     5000,
   );
 
-  const result = await runKbIndexing(provider, {
-    pollIntervalMs: 1500,
-    includeTimestamp: true,
-    ...options,
-    onProgress: ({ processed, total, statusText }) => {
-      const progressMessage =
-        `Indexing KB ${processed}/${total}${statusText ? ` - ${statusText}` : ""}`;
+  try {
+    const result = await runKbIndexing(provider, {
+      pollIntervalMs: 1500,
+      includeTimestamp: true,
+      ...options,
+      onProgress: ({ processed, total, statusText }) => {
+        const progressMessage =
+          `Indexing KB ${processed}/${total}${statusText ? ` - ${statusText}` : ""}`;
 
-      vscode.window.setStatusBarMessage(
-        `$(sync~spin) GeneXus: ${progressMessage}`,
-        2000,
-      );
-      reportBootstrapStatus(progressMessage, report);
-    },
-  });
+        indexingReporter?.reportIndexingProgress(processed, total, statusText);
+        vscode.window.setStatusBarMessage(
+          `$(sync~spin) GeneXus: ${progressMessage}`,
+          2000,
+        );
+        reportBootstrapStatus(progressMessage, report);
+      },
+    });
 
-  if (result.status === "completed") {
-    reportBootstrapStatus("Search index completed.", report);
+    if (result.status === "completed") {
+      indexingReporter?.reportIndexingCompleted(result.processed, result.total);
+      reportBootstrapStatus("Search index completed.", report);
+    } else if (result.status === "cancelled") {
+      indexingReporter?.reportIndexingCancelled();
+    }
+  } catch (error) {
+    indexingReporter?.reportIndexingError(getErrorMessage(error));
+    throw error;
   }
 }
 
@@ -464,6 +483,47 @@ export function activate(context: vscode.ExtensionContext) {
         reason: "Refresh KB Explorer",
       });
     }),
+    vscode.commands.registerCommand(COMMAND_RESTART_BACKEND, async () => {
+      Logger.info(`[Nexus IDE] Command '${COMMAND_RESTART_BACKEND}' triggered.`);
+      if (pendingManualRestartPromise) {
+        return pendingManualRestartPromise;
+      }
+
+      const runManualRestart = async (): Promise<void> => {
+        if (initializationPromise) {
+          await initializationPromise;
+        }
+        if (!activeProvider || !backendManager) {
+          await notifyKbStartupFailure(
+            "Restart MCP Backend",
+            new Error("Extension services are not ready yet."),
+          );
+          return;
+        }
+
+        try {
+          const result = await backendManager.restart(activeProvider, true);
+          if (!result.ok) {
+            await notifyKbStartupFailure("Restart MCP Backend", result);
+          }
+        } catch (error) {
+          await notifyKbStartupFailure("Restart MCP Backend", error);
+        } finally {
+          activeLanguageStatusManager?.ensureNotBusy();
+        }
+      };
+
+      const restartTask = runManualRestart().finally(() => {
+        if (pendingManualRestartPromise === restartTask) {
+          pendingManualRestartPromise = undefined;
+        }
+      });
+      pendingManualRestartPromise = restartTask;
+      return restartTask;
+    }),
+    vscode.commands.registerCommand(COMMAND_SHOW_OUTPUT, () => {
+      Logger.show();
+    }),
   );
 
   // 2. REGISTER FILESYSTEM PROVIDER
@@ -617,7 +677,11 @@ function initializeExtension(
 
   // Initialize Managers
   backendManager = new BackendManager(context);
-  const contextManager = new ContextManager(context, provider);
+  const languageStatusManager = new LanguageStatusManager(context, backendManager);
+  activeLanguageStatusManager = languageStatusManager;
+  const contextManager = new ContextManager(context, provider, (activeContext) => {
+    languageStatusManager.updateActiveContext(activeContext);
+  });
   const shadowService = new GxShadowService(provider.baseUrl, activeShadowRoot);
   provider.setShadowService(shadowService);
 
@@ -704,6 +768,7 @@ function initializeExtension(
     shadowService,
     undefined,
     testController,
+    languageStatusManager,
   );
   commandManager.register();
 
@@ -987,6 +1052,8 @@ export async function deactivate(): Promise<void> {
   appendLifecycleLog("[Nexus IDE] deactivate()");
   isActivated = false;
   activeTestController = undefined;
+  activeLanguageStatusManager = undefined;
+  pendingManualRestartPromise = undefined;
   if (activeShadowService) {
     try {
       await activeShadowService.flushMirrorIndex();
