@@ -709,5 +709,182 @@ namespace GxMcp.Worker.Tests
             }
             finally { cache.DeleteOnDiskSnapshot(); }
         }
+
+        [Fact]
+        public void ShardedLoad_ColdLoadOpensEachShardFileOnce()
+        {
+            string kbPath = UniqueKbPath();
+            var cache = new IndexCacheService();
+            cache.Initialize(kbPath, proactiveLoad: false);
+            try
+            {
+                var entries = Enumerable.Range(0, 64)
+                    .Select(i => Entry("Procedure", "SinglePassProc" + i))
+                    .ToArray();
+                cache.ReplaceAll(entries);
+                Assert.True(cache.FlushNow(), IndexCacheService.LastFlushErrorMessage ?? "no error");
+
+                var reloaded = new IndexCacheService();
+                reloaded.Initialize(kbPath, proactiveLoad: false);
+                var idx = reloaded.GetIndex();
+
+                Assert.Equal(entries.Length, idx.Objects.Count);
+                Assert.Equal(IndexCacheService.ShardCount, reloaded.ShardFileOpenCountForTest);
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
+        }
+
+        [Fact]
+        public void ShardedLoad_RejectsTrailingBytesWithShardHashMismatch()
+        {
+            string kbPath = UniqueKbPath();
+            var cache = new IndexCacheService();
+            cache.Initialize(kbPath, proactiveLoad: false);
+            try
+            {
+                cache.ReplaceAll(new[] { Entry("Procedure", "TrailingBytesProbe") });
+                Assert.True(cache.FlushNow(), IndexCacheService.LastFlushErrorMessage ?? "no error");
+
+                int shard = IndexCacheService.ShardOf("Procedure:TrailingBytesProbe");
+                File.AppendAllText(cache.ShardFilePathForTest(shard), "crash-mix");
+
+                var reloaded = new IndexCacheService();
+                reloaded.Initialize(kbPath, proactiveLoad: false);
+                var ex = Assert.ThrowsAny<Exception>(() => reloaded.GetIndex());
+                Assert.Contains("shard hash mismatch: " + shard, ex.Message);
+                Assert.Null(reloaded.TryGetLoadedIndex());
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
+        }
+
+        [Fact]
+        public void ShardedLoad_RejectsMidStreamCorruptedShardAndDoesNotPublishPartialIndex()
+        {
+            string kbPath = UniqueKbPath();
+            var cache = new IndexCacheService();
+            cache.Initialize(kbPath, proactiveLoad: false);
+            try
+            {
+                var entries = Enumerable.Range(0, 32)
+                    .Select(i => Entry("Procedure", "CorruptMidStream" + i))
+                    .ToArray();
+                cache.ReplaceAll(entries);
+                Assert.True(cache.FlushNow(), IndexCacheService.LastFlushErrorMessage ?? "no error");
+
+                int shard = IndexCacheService.ShardOf("Procedure:CorruptMidStream0");
+                string shardPath = cache.ShardFilePathForTest(shard);
+                byte[] bytes = File.ReadAllBytes(shardPath);
+                int mid = Math.Max(10, bytes.Length / 2);
+                for (int i = mid; i < Math.Min(bytes.Length, mid + 8); i++)
+                    bytes[i] ^= 0xFF;
+                File.WriteAllBytes(shardPath, bytes);
+
+                var reloaded = new IndexCacheService();
+                reloaded.Initialize(kbPath, proactiveLoad: false);
+                Assert.ThrowsAny<Exception>(() => reloaded.GetIndex());
+                Assert.Null(reloaded.TryGetLoadedIndex());
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
+        }
+
+        [Fact]
+        public void ShardedLoad_AllowsLegacyManifestWithoutShardHashes()
+        {
+            string kbPath = UniqueKbPath();
+            var cache = new IndexCacheService();
+            cache.Initialize(kbPath, proactiveLoad: false);
+            try
+            {
+                var entries = new[] { Entry("Procedure", "LegacyNoHash1"), Entry("Transaction", "LegacyNoHash2") };
+                cache.ReplaceAll(entries);
+                Assert.True(cache.FlushNow(), IndexCacheService.LastFlushErrorMessage ?? "no error");
+
+                string manifestPath = cache.ShardManifestPathForTest;
+                var manifestObj = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(manifestPath));
+                manifestObj.Remove("ShardHashes");
+                File.WriteAllText(manifestPath, manifestObj.ToString(Newtonsoft.Json.Formatting.None), new UTF8Encoding(false));
+
+                var reloaded = new IndexCacheService();
+                reloaded.Initialize(kbPath, proactiveLoad: false);
+                var idx = reloaded.GetIndex();
+
+                Assert.Equal(entries.Length, idx.Objects.Count);
+                Assert.True(idx.Objects.ContainsKey("Procedure:LegacyNoHash1"));
+                Assert.True(idx.Objects.ContainsKey("Transaction:LegacyNoHash2"));
+                Assert.Equal(IndexCacheService.ShardCount, reloaded.ShardFileOpenCountForTest);
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
+        }
+
+        [Fact]
+        public void ShardedLoad_RejectsIncompleteShardHashManifestBeforeOpeningShards()
+        {
+            string kbPath = UniqueKbPath();
+            var cache = new IndexCacheService();
+            cache.Initialize(kbPath, proactiveLoad: false);
+            try
+            {
+                cache.ReplaceAll(new[] { Entry("Procedure", "IncompleteHashManifest") });
+                Assert.True(cache.FlushNow(), IndexCacheService.LastFlushErrorMessage ?? "no error");
+
+                string manifestPath = cache.ShardManifestPathForTest;
+                var manifestObj = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(manifestPath));
+                var hashes = (Newtonsoft.Json.Linq.JObject)manifestObj["ShardHashes"];
+                hashes.Remove("0");
+                File.WriteAllText(manifestPath, manifestObj.ToString(Newtonsoft.Json.Formatting.None), new UTF8Encoding(false));
+
+                var reloaded = new IndexCacheService();
+                reloaded.Initialize(kbPath, proactiveLoad: false);
+                var ex = Assert.ThrowsAny<Exception>(() => reloaded.GetIndex());
+                Assert.Contains("shard hash manifest is incomplete", ex.Message);
+                Assert.Equal(0, reloaded.ShardFileOpenCountForTest);
+                Assert.Null(reloaded.TryGetLoadedIndex());
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
+        }
+
+        [Fact]
+        public void ShardedLoad_RejectsDuplicateKeysWithinSameShard()
+        {
+            string kbPath = UniqueKbPath();
+            var cache = new IndexCacheService();
+            cache.Initialize(kbPath, proactiveLoad: false);
+            try
+            {
+                var entry = Entry("Procedure", "DupWithinShard");
+                cache.ReplaceAll(new[] { entry });
+                Assert.True(cache.FlushNow(), IndexCacheService.LastFlushErrorMessage ?? "no error");
+
+                int shard = IndexCacheService.ShardOf("Procedure:DupWithinShard");
+                string shardPath = cache.ShardFilePathForTest(shard);
+                string entryJson = Newtonsoft.Json.JsonConvert.SerializeObject(entry);
+                string duplicateShardJson = "{\"Procedure:DupWithinShard\":" + entryJson + ",\"Procedure:DupWithinShard\":" + entryJson + "}";
+                using (var fs = File.Create(shardPath))
+                using (var gz = new GZipStream(fs, CompressionMode.Compress))
+                using (var writer = new StreamWriter(gz, new UTF8Encoding(false)))
+                {
+                    writer.Write(duplicateShardJson);
+                }
+
+                // Update the manifest hash for this shard so the test specifically proves
+                // streaming deserialization rejects intra-shard duplicate keys.
+                string newHash;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (var fs = File.OpenRead(shardPath))
+                    newHash = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
+
+                string manifestPath = cache.ShardManifestPathForTest;
+                var manifestObj = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(manifestPath));
+                manifestObj["ShardHashes"][shard.ToString()] = newHash;
+                File.WriteAllText(manifestPath, manifestObj.ToString(Newtonsoft.Json.Formatting.None), new UTF8Encoding(false));
+
+                var reloaded = new IndexCacheService();
+                reloaded.Initialize(kbPath, proactiveLoad: false);
+                var ex = Assert.ThrowsAny<Exception>(() => reloaded.GetIndex());
+                Assert.Contains("duplicate shard key: Procedure:DupWithinShard", ex.Message);
+                Assert.Null(reloaded.TryGetLoadedIndex());
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
+        }
     }
 }

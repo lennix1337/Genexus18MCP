@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using GxMcp.Worker.Models;
 using GxMcp.Worker.Services;
 using Xunit;
 using Xunit.Abstractions;
@@ -96,6 +99,80 @@ ShardOf 200,000 keys:
 ==========================";
             _output.WriteLine(report);
             Console.WriteLine(report);
+        }
+
+        [Fact]
+        public void Benchmark_ShardedColdLoad()
+        {
+            const int EntryCount = 16000;
+            string kbPath = Path.Combine(Path.GetTempPath(), "gxmcp-shardbench-" + Guid.NewGuid().ToString("N"));
+            var writer = new IndexCacheService();
+            writer.Initialize(kbPath, proactiveLoad: false);
+            try
+            {
+                string[] types = { "Procedure", "Transaction", "WebPanel", "DataProvider", "SDT", "Attribute", "Table", "Domain" };
+                var entries = new List<SearchIndex.IndexEntry>(EntryCount);
+                for (int i = 0; i < EntryCount; i++)
+                {
+                    string type = types[i % types.Length];
+                    string name = $"{type}BenchObject{i:D5}";
+                    entries.Add(new SearchIndex.IndexEntry
+                    {
+                        Name = name,
+                        Type = type,
+                        Guid = new Guid(i + 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1).ToString(),
+                        Description = $"Synthetic benchmark object {i} for sharded cold-load verification and GC profiling",
+                        Path = $"Root Module/Domain{i % 12}/SubModule{i % 32}/{name}",
+                        Module = $"Domain{i % 12}.SubModule{i % 32}",
+                        SourceSnippet = $"// synthetic snippet for {name}\nparm(in:&Input{i}, out:&Output{i});\nfor each Table{i % 64}\n  where KeyId = &Input{i}\nendfor",
+                        Calls = new List<string> { $"ProcedureBenchObject{(i + 1) % EntryCount:D5}", $"ProcedureBenchObject{(i + 7) % EntryCount:D5}" },
+                        CalledBy = new List<string> { $"WebPanelBenchObject{(i + 3) % EntryCount:D5}" }
+                    });
+                }
+
+                writer.ReplaceAll(entries);
+                Assert.True(writer.FlushNow(), IndexCacheService.LastFlushErrorMessage ?? "no error");
+
+                // Warmup one cold load to JIT deserialization and crypto paths.
+                var warmup = new IndexCacheService();
+                warmup.Initialize(kbPath, proactiveLoad: false);
+                Assert.Equal(EntryCount, warmup.GetIndex().Objects.Count);
+
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+
+                int gen0Start = GC.CollectionCount(0);
+                int gen1Start = GC.CollectionCount(1);
+                int gen2Start = GC.CollectionCount(2);
+
+                var reloaded = new IndexCacheService();
+                reloaded.Initialize(kbPath, proactiveLoad: false);
+                var sw = Stopwatch.StartNew();
+                var index = reloaded.GetIndex();
+                sw.Stop();
+
+                int gen0 = GC.CollectionCount(0) - gen0Start;
+                int gen1 = GC.CollectionCount(1) - gen1Start;
+                int gen2 = GC.CollectionCount(2) - gen2Start;
+
+                Assert.Equal(EntryCount, index.Objects.Count);
+                Assert.Equal(IndexCacheService.ShardCount, reloaded.ShardFileOpenCountForTest);
+
+                string report = $@"
+=== SHARDED_COLD_LOAD_BENCHMARK ===
+Entries: {EntryCount} across {IndexCacheService.ShardCount} shards
+  Wall-clock:       {sw.Elapsed.TotalMilliseconds:F2} ms
+  Shard file opens: {reloaded.ShardFileOpenCountForTest}
+  GC collections:   Gen0={gen0}, Gen1={gen1}, Gen2={gen2}
+===================================";
+                _output.WriteLine(report);
+                Console.WriteLine(report);
+            }
+            finally
+            {
+                writer.DeleteOnDiskSnapshot();
+            }
         }
     }
 }

@@ -203,6 +203,9 @@ namespace GxMcp.Worker.Services
         private TaskCompletionSource<SearchIndex> _loadState;
         private int _loadInvocationCount;
         internal int LoadInvocationCountForTest => System.Threading.Volatile.Read(ref _loadInvocationCount);
+        private int _shardFileOpenCount;
+        internal int ShardFileOpenCountForTest => System.Threading.Volatile.Read(ref _shardFileOpenCount);
+        internal void ResetShardFileOpenCountForTest() => System.Threading.Interlocked.Exchange(ref _shardFileOpenCount, 0);
         private DateTime _lastFlushTime = DateTime.MinValue;
         private bool _savingInProgress = false;
         // PERFORMANCE (W-M2): track consecutive flush failures so a silently failing
@@ -2103,41 +2106,155 @@ namespace GxMcp.Worker.Services
             public string Slot { get; set; }
         }
 
-        private static string ReadGzippedText(string path)
+        private FileStream OpenShardFileForRead(string path)
         {
-            using (var fs = File.OpenRead(path))
-            using (var gz = new GZipStream(fs, CompressionMode.Decompress))
-            using (var reader = new StreamReader(gz, Encoding.UTF8))
+            System.Threading.Interlocked.Increment(ref _shardFileOpenCount);
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 16384, FileOptions.SequentialScan);
+        }
+
+        private string GetShardFileSha256(string path)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            using (var stream = OpenShardFileForRead(path))
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+        }
+
+        private sealed class HashingReadStream : Stream
+        {
+            private readonly Stream _inner;
+            private readonly System.Security.Cryptography.IncrementalHash _hash;
+            private readonly byte[] _singleByte = new byte[1];
+            private bool _disposed;
+
+            public HashingReadStream(Stream inner, bool computeHash)
             {
-                return reader.ReadToEnd();
+                _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+                if (computeHash)
+                {
+                    _hash = System.Security.Cryptography.IncrementalHash.CreateHash(
+                        System.Security.Cryptography.HashAlgorithmName.SHA256);
+                }
+            }
+
+            public override bool CanRead => _inner.CanRead;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => _inner.Length;
+            public override long Position
+            {
+                get => _inner.Position;
+                set => throw new NotSupportedException();
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                int read = _inner.Read(buffer, offset, count);
+                if (read > 0 && _hash != null)
+                    _hash.AppendData(buffer, offset, read);
+                return read;
+            }
+
+            public override int ReadByte()
+            {
+                int b = _inner.ReadByte();
+                if (b >= 0 && _hash != null)
+                {
+                    _singleByte[0] = (byte)b;
+                    _hash.AppendData(_singleByte, 0, 1);
+                }
+                return b;
+            }
+
+            public void DrainToEnd()
+            {
+                var buffer = new byte[16384];
+                while (Read(buffer, 0, buffer.Length) > 0) { }
+            }
+
+            public string GetHashHex()
+            {
+                if (_hash == null) return null;
+                return BitConverter.ToString(_hash.GetHashAndReset()).Replace("-", "");
+            }
+
+            public override void Flush() => _inner.Flush();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                if (!_disposed)
+                {
+                    _disposed = true;
+                    if (disposing)
+                        _hash?.Dispose();
+                }
+                base.Dispose(disposing);
             }
         }
 
-        // Plan 003: reconstruct the full index by reading every shard file present. A
-        // missing shard file is a legitimately empty shard (never had any dirty entry),
-        // not a corruption signal — each shard's own tmp+move write is independently
-        // atomic, so a shard file that exists is always a complete, valid snapshot of
-        // that shard as of some past flush.
+        // Plan 003: reconstruct the full index in a single pass per shard, computing
+        // SHA-256 inline while streaming IndexEntry objects through JsonTextReader to
+        // avoid double disk reads, full-shard LOH strings, and JObject DOM allocations.
         private SearchIndex LoadShardedIndex()
         {
             var idx = new SearchIndex();
-            var manifest = ReadAndValidateShardedSnapshot();
+            var manifest = ReadAndValidateShardedSnapshot(verifyHashes: false);
+            bool verifyHashes = manifest.ShardHashes != null;
+            if (verifyHashes && manifest.ShardHashes.Count != ShardCount)
+                throw new ShardedIntegrityException("shard hash manifest is incomplete");
+
             var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var serializer = Newtonsoft.Json.JsonSerializer.CreateDefault();
             for (int id = 0; id < ShardCount; id++)
             {
                 string shardPath = ShardFilePath(id);
-                var root = Newtonsoft.Json.Linq.JObject.Parse(ReadGzippedText(shardPath));
-                foreach (var property in root.Properties())
+                using (var fs = OpenShardFileForRead(shardPath))
+                using (var hashing = new HashingReadStream(fs, verifyHashes))
                 {
-                    if (!keys.Add(property.Name)) throw new ShardedIntegrityException("duplicate shard key: " + property.Name);
-                    var entry = property.Value.ToObject<SearchIndex.IndexEntry>();
-                    if (entry == null || string.IsNullOrEmpty(entry.Name) || string.IsNullOrEmpty(entry.Type))
-                        throw new ShardedIntegrityException("invalid shard entry: " + property.Name);
-                    string derivedKey = GetEntryStorageKeyStatic(entry);
-                    if (!string.Equals(property.Name, derivedKey, StringComparison.OrdinalIgnoreCase)
-                        || ShardOf(property.Name) != id)
-                        throw new ShardedIntegrityException("key stored in wrong shard: " + property.Name);
-                    idx.Objects[property.Name] = entry;
+                    using (var gz = new GZipStream(hashing, CompressionMode.Decompress, leaveOpen: true))
+                    using (var sr = new StreamReader(gz, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384, leaveOpen: true))
+                    using (var jr = new Newtonsoft.Json.JsonTextReader(sr) { CloseInput = false })
+                    {
+                        if (!jr.Read() || jr.TokenType != Newtonsoft.Json.JsonToken.StartObject)
+                            throw new ShardedIntegrityException("invalid shard json root: " + id);
+
+                        while (jr.Read())
+                        {
+                            if (jr.TokenType == Newtonsoft.Json.JsonToken.EndObject)
+                                break;
+                            if (jr.TokenType != Newtonsoft.Json.JsonToken.PropertyName)
+                                throw new ShardedIntegrityException("unexpected shard json token: " + jr.TokenType);
+
+                            string key = (string)jr.Value;
+                            if (!keys.Add(key))
+                                throw new ShardedIntegrityException("duplicate shard key: " + key);
+                            if (!jr.Read())
+                                throw new ShardedIntegrityException("truncated shard entry: " + key);
+
+                            var entry = serializer.Deserialize<SearchIndex.IndexEntry>(jr);
+                            if (entry == null || string.IsNullOrEmpty(entry.Name) || string.IsNullOrEmpty(entry.Type))
+                                throw new ShardedIntegrityException("invalid shard entry: " + key);
+                            string derivedKey = GetEntryStorageKeyStatic(entry);
+                            if (!string.Equals(key, derivedKey, StringComparison.OrdinalIgnoreCase)
+                                || ShardOf(key) != id)
+                                throw new ShardedIntegrityException("key stored in wrong shard: " + key);
+                            idx.Objects[key] = entry;
+                        }
+
+                        if (jr.TokenType != Newtonsoft.Json.JsonToken.EndObject)
+                            throw new ShardedIntegrityException("truncated shard json: " + id);
+                    }
+
+                    if (verifyHashes)
+                    {
+                        hashing.DrainToEnd();
+                        string actual = hashing.GetHashHex();
+                        if (!manifest.ShardHashes.TryGetValue(id, out var expected)
+                            || !string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                            throw new ShardedIntegrityException("shard hash mismatch: " + id);
+                    }
                 }
             }
             if (idx.Objects.Count != manifest.ObjectCount)
@@ -2163,7 +2280,7 @@ namespace GxMcp.Worker.Services
                     throw new ShardedIntegrityException("shard hash manifest is incomplete");
                 for (int id = 0; id < ShardCount; id++)
                 {
-                    string actual = GetFileSha256(ShardFilePath(id));
+                    string actual = GetShardFileSha256(ShardFilePath(id));
                     if (!manifest.ShardHashes.TryGetValue(id, out var expected)
                         || !string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
                         throw new ShardedIntegrityException("shard hash mismatch: " + id);
