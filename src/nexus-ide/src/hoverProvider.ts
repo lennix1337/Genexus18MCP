@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { nativeFunctions } from './gxNativeFunctions';
-import { createGxScannerState, scanGxLine } from './utils/GxBlockScanner';
+import { checkTokenInCodeLine } from './utils/GxBlockScanner';
+import { GX_NAVIGATION_KEYWORDS } from './utils/GxLexicalHelpers';
 import { isAbortError, linkCancellationToken } from './utils/cancellation';
 import { GxUriParser } from './utils/GxUriParser';
 import { isVariableToken, stripVariablePrefix } from './utils/GxVariableToken';
@@ -9,79 +10,12 @@ import { hasMcpError } from './utils/McpErrorFormatter';
 import { unwrapMcpResponsePayload } from './utils/McpResponseEnvelope';
 import { GxFileSystemProvider } from './gxFileSystem';
 
-export const GX_KEYWORDS = new Set([
-    'and',
-    'by',
-    'call',
-    'case',
-    'commit',
-    'defined',
-    'delete',
-    'do',
-    'each',
-    'else',
-    'elseif',
-    'endcase',
-    'enddo',
-    'endevent',
-    'endfor',
-    'endif',
-    'endnew',
-    'endsub',
-    'endwhile',
-    'event',
-    'exit',
-    'false',
-    'for',
-    'if',
-    'in',
-    'inout',
-    'link',
-    'msg',
-    'new',
-    'none',
-    'not',
-    'null',
-    'nullvalue',
-    'or',
-    'order',
-    'otherwise',
-    'out',
-    'parm',
-    'return',
-    'rollback',
-    'sub',
-    'submit',
-    'to',
-    'true',
-    'udp',
-    'when',
-    'where',
-    'while',
-]);
+export const GX_KEYWORDS: ReadonlySet<string> = GX_NAVIGATION_KEYWORDS;
 
 interface InFlightVariablesEntry {
     promise: Promise<any[]>;
     waiters: number;
     controller: AbortController;
-}
-
-function isTokenInsideCode(
-    document: vscode.TextDocument,
-    position: vscode.Position,
-    range: vscode.Range
-): boolean {
-    const state = createGxScannerState();
-    let codeLine = '';
-    for (let lineIdx = 0; lineIdx <= position.line; lineIdx++) {
-        const scanned = scanGxLine(document.lineAt(lineIdx).text, lineIdx, state);
-        if (lineIdx === position.line) {
-            codeLine = scanned.codeText;
-        }
-    }
-
-    const slice = codeLine.slice(range.start.character, range.end.character);
-    return slice.trim().length > 0;
 }
 
 function isAttributeNotFoundError(value: unknown): boolean {
@@ -170,7 +104,9 @@ export class GxHoverProvider implements vscode.HoverProvider, vscode.Disposable 
 
         const range = document.getWordRangeAtPosition(position);
         if (!range) return undefined;
-        if (!isTokenInsideCode(document, position, range)) return undefined;
+        if (!checkTokenInCodeLine(document, position.line, range.start.character, range.end.character).inCode) {
+            return undefined;
+        }
 
         const word = document.getText(range);
         const isVariable = isVariableToken(document, range, word);

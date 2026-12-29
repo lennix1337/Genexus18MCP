@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { parseNamedBlock } from "./symbolProvider";
 import {
+  BRANCH_PATTERNS,
   BlockKind,
   CLOSE_PATTERNS,
   OPEN_PATTERNS,
@@ -8,23 +9,17 @@ import {
   createGxScannerState,
   scanGxLine,
 } from "./utils/GxBlockScanner";
+import {
+  GX_NON_ATTRIBUTE_KEYWORDS as NON_ATTRIBUTE_KEYWORDS,
+  IDENTIFIER_REGEX,
+  isIdentPart,
+  isIdentStart,
+} from "./utils/GxLexicalHelpers";
+import { escapeRegExp } from "./utils/GxSourceBatchScanner";
 import { isVariableToken, stripVariablePrefix } from "./utils/GxVariableToken";
-
-interface BranchPattern {
-  readonly kind: BlockKind;
-  readonly regex: RegExp;
-}
-
-const BRANCH_PATTERNS: ReadonlyArray<BranchPattern> = [
-  { kind: "if", regex: /^(?:elseif|else)\b/i },
-  { kind: "for", regex: /^when\s+none\b/i },
-  { kind: "docase", regex: /^(?:case|otherwise)\b/i },
-  { kind: "new", regex: /^when\s+duplicate\b/i },
-];
 
 const DO_SUB_REGEX = /^do\b(?!\s+(?:case|while)\b)/i;
 const SUB_OPEN_REGEX = /^sub\b/i;
-const IDENTIFIER_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const CONDITIONAL_LINE_REGEX = /^(?:if|elseif|where|when|case|do\s+while)\b/i;
 const PARM_START_REGEX = /^parm\s*\(/i;
 const PARM_OUT_PREFIX_REGEX = /(?:^|[(,])\s*(?:out|inout)\s*:\s*$/i;
@@ -32,60 +27,6 @@ const ASSIGNMENT_OP_REGEX = /^\s*(?:\+=|-=|\*=|\/=|=(?!=))/;
 const COMPOUND_ASSIGNMENT_OP_REGEX = /^\s*(?:\+=|-=|\*=|\/=)/;
 const SIMPLE_ASSIGNMENT_OP_REGEX = /^\s*=(?!=)/;
 const TRAILING_LOGICAL_OP_REGEX = /\b(?:and|or)\s*$/i;
-
-const NON_ATTRIBUTE_KEYWORDS = new Set<string>([
-  "event",
-  "endevent",
-  "sub",
-  "endsub",
-  "for",
-  "each",
-  "endfor",
-  "if",
-  "elseif",
-  "else",
-  "endif",
-  "do",
-  "case",
-  "otherwise",
-  "endcase",
-  "while",
-  "enddo",
-  "endwhile",
-  "new",
-  "duplicate",
-  "endnew",
-  "where",
-  "when",
-  "none",
-  "order",
-  "defined",
-  "by",
-  "unique",
-  "parm",
-  "in",
-  "out",
-  "inout",
-  "and",
-  "or",
-  "not",
-  "like",
-  "true",
-  "false",
-  "null",
-  "to",
-  "step",
-  "delete",
-  "commit",
-  "rollback",
-  "return",
-  "exit",
-  "using",
-  "print",
-  "header",
-  "footer",
-  "blocking",
-]);
 
 interface BlockHighlightFrame {
   readonly kind: BlockKind;
@@ -95,27 +36,6 @@ interface BlockHighlightFrame {
 interface SubroutineOccurrence {
   readonly nameLower: string;
   readonly range: vscode.Range;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function isIdentStart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95
-  );
-}
-
-function isIdentPart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (
-    isIdentStart(ch) ||
-    (code >= 48 && code <= 57)
-  );
 }
 
 function getLeadingWhitespaceLength(text: string): number {
