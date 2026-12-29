@@ -329,6 +329,17 @@ export class CommandManager {
         120000,
       );
     }
+    // Only a finished, successful job is a success: a reply still marked as
+    // running (or with no status) must not be announced as completed.
+    if (
+      !getGatewayFailureMessage("", result) &&
+      !/^(succeeded|success)$/i.test(result?.status ?? "")
+    ) {
+      return {
+        status: "error",
+        error: `The Gateway did not confirm completion (status: ${result?.status ?? "none"}). Check the job before retrying.`,
+      };
+    }
     return result;
   }
 
@@ -672,7 +683,14 @@ export class CommandManager {
                 if (parentPath) {
                   // Mirror directories may be disambiguated as "Name [Module]", and a
                   // single bare segment would match same-named containers at any depth.
-                  payload.parentPath = [
+                  // A sibling Folder and Module may share a name, so say which kind was clicked.
+                  const key =
+                    validContainer?.contextValue === "gx_module"
+                      ? "module"
+                      : validContainer?.contextValue === "gx_folder"
+                        ? "folder"
+                        : "parentPath";
+                  payload[key] = [
                     "Root Module",
                     ...parentPath
                       .split("/")
@@ -701,7 +719,7 @@ export class CommandManager {
                   }
                   if (this.revealInExplorer) {
                     await this.revealInExplorer(uri, {
-                      automatic: false,
+                      automatic: true,
                       focus: false,
                     });
                   }

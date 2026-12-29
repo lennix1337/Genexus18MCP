@@ -3,12 +3,14 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Newtonsoft.Json.Linq;
 using GxMcp.Worker.Helpers;
 using GxMcp.Worker.Models;
+using Microsoft.Win32.SafeHandles;
 
 namespace GxMcp.Worker.Services
 {
@@ -497,6 +499,7 @@ namespace GxMcp.Worker.Services
         {
             public long FileLength;
             public long LastWriteUtcTicks;
+            public long ChangeTime;
             public List<MemoryEntry> RankedEntries;
             public Dictionary<string, List<MemoryEntry>> ByObjectName;
             public Dictionary<string, List<MemoryEntry>> ByObjectType;
@@ -527,6 +530,35 @@ namespace GxMcp.Worker.Services
             }
         }
 
+        // One hand-edited record with a non-numeric counter must not hide every other memory.
+        private static int ReadHits(JObject entry)
+            => int.TryParse(entry["hits"]?.ToString(), out int hits) ? hits : 0;
+
+        // A restore can put back a file with the same size and mtime. NTFS still
+        // moves the change time, on an overwrite and on a rename over the file.
+        private static long ReadChangeTime(string filePath)
+        {
+            using (var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                return GetFileInformationByHandleEx(stream.SafeFileHandle, 0 /* FileBasicInfo */, out var info, Marshal.SizeOf<FileBasicInfo>())
+                    ? info.ChangeTime
+                    : 0;
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileBasicInfo
+        {
+            public long CreationTime;
+            public long LastAccessTime;
+            public long LastWriteTime;
+            public long ChangeTime;
+            public uint FileAttributes;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FileBasicInfo info, int size);
+
         private static MemorySnapshot LoadSnapshot(string kbPath)
         {
             if (string.IsNullOrEmpty(kbPath)) return null;
@@ -542,11 +574,13 @@ namespace GxMcp.Worker.Services
 
             long fileLength = fileInfo.Length;
             long lastWriteUtcTicks = fileInfo.LastWriteTimeUtc.Ticks;
+            long changeTime = ReadChangeTime(filePath);
 
             if (_snapshotCache.TryGetValue(cacheKey, out var cached) &&
                 cached != null &&
                 cached.FileLength == fileLength &&
-                cached.LastWriteUtcTicks == lastWriteUtcTicks)
+                cached.LastWriteUtcTicks == lastWriteUtcTicks &&
+                cached.ChangeTime == changeTime)
             {
                 return cached;
             }
@@ -579,7 +613,7 @@ namespace GxMcp.Worker.Services
                     Id = entry["id"]?.ToString() ?? string.Empty,
                     ObjectName = entry["objectName"]?.ToString() ?? string.Empty,
                     ObjectType = entry["objectType"]?.ToString() ?? string.Empty,
-                    Hits = entry["hits"]?.Value<int>() ?? 0,
+                    Hits = ReadHits(entry),
                     UpdatedUtc = entry["updatedUtc"]?.ToString() ?? string.Empty,
                     Record = entry
                 });
@@ -625,6 +659,7 @@ namespace GxMcp.Worker.Services
             {
                 FileLength = fileLength,
                 LastWriteUtcTicks = lastWriteUtcTicks,
+                ChangeTime = changeTime,
                 RankedEntries = ranked,
                 ByObjectName = byName,
                 ByObjectType = byType,

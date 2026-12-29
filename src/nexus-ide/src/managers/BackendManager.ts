@@ -413,6 +413,7 @@ export class BackendManager {
       this.trace(`Spawned gateway PID=${this.backendProcess?.pid ?? "unknown"}`);
 
       if (this.backendProcess) {
+        const spawned = this.backendProcess;
         this.backendProcess.on("error", (error) => {
           this.trace(`Gateway spawn error: ${error.message}`);
           Logger.error(`[BackendManager] Gateway spawn failed: ${error}`);
@@ -428,6 +429,9 @@ export class BackendManager {
         this.backendProcess.on("exit", (code) => {
           this.trace(`Gateway process exit. code=${code ?? "null"}`);
           Logger.info(`[BackendManager] Gateway exited with code ${code}`);
+          // stop() or a restart already let go of this process: its late exit
+          // says nothing about the current gateway.
+          if (this.backendProcess !== spawned) return;
           this.backendProcess = undefined;
           if (!this.isStopping) {
             this.emitStatus({

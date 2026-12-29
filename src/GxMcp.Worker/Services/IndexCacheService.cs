@@ -205,7 +205,6 @@ namespace GxMcp.Worker.Services
         internal int LoadInvocationCountForTest => System.Threading.Volatile.Read(ref _loadInvocationCount);
         private int _shardFileOpenCount;
         internal int ShardFileOpenCountForTest => System.Threading.Volatile.Read(ref _shardFileOpenCount);
-        internal void ResetShardFileOpenCountForTest() => System.Threading.Interlocked.Exchange(ref _shardFileOpenCount, 0);
         private DateTime _lastFlushTime = DateTime.MinValue;
         private bool _savingInProgress = false;
         // PERFORMANCE (W-M2): track consecutive flush failures so a silently failing

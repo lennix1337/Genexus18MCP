@@ -814,6 +814,15 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
         assert.strictEqual(harness.errorMessages.length, 1, `${command} must report the failure`);
       }
       assert.ok(harness.errorMessages[0].includes("2 errors"));
+
+      for (const status of ["running", "stalled"]) {
+        harness.infoMessages.length = 0;
+        harness.errorMessages.length = 0;
+        (harness.fsProvider as any).callMcpTool = async () => ({ status });
+        await harness.commands.get("nexus-ide.runReorg")!();
+        assert.deepStrictEqual(harness.infoMessages, [], status);
+        assert.strictEqual(harness.errorMessages.length, 1, status);
+      }
     } finally {
       harness.restore();
     }

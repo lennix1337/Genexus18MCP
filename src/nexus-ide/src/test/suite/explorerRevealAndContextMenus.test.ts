@@ -571,7 +571,7 @@ suite("KB Explorer - getParent, URI Lookup, Auto-Reveal, and Context Menus", () 
       assert.strictEqual(mcpCalls[0].tool, "genexus_create_object");
       assert.strictEqual(mcpCalls[0].args.type, "Procedure");
       assert.strictEqual(mcpCalls[0].args.name, "NewChildProc");
-      assert.strictEqual(mcpCalls[0].args.parentPath, "Root Module/ModuloA/SubA");
+      assert.strictEqual(mcpCalls[0].args.folder, "Root Module/ModuloA/SubA");
       assert.strictEqual(refreshedNodes.length, 1);
       assert.strictEqual(refreshedNodes[0], folderItem);
       assert.strictEqual(revealedUris.length, 1);
