@@ -212,9 +212,8 @@ export class GxCompletionItemProvider
       }
 
       // Suggest SDTs/Transactions (fetch via Search if word at position is long enough)
-      const word = document.getText(
-        document.getWordRangeAtPosition(position),
-      );
+      const wordRange = document.getWordRangeAtPosition(position);
+      const word = wordRange ? document.getText(wordRange) : "";
       if (word && word.length >= 2) {
         if (token?.isCancellationRequested) {
           return [];

@@ -41,6 +41,7 @@ function isFailureStatus(status: string): boolean {
     status === "cancelled" ||
     status === "canceled" ||
     status === "timeout" ||
+    status === "stalled" ||
     status.startsWith("fail") ||
     status.startsWith("err")
   );
