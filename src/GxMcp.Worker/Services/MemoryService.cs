@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Newtonsoft.Json.Linq;
 using GxMcp.Worker.Helpers;
 using GxMcp.Worker.Models;
@@ -477,18 +479,79 @@ namespace GxMcp.Worker.Services
                 File.Replace(tmpPath, filePath, null);   // atomic swap on NTFS; consumes tmp
             else
                 File.Move(tmpPath, filePath);
+            InvalidateSnapshot(filePath);
         }
 
-        /// <summary>
-        /// Folds memory.jsonl down to one live record per id: the record with the
-        /// max updatedUtc, dropped entirely when that latest version is a tombstone.
-        /// </summary>
-        public static List<JObject> LoadLive(string kbPath)
+        private sealed class MemoryEntry
         {
-            string filePath = MemoryFilePath(kbPath);
-            var result = new List<JObject>();
-            if (!File.Exists(filePath)) return result;
+            public int Rank;
+            public string Id;
+            public string ObjectName;
+            public string ObjectType;
+            public int Hits;
+            public string UpdatedUtc;
+            public JObject Record;
+        }
 
+        private sealed class MemorySnapshot
+        {
+            public long FileLength;
+            public long LastWriteUtcTicks;
+            public List<MemoryEntry> RankedEntries;
+            public Dictionary<string, List<MemoryEntry>> ByObjectName;
+            public Dictionary<string, List<MemoryEntry>> ByObjectType;
+            public volatile bool AllSurfaced;
+        }
+
+        private static readonly ConcurrentDictionary<string, MemorySnapshot> _snapshotCache
+            = new ConcurrentDictionary<string, MemorySnapshot>(StringComparer.OrdinalIgnoreCase);
+        private static long _snapshotReloadCount;
+        private static long _attachJsonParseCount;
+
+        internal static long SnapshotReloadCount => Interlocked.Read(ref _snapshotReloadCount);
+        internal static long AttachJsonParseCount => Interlocked.Read(ref _attachJsonParseCount);
+
+        private static string NormalizeCacheKey(string filePath)
+        {
+            if (string.IsNullOrEmpty(filePath)) return string.Empty;
+            try { return Path.GetFullPath(filePath); }
+            catch { return filePath; }
+        }
+
+        private static void InvalidateSnapshot(string filePath)
+        {
+            string key = NormalizeCacheKey(filePath);
+            if (key.Length > 0)
+            {
+                _snapshotCache.TryRemove(key, out _);
+            }
+        }
+
+        private static MemorySnapshot LoadSnapshot(string kbPath)
+        {
+            if (string.IsNullOrEmpty(kbPath)) return null;
+            string filePath = MemoryFilePath(kbPath);
+            string cacheKey = NormalizeCacheKey(filePath);
+
+            var fileInfo = new FileInfo(filePath);
+            if (!fileInfo.Exists)
+            {
+                _snapshotCache.TryRemove(cacheKey, out _);
+                return null;
+            }
+
+            long fileLength = fileInfo.Length;
+            long lastWriteUtcTicks = fileInfo.LastWriteTimeUtc.Ticks;
+
+            if (_snapshotCache.TryGetValue(cacheKey, out var cached) &&
+                cached != null &&
+                cached.FileLength == fileLength &&
+                cached.LastWriteUtcTicks == lastWriteUtcTicks)
+            {
+                return cached;
+            }
+
+            Interlocked.Increment(ref _snapshotReloadCount);
             var latestById = new Dictionary<string, JObject>(StringComparer.OrdinalIgnoreCase);
             foreach (var line in File.ReadAllLines(filePath))
             {
@@ -507,10 +570,88 @@ namespace GxMcp.Worker.Services
                 }
             }
 
+            var ranked = new List<MemoryEntry>(latestById.Count);
             foreach (var entry in latestById.Values)
             {
                 if (entry["tombstone"]?.Value<bool>() == true) continue;
-                result.Add(entry);
+                ranked.Add(new MemoryEntry
+                {
+                    Id = entry["id"]?.ToString() ?? string.Empty,
+                    ObjectName = entry["objectName"]?.ToString() ?? string.Empty,
+                    ObjectType = entry["objectType"]?.ToString() ?? string.Empty,
+                    Hits = entry["hits"]?.Value<int>() ?? 0,
+                    UpdatedUtc = entry["updatedUtc"]?.ToString() ?? string.Empty,
+                    Record = entry
+                });
+            }
+
+            ranked.Sort((a, b) =>
+            {
+                int cmp = b.Hits.CompareTo(a.Hits);
+                if (cmp != 0) return cmp;
+                return string.CompareOrdinal(b.UpdatedUtc, a.UpdatedUtc);
+            });
+
+            var byName = new Dictionary<string, List<MemoryEntry>>(StringComparer.OrdinalIgnoreCase);
+            var byType = new Dictionary<string, List<MemoryEntry>>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < ranked.Count; i++)
+            {
+                var item = ranked[i];
+                item.Rank = i;
+
+                if (item.ObjectName.Length > 0)
+                {
+                    if (!byName.TryGetValue(item.ObjectName, out var list))
+                    {
+                        list = new List<MemoryEntry>();
+                        byName[item.ObjectName] = list;
+                    }
+                    list.Add(item);
+                }
+
+                if (item.ObjectType.Length > 0)
+                {
+                    if (!byType.TryGetValue(item.ObjectType, out var list))
+                    {
+                        list = new List<MemoryEntry>();
+                        byType[item.ObjectType] = list;
+                    }
+                    list.Add(item);
+                }
+            }
+
+            var snapshot = new MemorySnapshot
+            {
+                FileLength = fileLength,
+                LastWriteUtcTicks = lastWriteUtcTicks,
+                RankedEntries = ranked,
+                ByObjectName = byName,
+                ByObjectType = byType,
+                AllSurfaced = ranked.Count == 0
+            };
+
+            _snapshotCache[cacheKey] = snapshot;
+            return snapshot;
+        }
+
+        /// <summary>
+        /// Folds memory.jsonl down to one live record per id: the record with the
+        /// max updatedUtc, dropped entirely when that latest version is a tombstone.
+        /// Returns cloned <see cref="JObject"/> instances so callers never mutate the cached snapshot.
+        /// </summary>
+        public static List<JObject> LoadLive(string kbPath)
+        {
+            var snapshot = LoadSnapshot(kbPath);
+            if (snapshot == null || snapshot.RankedEntries.Count == 0)
+            {
+                return new List<JObject>();
+            }
+
+            var result = new List<JObject>(snapshot.RankedEntries.Count);
+            for (int i = 0; i < snapshot.RankedEntries.Count; i++)
+            {
+                result.Add((JObject)snapshot.RankedEntries[i].Record.DeepClone());
             }
             return result;
         }
@@ -525,6 +666,112 @@ namespace GxMcp.Worker.Services
         private static readonly object _surfacedLock = new object();
 
         /// <summary>
+        /// Read-only check returning <c>true</c> when at least one live memory for
+        /// <paramref name="kbPath"/> has not yet been surfaced in this session.
+        /// Never modifies <see cref="_surfacedIds"/> and never throws.
+        /// </summary>
+        public static bool HasAnyUnsurfacedMemories(string kbPath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(kbPath)) return false;
+                var snapshot = LoadSnapshot(kbPath);
+                if (snapshot == null || snapshot.RankedEntries.Count == 0 || snapshot.AllSurfaced)
+                {
+                    return false;
+                }
+
+                lock (_surfacedLock)
+                {
+                    for (int i = 0; i < snapshot.RankedEntries.Count; i++)
+                    {
+                        string id = snapshot.RankedEntries[i].Id;
+                        if (!string.IsNullOrEmpty(id) && !_surfacedIds.Contains(id))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                snapshot.AllSurfaced = true;
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool HasFreshRelevant(string kbPath, string objectName, string objectType)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(kbPath)) return false;
+                objectName = objectName ?? "";
+                objectType = objectType ?? "";
+                if (objectName.Length == 0 && objectType.Length == 0) return false;
+
+                var snapshot = LoadSnapshot(kbPath);
+                if (snapshot == null || snapshot.RankedEntries.Count == 0 || snapshot.AllSurfaced)
+                {
+                    return false;
+                }
+
+                List<MemoryEntry> nameMatches = null;
+                List<MemoryEntry> typeMatches = null;
+                if (objectName.Length > 0) snapshot.ByObjectName.TryGetValue(objectName, out nameMatches);
+                if (objectType.Length > 0) snapshot.ByObjectType.TryGetValue(objectType, out typeMatches);
+
+                if ((nameMatches == null || nameMatches.Count == 0) &&
+                    (typeMatches == null || typeMatches.Count == 0))
+                {
+                    return false;
+                }
+
+                lock (_surfacedLock)
+                {
+                    if (nameMatches != null)
+                    {
+                        for (int i = 0; i < nameMatches.Count; i++)
+                        {
+                            string id = nameMatches[i].Id;
+                            if (!string.IsNullOrEmpty(id) && !_surfacedIds.Contains(id))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                    if (typeMatches != null)
+                    {
+                        for (int i = 0; i < typeMatches.Count; i++)
+                        {
+                            string id = typeMatches[i].Id;
+                            if (!string.IsNullOrEmpty(id) && !_surfacedIds.Contains(id))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { /* memory surfacing must never break the caller */ }
+            return false;
+        }
+
+        private static JObject BuildSurfacedMemory(MemoryEntry entry)
+        {
+            var r = entry.Record;
+            return new JObject
+            {
+                ["id"] = entry.Id,
+                ["fact"] = r["fact"]?.DeepClone(),
+                ["tags"] = r["tags"]?.DeepClone(),
+                ["hits"] = r["hits"]?.DeepClone(),
+                ["updatedUtc"] = r["updatedUtc"]?.DeepClone()
+            };
+        }
+
+        /// <summary>
         /// Loads live memories matching <paramref name="objectName"/> or
         /// <paramref name="objectType"/>, ranks by hits desc then updatedUtc desc,
         /// takes up to <paramref name="max"/>, and drops any id already surfaced
@@ -535,34 +782,78 @@ namespace GxMcp.Worker.Services
             var result = new List<JObject>();
             try
             {
-                if (string.IsNullOrEmpty(kbPath)) return result;
+                if (string.IsNullOrEmpty(kbPath) || max <= 0) return result;
                 objectName = objectName ?? "";
                 objectType = objectType ?? "";
                 if (objectName.Length == 0 && objectType.Length == 0) return result;
 
-                var matched = LoadLive(kbPath)
-                    .Where(r =>
-                        (objectName.Length > 0 && string.Equals(r["objectName"]?.ToString() ?? "", objectName, StringComparison.OrdinalIgnoreCase)) ||
-                        (objectType.Length > 0 && string.Equals(r["objectType"]?.ToString() ?? "", objectType, StringComparison.OrdinalIgnoreCase)))
-                    .OrderByDescending(r => r["hits"]?.Value<int>() ?? 0)
-                    .ThenByDescending(r => r["updatedUtc"]?.ToString());
+                var snapshot = LoadSnapshot(kbPath);
+                if (snapshot == null || snapshot.RankedEntries.Count == 0 || snapshot.AllSurfaced)
+                {
+                    return result;
+                }
+
+                List<MemoryEntry> nameMatches = null;
+                List<MemoryEntry> typeMatches = null;
+                if (objectName.Length > 0) snapshot.ByObjectName.TryGetValue(objectName, out nameMatches);
+                if (objectType.Length > 0) snapshot.ByObjectType.TryGetValue(objectType, out typeMatches);
+
+                bool hasName = nameMatches != null && nameMatches.Count > 0;
+                bool hasType = typeMatches != null && typeMatches.Count > 0;
+                if (!hasName && !hasType) return result;
 
                 lock (_surfacedLock)
                 {
-                    foreach (var r in matched)
+                    if (hasName && !hasType)
                     {
-                        if (result.Count >= max) break;
-                        string id = r["id"]?.ToString();
-                        if (string.IsNullOrEmpty(id) || !_surfacedIds.Add(id)) continue;
-
-                        result.Add(new JObject
+                        for (int i = 0; i < nameMatches.Count && result.Count < max; i++)
                         {
-                            ["id"] = id,
-                            ["fact"] = r["fact"],
-                            ["tags"] = r["tags"],
-                            ["hits"] = r["hits"],
-                            ["updatedUtc"] = r["updatedUtc"]
-                        });
+                            var entry = nameMatches[i];
+                            if (string.IsNullOrEmpty(entry.Id) || !_surfacedIds.Add(entry.Id)) continue;
+                            result.Add(BuildSurfacedMemory(entry));
+                        }
+                    }
+                    else if (!hasName)
+                    {
+                        for (int i = 0; i < typeMatches.Count && result.Count < max; i++)
+                        {
+                            var entry = typeMatches[i];
+                            if (string.IsNullOrEmpty(entry.Id) || !_surfacedIds.Add(entry.Id)) continue;
+                            result.Add(BuildSurfacedMemory(entry));
+                        }
+                    }
+                    else
+                    {
+                        // Both lists are pre-ranked by Rank ascending; two-pointer merge avoids sorting and deduplicates.
+                        int ni = 0, ti = 0;
+                        while ((ni < nameMatches.Count || ti < typeMatches.Count) && result.Count < max)
+                        {
+                            MemoryEntry next;
+                            if (ni >= nameMatches.Count)
+                            {
+                                next = typeMatches[ti++];
+                            }
+                            else if (ti >= typeMatches.Count)
+                            {
+                                next = nameMatches[ni++];
+                            }
+                            else if (nameMatches[ni].Rank < typeMatches[ti].Rank)
+                            {
+                                next = nameMatches[ni++];
+                            }
+                            else if (typeMatches[ti].Rank < nameMatches[ni].Rank)
+                            {
+                                next = typeMatches[ti++];
+                            }
+                            else
+                            {
+                                next = nameMatches[ni++];
+                                ti++;
+                            }
+
+                            if (string.IsNullOrEmpty(next.Id) || !_surfacedIds.Add(next.Id)) continue;
+                            result.Add(BuildSurfacedMemory(next));
+                        }
                     }
                 }
             }
@@ -571,17 +862,22 @@ namespace GxMcp.Worker.Services
         }
 
         /// <summary>
-        /// Parses <paramref name="json"/>, attaches a <c>relevantMemory</c> block when
-        /// <see cref="TakeFreshRelevant"/> finds fresh matches, and re-serializes.
-        /// Returns the original string unchanged on parse failure, on an error envelope,
-        /// or when nothing matches — callers must not cache the result of this call, only
-        /// the pre-attach json, so memory surfacing stays always-fresh across cache hits.
+        /// Peeks for unsurfaced memories matching <paramref name="objectName"/> or
+        /// <paramref name="objectType"/> before parsing <paramref name="json"/>, attaches a
+        /// <c>relevantMemory</c> block when <see cref="TakeFreshRelevant"/> claims fresh
+        /// matches, and re-serializes. Returns the original string unchanged on parse failure,
+        /// on an error envelope, or when nothing matches — callers must not cache the result
+        /// of this call, only the pre-attach json, so memory surfacing stays always-fresh
+        /// across cache hits.
         /// </summary>
         public static string AttachRelevantMemory(string kbPath, string json, string objectName, string objectType, int max = 5)
         {
             try
             {
-                if (string.IsNullOrWhiteSpace(json) || string.IsNullOrEmpty(kbPath)) return json;
+                if (string.IsNullOrWhiteSpace(json) || string.IsNullOrEmpty(kbPath) || max <= 0) return json;
+                if (!HasFreshRelevant(kbPath, objectName, objectType)) return json;
+
+                Interlocked.Increment(ref _attachJsonParseCount);
                 var parsed = JObject.Parse(json);
                 if (parsed["error"] != null) return json;
                 if (string.Equals(parsed["status"]?.ToString(), "Error", StringComparison.OrdinalIgnoreCase)) return json;
@@ -639,6 +935,7 @@ namespace GxMcp.Worker.Services
         {
             string line = entry.ToString(Newtonsoft.Json.Formatting.None);
             File.AppendAllText(filePath, line + Environment.NewLine, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            InvalidateSnapshot(filePath);
         }
 
         private static string MemoryFilePath(string kbPath) =>
