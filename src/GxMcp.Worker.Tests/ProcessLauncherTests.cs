@@ -105,8 +105,10 @@ namespace GxMcp.Worker.Tests
                     "if($release.WaitOne(30000)){[IO.File]::WriteAllText($env:GXMCP_TEST_MARKER,'completed')}";
                 var executable = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
                 var arguments = "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+                // The launch budget also covers PowerShell startup, so both cases need one the child
+                // can reach its wait within; a loaded machine takes seconds to start it.
                 var task = Task.Run(() => ProcessLauncher.Run(executable, arguments, directory,
-                    releaseBeforeTimeout ? 10000 : 3000, environment: new Dictionary<string, string>
+                    10000, environment: new Dictionary<string, string>
                     {
                         ["GXMCP_TEST_READY"] = readyName,
                         ["GXMCP_TEST_RELEASE"] = releaseName,
@@ -120,7 +122,7 @@ namespace GxMcp.Worker.Tests
                     child = Process.GetProcessById(int.Parse(File.ReadAllText(pidFile)));
                     _ = child.Handle; // Hold this process identity even if its PID is later reused.
                     if (releaseBeforeTimeout) release.Set();
-                    Assert.True(task.Wait(10000), "the launcher did not return within the test deadline");
+                    Assert.True(task.Wait(20000), "the launcher did not return within the test deadline");
                     var outcome = task.GetAwaiter().GetResult();
                     Assert.False(outcome.StartFailed);
                     Assert.Equal(!releaseBeforeTimeout, outcome.TimedOut);
