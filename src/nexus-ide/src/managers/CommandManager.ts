@@ -703,9 +703,16 @@ export class CommandManager {
                   60000,
                 );
                 if (isMcpSuccessResponse(result)) {
-                  vscode.window.showInformationMessage(
-                    `${selectedType} '${name}' created!`,
-                  );
+                  // The object is saved in Root Module first; a refused move still answers ok.
+                  if (result?.result?.placement?.moved === false) {
+                    vscode.window.showWarningMessage(
+                      `${selectedType} '${name}' was created in Root Module, not in ${parentPath}: ${result.result.placement.detail?.error?.message ?? "the move was refused."}`,
+                    );
+                  } else {
+                    vscode.window.showInformationMessage(
+                      `${selectedType} '${name}' created!`,
+                    );
+                  }
                   const uri = GxUriParser.toEditorUri(selectedType, name);
                   await vscode.commands.executeCommand("vscode.open", uri);
                   this.provider.clearDirCache();
