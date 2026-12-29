@@ -105,14 +105,16 @@ namespace GxMcp.Worker.Tests
                     "if($release.WaitOne(30000)){[IO.File]::WriteAllText($env:GXMCP_TEST_MARKER,'completed')}";
                 var executable = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
                 var arguments = "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-                var task = Task.Run(() => ProcessLauncher.Run(executable, arguments, directory,
+                // Dedicated thread: a busy thread pool late in the suite must not delay the launch
+                // past the readiness deadline below.
+                var task = Task.Factory.StartNew(() => ProcessLauncher.Run(executable, arguments, directory,
                     releaseBeforeTimeout ? 10000 : 3000, environment: new Dictionary<string, string>
                     {
                         ["GXMCP_TEST_READY"] = readyName,
                         ["GXMCP_TEST_RELEASE"] = releaseName,
                         ["GXMCP_TEST_PID"] = pidFile,
                         ["GXMCP_TEST_MARKER"] = marker
-                    }));
+                    }), System.Threading.CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 Process child = null;
                 try
                 {

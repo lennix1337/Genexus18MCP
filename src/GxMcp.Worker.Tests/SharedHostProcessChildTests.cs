@@ -32,7 +32,9 @@ namespace GxMcp.Worker.Tests
                 Task kill = null;
                 try
                 {
-                    Task<string> ready = child.StandardOutput.ReadLineAsync();
+                    // A pipe ReadLineAsync blocks a pool thread; a dedicated one does not wait for the pool.
+                    Task<string> ready = Task.Factory.StartNew(() => child.StandardOutput.ReadLine(),
+                        CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                     await CompletesWithin(ready, "Child did not report readiness.");
                     Assert.Equal("ready", await ready);
                     write = Task.Factory.StartNew(() =>
