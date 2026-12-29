@@ -58,6 +58,7 @@ import {
   buildClaudeDesktopMcpEntry,
 } from "./McpDiscoveryManager";
 import { KbIndexingOptions, runKbIndexing } from "./KbIndexingController";
+import { IndexingStatusReporter } from "./LanguageStatusManager";
 
 export function buildCopyMcpConfigSnippet(port: number): string {
   return JSON.stringify(
@@ -186,6 +187,7 @@ export class CommandManager {
       uri: vscode.Uri | undefined,
       options?: { automatic: boolean; focus?: boolean },
     ) => Promise<boolean>,
+    private readonly indexingStatusReporter?: IndexingStatusReporter,
   ) {
     this.autoFixPreviewProvider =
       autoFixPreviewProvider ?? new AiAutoFixPreviewProvider();
@@ -542,6 +544,7 @@ export class CommandManager {
           },
           async (progress, token) => {
             try {
+              this.indexingStatusReporter?.reportIndexingStarted("Indexing KB...");
               let lastProcessed = 0;
               const result = await runKbIndexing(this.provider, {
                 pollIntervalMs: 1000,
@@ -563,6 +566,12 @@ export class CommandManager {
                     increment: increment > 0 ? increment : undefined,
                   });
 
+                  this.indexingStatusReporter?.reportIndexingProgress(
+                    processed,
+                    effectiveTotal,
+                    statusText || "Processing",
+                  );
+
                   // Update status bar as well for visibility outside notification
                   vscode.window.setStatusBarMessage(
                     `$(sync~spin) GeneXus: Indexing (${processed}/${effectiveTotal})...`,
@@ -572,15 +581,21 @@ export class CommandManager {
               });
 
               if (result.status === "cancelled") {
+                this.indexingStatusReporter?.reportIndexingCancelled();
                 return;
               }
 
+              this.indexingStatusReporter?.reportIndexingCompleted(
+                result.processed,
+                result.total,
+              );
               this.treeProvider.refresh();
               vscode.window.showInformationMessage(
                 "GeneXus KB Indexed! Hierarchy and Search are now ready.",
               );
             } catch (e) {
               const message = e instanceof Error ? e.message : String(e);
+              this.indexingStatusReporter?.reportIndexingError(message);
               vscode.window.showErrorMessage(`Indexing failed: ${message}`);
             }
           },

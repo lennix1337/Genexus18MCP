@@ -453,6 +453,18 @@
         "command": "nexus-ide.repairVirtualFolder",
         "title": "Repair Virtual Folder Mount",
         "category": "GeneXus"
+      },
+      {
+        "command": "nexus-ide.restartBackend",
+        "title": "Restart MCP Backend",
+        "category": "GeneXus",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "nexus-ide.showOutput",
+        "title": "Show Output Log",
+        "category": "GeneXus",
+        "icon": "$(output)"
       }
     ],
     "menus": {
