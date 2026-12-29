@@ -1,50 +1,21 @@
 import * as vscode from "vscode";
 import {
+  BRANCH_PATTERNS,
   BlockKind,
   CLOSE_PATTERNS,
   OPEN_PATTERNS,
+  REGION_END_REGEX,
+  REGION_START_REGEX,
   ScannedLine,
   createGxScannerState,
   scanGxLine,
 } from "./utils/GxBlockScanner";
+import {
+  GX_NON_CALL_KEYWORDS as NON_CALL_KEYWORDS,
+  isIdentPart,
+  isIdentStart,
+} from "./utils/GxLexicalHelpers";
 import { isVariableToken } from "./utils/GxVariableToken";
-
-interface BranchPattern {
-  readonly kind: BlockKind;
-  readonly regex: RegExp;
-}
-
-const BRANCH_PATTERNS: ReadonlyArray<BranchPattern> = [
-  { kind: "if", regex: /^(?:elseif|else)\b/i },
-  { kind: "for", regex: /^when\s+none\b/i },
-  { kind: "docase", regex: /^(?:case|otherwise)\b/i },
-  { kind: "new", regex: /^when\s+duplicate\b/i },
-];
-
-const REGION_START_REGEX = /^\s*\/\/\s*#?region\b/i;
-const REGION_END_REGEX = /^\s*\/\/\s*#?endregion\b/i;
-
-const NON_CALL_KEYWORDS = new Set<string>([
-  "if",
-  "elseif",
-  "else",
-  "while",
-  "case",
-  "where",
-  "when",
-  "return",
-  "not",
-  "and",
-  "or",
-  "to",
-  "step",
-  "for",
-  "each",
-  "do",
-  "new",
-  "sub",
-  "event",
-]);
 
 interface BlockFrame {
   readonly kind: BlockKind;
@@ -87,20 +58,6 @@ interface ActiveChain {
   segmentCount: number;
   lastIdentifierLower?: string;
   readonly prefixRanges: vscode.Range[];
-}
-
-function isIdentStart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95
-  );
-}
-
-function isIdentPart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return isIdentStart(ch) || (code >= 48 && code <= 57);
 }
 
 function isWhitespace(ch: string): boolean {

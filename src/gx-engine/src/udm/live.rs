@@ -36,6 +36,9 @@ fn sqlcmd_command_with_credentials(
     cmd.arg("-S").arg(&info.server_instance);
     cmd.arg("-d").arg(&info.db_name);
     cmd.arg("-b"); // on error batch abort
+    // A LocalDB instance that shut itself down while idle takes over 20 seconds to start
+    // and open the KB database; sqlcmd's default 8 second login timeout fails that call.
+    cmd.arg("-l").arg("60");
     // `-y 0` removes the 256-character limit sqlcmd applies to variable-length
     // columns. Without it every `CONVERT(VARCHAR(MAX), <varbinary>, 2)` hex
     // column (part blobs) was cut mid-stream and `decode_blob` failed with

@@ -6,7 +6,7 @@ use crate::{
     model::{DataType, Project},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -63,77 +63,315 @@ fn deserialize_raw_variables<'de, D: serde::Deserializer<'de>>(
     deserializer.deserialize_map(Variables)
 }
 
-pub(crate) fn resolve_domain_or_attribute_data_type(
-    catalog: &Catalog,
-    target_name: &str,
-    visited: &mut BTreeSet<String>,
-    depth: usize,
-) -> Result<DataType, String> {
-    if depth > 16 {
-        return Err("domain based_on chain exceeds maximum depth of 16".into());
-    }
-    let canonical = target_name.to_ascii_uppercase();
-    if !visited.insert(canonical.clone()) {
-        return Err(format!(
-            "cycle detected in based_on reference: {target_name}"
-        ));
-    }
-    let object = catalog
-        .objects()
-        .find(|obj| obj.name.eq_ignore_ascii_case(target_name))
-        .ok_or_else(|| {
-            format!(
-                "referenced Domain or Attribute '{}' was not found in catalog",
-                target_name
-            )
-        })?;
-    if object.kind != ObjectKind::Domain && object.kind != ObjectKind::Attribute {
-        return Err(format!(
-            "referenced object '{}' is not a Domain or Attribute",
-            target_name
-        ));
-    }
+fn parse_object_type_part(object: &KbObject) -> Result<RawCatalogType, String> {
     let type_part = object
         .source_parts
         .iter()
         .find(|p| p.name == "TYPE")
         .ok_or_else(|| format!("{:?} '{}' has no Type part", object.kind, object.name))?;
-    let raw_type: RawCatalogType = serde_json::from_str(&type_part.source)
-        .map_err(|e| format!("invalid Type part in {}: {e}", object.name))?;
-    match raw_type {
-        RawCatalogType::Concrete(data_type) => {
-            crate::model::validate_data_type(&data_type)?;
-            Ok(data_type)
+    serde_json::from_str(&type_part.source)
+        .map_err(|e| format!("invalid Type part in {}: {e}", object.name))
+}
+
+/// Scoped, borrow-based type resolver for a [`Catalog`].
+///
+/// Indexes `catalog.objects()` once in O(N) into a `HashMap` keyed by uppercase ASCII name,
+/// keeping the first object seen in `ObjectId` order so name collisions with `Module` or `Table`
+/// objects match `catalog.objects().find(...)`. Memoizes parsed `TYPE` parts and resolved
+/// `(DataType, remaining_chain_height)` entries so repeated lookups run in O(1) amortized time
+/// while enforcing the depth-16 limit (`depth + height > 16`) and exact cycle/validation errors.
+pub(crate) struct CatalogTypeResolver<'a> {
+    by_name: HashMap<String, &'a KbObject>,
+    parsed_types: HashMap<String, Result<RawCatalogType, String>>,
+    resolved: HashMap<String, (DataType, usize)>,
+    #[cfg(test)]
+    type_parse_count: usize,
+}
+
+/// Immutable, thread-safe (`Sync`) snapshot of a [`CatalogTypeResolver`].
+///
+/// Shares the pre-built name index and memoized resolved types across parallel
+/// worker threads without locks.
+pub(crate) struct CatalogTypeSnapshot<'a> {
+    by_name: HashMap<String, &'a KbObject>,
+    parsed_types: HashMap<String, Result<RawCatalogType, String>>,
+    resolved: HashMap<String, (DataType, usize)>,
+}
+
+impl<'a> CatalogTypeResolver<'a> {
+    pub(crate) fn new(catalog: &'a Catalog) -> Self {
+        let mut by_name = HashMap::new();
+        for obj in catalog.objects() {
+            by_name.entry(obj.name.to_ascii_uppercase()).or_insert(obj);
         }
-        RawCatalogType::BasedOnShort { target } | RawCatalogType::BasedOnTagged { target, .. } => {
-            let target_obj = catalog
-                .objects()
-                .find(|obj| obj.name.eq_ignore_ascii_case(&target))
-                .ok_or_else(|| format!("chained based_on target '{}' was not found", target))?;
-            if object.kind == ObjectKind::Domain && target_obj.kind != ObjectKind::Domain {
-                return Err(format!(
-                    "domain '{}' cannot be based on non-domain '{}'",
-                    object.name, target
-                ));
+        Self {
+            by_name,
+            parsed_types: HashMap::new(),
+            resolved: HashMap::new(),
+            #[cfg(test)]
+            type_parse_count: 0,
+        }
+    }
+
+    pub(crate) fn resolve(&mut self, target_name: &str) -> Result<DataType, String> {
+        let mut visited = BTreeSet::new();
+        self.resolve_at_depth(target_name, &mut visited, 0)
+            .map(|(dt, _)| dt)
+    }
+
+    pub(crate) fn into_snapshot(self) -> CatalogTypeSnapshot<'a> {
+        CatalogTypeSnapshot {
+            by_name: self.by_name,
+            parsed_types: self.parsed_types,
+            resolved: self.resolved,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_parse_count(&self) -> usize {
+        self.type_parse_count
+    }
+
+    fn resolve_at_depth(
+        &mut self,
+        target_name: &str,
+        visited: &mut BTreeSet<String>,
+        depth: usize,
+    ) -> Result<(DataType, usize), String> {
+        if depth > 16 {
+            return Err("domain based_on chain exceeds maximum depth of 16".into());
+        }
+        let canonical = target_name.to_ascii_uppercase();
+        if !visited.insert(canonical.clone()) {
+            return Err(format!(
+                "cycle detected in based_on reference: {target_name}"
+            ));
+        }
+        if let Some((dt, height)) = self.resolved.get(&canonical) {
+            if depth + *height > 16 {
+                return Err("domain based_on chain exceeds maximum depth of 16".into());
             }
-            if !object
-                .references
-                .iter()
-                .any(|r| r.kind == ReferenceKind::BasedOn && r.target == target_obj.id)
-            {
-                return Err(format!(
-                    "{:?} '{}' is based on '{}' without an explicit BasedOn reference",
-                    object.kind, object.name, target
-                ));
+            return Ok((dt.clone(), *height));
+        }
+        let object = self.by_name.get(&canonical).copied().ok_or_else(|| {
+            format!(
+                "referenced Domain or Attribute '{}' was not found in catalog",
+                target_name
+            )
+        })?;
+        self.resolve_object(object, target_name, canonical, visited, depth)
+    }
+
+    fn resolve_object(
+        &mut self,
+        object: &'a KbObject,
+        target_name: &str,
+        canonical: String,
+        visited: &mut BTreeSet<String>,
+        depth: usize,
+    ) -> Result<(DataType, usize), String> {
+        if object.kind != ObjectKind::Domain && object.kind != ObjectKind::Attribute {
+            return Err(format!(
+                "referenced object '{}' is not a Domain or Attribute",
+                target_name
+            ));
+        }
+        let raw_type = self.parse_type_part(object, &canonical)?;
+        match raw_type {
+            RawCatalogType::Concrete(data_type) => {
+                crate::model::validate_data_type(&data_type)?;
+                self.resolved.insert(canonical, (data_type.clone(), 0));
+                Ok((data_type, 0))
             }
-            resolve_domain_or_attribute_data_type(catalog, &target, visited, depth + 1)
+            RawCatalogType::BasedOnShort { target }
+            | RawCatalogType::BasedOnTagged { target, .. } => {
+                let target_canonical = target.to_ascii_uppercase();
+                let target_obj = self
+                    .by_name
+                    .get(&target_canonical)
+                    .copied()
+                    .ok_or_else(|| format!("chained based_on target '{}' was not found", target))?;
+                if object.kind == ObjectKind::Domain && target_obj.kind != ObjectKind::Domain {
+                    return Err(format!(
+                        "domain '{}' cannot be based on non-domain '{}'",
+                        object.name, target
+                    ));
+                }
+                if !object
+                    .references
+                    .iter()
+                    .any(|r| r.kind == ReferenceKind::BasedOn && r.target == target_obj.id)
+                {
+                    return Err(format!(
+                        "{:?} '{}' is based on '{}' without an explicit BasedOn reference",
+                        object.kind, object.name, target
+                    ));
+                }
+                let next_depth = depth + 1;
+                if next_depth > 16 {
+                    return Err("domain based_on chain exceeds maximum depth of 16".into());
+                }
+                if !visited.insert(target_canonical.clone()) {
+                    return Err(format!("cycle detected in based_on reference: {target}"));
+                }
+                let (data_type, target_height) = if let Some((dt, height)) =
+                    self.resolved.get(&target_canonical)
+                {
+                    if next_depth + *height > 16 {
+                        return Err("domain based_on chain exceeds maximum depth of 16".into());
+                    }
+                    (dt.clone(), *height)
+                } else {
+                    self.resolve_object(target_obj, &target, target_canonical, visited, next_depth)?
+                };
+                let height = target_height + 1;
+                self.resolved.insert(canonical, (data_type.clone(), height));
+                Ok((data_type, height))
+            }
+        }
+    }
+
+    fn parse_type_part(
+        &mut self,
+        object: &KbObject,
+        canonical: &str,
+    ) -> Result<RawCatalogType, String> {
+        if let Some(cached) = self.parsed_types.get(canonical) {
+            return cached.clone();
+        }
+        #[cfg(test)]
+        if object.source_parts.iter().any(|p| p.name == "TYPE") {
+            self.type_parse_count += 1;
+        }
+        let parsed = parse_object_type_part(object);
+        self.parsed_types
+            .insert(canonical.to_string(), parsed.clone());
+        parsed
+    }
+}
+
+impl<'a> CatalogTypeSnapshot<'a> {
+    pub(crate) fn resolve(&self, target_name: &str) -> Result<DataType, String> {
+        let canonical = target_name.to_ascii_uppercase();
+        if let Some((dt, height)) = self.resolved.get(&canonical) {
+            if *height > 16 {
+                return Err("domain based_on chain exceeds maximum depth of 16".into());
+            }
+            return Ok(dt.clone());
+        }
+        let mut visited = BTreeSet::new();
+        self.resolve_at_depth(target_name, &mut visited, 0)
+            .map(|(dt, _)| dt)
+    }
+
+    fn resolve_at_depth(
+        &self,
+        target_name: &str,
+        visited: &mut BTreeSet<String>,
+        depth: usize,
+    ) -> Result<(DataType, usize), String> {
+        if depth > 16 {
+            return Err("domain based_on chain exceeds maximum depth of 16".into());
+        }
+        let canonical = target_name.to_ascii_uppercase();
+        if !visited.insert(canonical.clone()) {
+            return Err(format!(
+                "cycle detected in based_on reference: {target_name}"
+            ));
+        }
+        if let Some((dt, height)) = self.resolved.get(&canonical) {
+            if depth + *height > 16 {
+                return Err("domain based_on chain exceeds maximum depth of 16".into());
+            }
+            return Ok((dt.clone(), *height));
+        }
+        let object = self.by_name.get(&canonical).copied().ok_or_else(|| {
+            format!(
+                "referenced Domain or Attribute '{}' was not found in catalog",
+                target_name
+            )
+        })?;
+        self.resolve_object(object, target_name, &canonical, visited, depth)
+    }
+
+    fn resolve_object(
+        &self,
+        object: &'a KbObject,
+        target_name: &str,
+        canonical: &str,
+        visited: &mut BTreeSet<String>,
+        depth: usize,
+    ) -> Result<(DataType, usize), String> {
+        if object.kind != ObjectKind::Domain && object.kind != ObjectKind::Attribute {
+            return Err(format!(
+                "referenced object '{}' is not a Domain or Attribute",
+                target_name
+            ));
+        }
+        let raw_type = match self.parsed_types.get(canonical) {
+            Some(cached) => cached.clone()?,
+            None => parse_object_type_part(object)?,
+        };
+        match raw_type {
+            RawCatalogType::Concrete(data_type) => {
+                crate::model::validate_data_type(&data_type)?;
+                Ok((data_type, 0))
+            }
+            RawCatalogType::BasedOnShort { target }
+            | RawCatalogType::BasedOnTagged { target, .. } => {
+                let target_canonical = target.to_ascii_uppercase();
+                let target_obj = self
+                    .by_name
+                    .get(&target_canonical)
+                    .copied()
+                    .ok_or_else(|| format!("chained based_on target '{}' was not found", target))?;
+                if object.kind == ObjectKind::Domain && target_obj.kind != ObjectKind::Domain {
+                    return Err(format!(
+                        "domain '{}' cannot be based on non-domain '{}'",
+                        object.name, target
+                    ));
+                }
+                if !object
+                    .references
+                    .iter()
+                    .any(|r| r.kind == ReferenceKind::BasedOn && r.target == target_obj.id)
+                {
+                    return Err(format!(
+                        "{:?} '{}' is based on '{}' without an explicit BasedOn reference",
+                        object.kind, object.name, target
+                    ));
+                }
+                let next_depth = depth + 1;
+                if next_depth > 16 {
+                    return Err("domain based_on chain exceeds maximum depth of 16".into());
+                }
+                if !visited.insert(target_canonical.clone()) {
+                    return Err(format!("cycle detected in based_on reference: {target}"));
+                }
+                let (data_type, target_height) =
+                    if let Some((dt, height)) = self.resolved.get(&target_canonical) {
+                        if next_depth + *height > 16 {
+                            return Err("domain based_on chain exceeds maximum depth of 16".into());
+                        }
+                        (dt.clone(), *height)
+                    } else {
+                        self.resolve_object(
+                            target_obj,
+                            &target,
+                            &target_canonical,
+                            visited,
+                            next_depth,
+                        )?
+                    };
+                Ok((data_type, target_height + 1))
+            }
         }
     }
 }
 
 fn resolve_catalog_variables(
     raw_vars: BTreeMap<String, RawCatalogType>,
-    catalog: &Catalog,
+    type_resolver: &mut CatalogTypeResolver<'_>,
     based_on_targets: &BTreeSet<String>,
     used_schemas: &BTreeSet<String>,
     owner: &str,
@@ -155,12 +393,7 @@ fn resolve_catalog_variables(
                         kind_desc, name, owner, target
                     ));
                 }
-                let concrete = resolve_domain_or_attribute_data_type(
-                    catalog,
-                    &target,
-                    &mut BTreeSet::new(),
-                    0,
-                )?;
+                let concrete = type_resolver.resolve(&target)?;
                 require_explicit_schema_use(&concrete, used_schemas, owner)?;
                 concrete
             }
@@ -202,6 +435,7 @@ pub fn project_from_catalog(
     if entry_object.kind != ObjectKind::Procedure {
         return Err("catalog compiler entry must be a Procedure".into());
     }
+    let mut type_resolver = CatalogTypeResolver::new(catalog);
     let mut queue = VecDeque::from([entry.clone()]);
     let mut seen = BTreeSet::new();
     let mut procedures = Vec::new();
@@ -281,7 +515,7 @@ pub fn project_from_catalog(
             let field_source = if has_based_on {
                 let resolved = resolve_catalog_variables(
                     raw_fields,
-                    catalog,
+                    &mut type_resolver,
                     &based_on_targets,
                     &used_schemas,
                     &object.name,
@@ -392,7 +626,7 @@ pub fn project_from_catalog(
         };
         let resolved_variables = resolve_catalog_variables(
             raw_variables,
-            catalog,
+            &mut type_resolver,
             &based_on_targets,
             &used_schemas,
             &object.name,
@@ -413,12 +647,7 @@ pub fn project_from_catalog(
                         object.name, target
                     ));
                 }
-                let concrete = resolve_domain_or_attribute_data_type(
-                    catalog,
-                    &target,
-                    &mut BTreeSet::new(),
-                    0,
-                )?;
+                let concrete = type_resolver.resolve(&target)?;
                 require_explicit_schema_use(&concrete, &used_schemas, &object.name)?;
                 Some(concrete)
             }
@@ -483,4 +712,274 @@ fn require_explicit_schema_use(
         "{} in {} requires an explicit Uses reference to that SDT",
         schema, owner
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{Edit, Reference, SourcePart};
+
+    fn make_domain_concrete(id: &str, name: &str, dt: DataType) -> KbObject {
+        let mut obj = KbObject::new(ObjectId::new(id).unwrap(), name, ObjectKind::Domain);
+        obj.source_parts.push(SourcePart {
+            name: "TYPE".into(),
+            source: serde_json::to_string(&dt).unwrap(),
+        });
+        obj
+    }
+
+    fn make_based_on(
+        id: &str,
+        name: &str,
+        kind: ObjectKind,
+        target_id: &str,
+        target_name: &str,
+    ) -> KbObject {
+        let mut obj = KbObject::new(ObjectId::new(id).unwrap(), name, kind);
+        obj.references.push(Reference {
+            kind: ReferenceKind::BasedOn,
+            target: ObjectId::new(target_id).unwrap(),
+        });
+        obj.source_parts.push(SourcePart {
+            name: "TYPE".into(),
+            source: format!(r#"{{"based_on":"{target_name}"}}"#),
+        });
+        obj
+    }
+
+    fn catalog_of(objects: Vec<KbObject>) -> Catalog {
+        let edits: Vec<Edit> = objects.into_iter().map(Edit::Upsert).collect();
+        let mut catalog = Catalog::empty();
+        catalog.apply(0, &edits).unwrap();
+        catalog
+    }
+
+    #[test]
+    fn catalog_type_snapshot_is_sync() {
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<CatalogTypeSnapshot<'_>>();
+    }
+
+    #[test]
+    fn resolves_chained_based_on_and_shared_diamond_parsing_each_type_at_most_once() {
+        // Shared root -> Mid -> {Left, Right} -> AttrA (on Left), AttrB (on Right), AttrC (on Mid)
+        let root_dt = DataType::Numeric {
+            precision: 12,
+            scale: 2,
+        };
+        let catalog = catalog_of(vec![
+            make_domain_concrete("d-root", "RootDom", root_dt.clone()),
+            make_based_on("d-mid", "MidDom", ObjectKind::Domain, "d-root", "RootDom"),
+            make_based_on("d-left", "LeftDom", ObjectKind::Domain, "d-mid", "MidDom"),
+            make_based_on("d-right", "RightDom", ObjectKind::Domain, "d-mid", "MidDom"),
+            make_based_on(
+                "a-1",
+                "AttrLeft",
+                ObjectKind::Attribute,
+                "d-left",
+                "LeftDom",
+            ),
+            make_based_on(
+                "a-2",
+                "AttrRight",
+                ObjectKind::Attribute,
+                "d-right",
+                "RightDom",
+            ),
+            make_based_on("a-3", "AttrMid", ObjectKind::Attribute, "d-mid", "MidDom"),
+        ]);
+
+        let mut resolver = CatalogTypeResolver::new(&catalog);
+        // Resolve every node multiple times with mixed casing
+        for _ in 0..5 {
+            assert_eq!(resolver.resolve("AttrLeft").unwrap(), root_dt);
+            assert_eq!(resolver.resolve("attrright").unwrap(), root_dt);
+            assert_eq!(resolver.resolve("ATTRMID").unwrap(), root_dt);
+            assert_eq!(resolver.resolve("LeftDom").unwrap(), root_dt);
+            assert_eq!(resolver.resolve("RightDom").unwrap(), root_dt);
+            assert_eq!(resolver.resolve("MidDom").unwrap(), root_dt);
+            assert_eq!(resolver.resolve("RootDom").unwrap(), root_dt);
+        }
+        // Exactly 7 objects have TYPE parts; each must be parsed at most once.
+        assert_eq!(resolver.type_parse_count(), 7);
+
+        let snapshot = resolver.into_snapshot();
+        assert_eq!(snapshot.resolve("attrleft").unwrap(), root_dt);
+        assert_eq!(snapshot.resolve("ATTRRIGHT").unwrap(), root_dt);
+    }
+
+    #[test]
+    fn enforces_depth_16_boundary_and_rejects_depth_17_even_after_caching_suffix() {
+        // Build a chain of 18 domains: D17 -> D16 -> ... -> D1 -> D0 (concrete)
+        // D16 has chain height 16 (depth 0..=16 -> allowed).
+        // D17 has chain height 17 (depth 0..=17 -> rejected).
+        let base_dt = DataType::Varchar { length: 50 };
+        let mut objects = vec![make_domain_concrete("d-00", "D0", base_dt.clone())];
+        for i in 1..=17 {
+            objects.push(make_based_on(
+                &format!("d-{i:02}"),
+                &format!("D{i}"),
+                ObjectKind::Domain,
+                &format!("d-{:02}", i - 1),
+                &format!("D{}", i - 1),
+            ));
+        }
+        let catalog = catalog_of(objects);
+        let mut resolver = CatalogTypeResolver::new(&catalog);
+
+        // Cache the height-16 suffix first (D16 -> ... -> D0).
+        assert_eq!(resolver.resolve("D16").unwrap(), base_dt);
+        // D17 hops to cached D16 at depth 1: 1 + 16 = 17 > 16 -> must fail with exact error!
+        let err = resolver.resolve("D17").unwrap_err();
+        assert_eq!(err, "domain based_on chain exceeds maximum depth of 16");
+
+        // Snapshot must enforce the exact same boundary.
+        let snapshot = resolver.into_snapshot();
+        assert_eq!(snapshot.resolve("D16").unwrap(), base_dt);
+        assert_eq!(
+            snapshot.resolve("D17").unwrap_err(),
+            "domain based_on chain exceeds maximum depth of 16"
+        );
+
+        // Also test starting from D17 on a cold resolver, then resolving D16 cleanly.
+        let mut cold_resolver = CatalogTypeResolver::new(&catalog);
+        assert_eq!(
+            cold_resolver.resolve("D17").unwrap_err(),
+            "domain based_on chain exceeds maximum depth of 16"
+        );
+        assert_eq!(cold_resolver.resolve("D16").unwrap(), base_dt);
+        // Each of the 18 domains (D0..=D17) must still be parsed at most once.
+        assert_eq!(cold_resolver.type_parse_count(), 18);
+    }
+
+    #[test]
+    fn detects_cycles_without_caching_caller_dependent_errors() {
+        let catalog = catalog_of(vec![
+            make_based_on("d-a", "DomA", ObjectKind::Domain, "d-b", "DomB"),
+            make_based_on("d-b", "DomB", ObjectKind::Domain, "d-a", "DomA"),
+            make_based_on("d-self", "DomSelf", ObjectKind::Domain, "d-self", "DomSelf"),
+        ]);
+        let mut resolver = CatalogTypeResolver::new(&catalog);
+
+        assert_eq!(
+            resolver.resolve("DomA").unwrap_err(),
+            "cycle detected in based_on reference: DomA"
+        );
+        assert_eq!(
+            resolver.resolve("DomB").unwrap_err(),
+            "cycle detected in based_on reference: DomB"
+        );
+        assert_eq!(
+            resolver.resolve("DomSelf").unwrap_err(),
+            "cycle detected in based_on reference: DomSelf"
+        );
+        // Even across repeated cycle resolutions, each TYPE part is parsed at most once.
+        assert_eq!(resolver.type_parse_count(), 3);
+    }
+
+    #[test]
+    fn preserves_object_id_order_on_module_and_table_name_collisions() {
+        // ObjectId "a-mod" sorts before "z-dom", matching catalog.objects().find(...).
+        let module_obj = KbObject::new(
+            ObjectId::new("a-mod").unwrap(),
+            "SharedName",
+            ObjectKind::Module,
+        );
+        let domain_obj = make_domain_concrete(
+            "z-dom",
+            "SharedName",
+            DataType::Numeric {
+                precision: 4,
+                scale: 0,
+            },
+        );
+        let table_obj = KbObject::new(
+            ObjectId::new("a-tbl").unwrap(),
+            "TableClash",
+            ObjectKind::Table,
+        );
+        let attr_obj =
+            make_domain_concrete("z-att", "TableClash", DataType::Varchar { length: 20 });
+        let catalog = catalog_of(vec![module_obj, domain_obj, table_obj, attr_obj]);
+        let mut resolver = CatalogTypeResolver::new(&catalog);
+
+        assert_eq!(
+            resolver.resolve("SharedName").unwrap_err(),
+            "referenced object 'SharedName' is not a Domain or Attribute"
+        );
+        assert_eq!(
+            resolver.resolve("TableClash").unwrap_err(),
+            "referenced object 'TableClash' is not a Domain or Attribute"
+        );
+    }
+
+    #[test]
+    fn preserves_exact_validation_error_messages() {
+        let missing_ref_dom = {
+            let mut obj = KbObject::new(
+                ObjectId::new("d-noref").unwrap(),
+                "NoRefDom",
+                ObjectKind::Domain,
+            );
+            obj.source_parts.push(SourcePart {
+                name: "TYPE".into(),
+                source: r#"{"based_on":"BaseDom"}"#.into(),
+            });
+            obj
+        };
+        let base_dom = make_domain_concrete(
+            "d-base",
+            "BaseDom",
+            DataType::Numeric {
+                precision: 8,
+                scale: 0,
+            },
+        );
+        let base_attr = make_based_on(
+            "a-base",
+            "BaseAttr",
+            ObjectKind::Attribute,
+            "d-base",
+            "BaseDom",
+        );
+        let dom_on_attr =
+            make_based_on("d-bad", "BadDom", ObjectKind::Domain, "a-base", "BaseAttr");
+        let missing_target_dom = {
+            let mut obj = KbObject::new(
+                ObjectId::new("d-dangling").unwrap(),
+                "DanglingDom",
+                ObjectKind::Domain,
+            );
+            obj.source_parts.push(SourcePart {
+                name: "TYPE".into(),
+                source: r#"{"based_on":"GhostDom"}"#.into(),
+            });
+            obj
+        };
+        let catalog = catalog_of(vec![
+            base_dom,
+            base_attr,
+            missing_ref_dom,
+            dom_on_attr,
+            missing_target_dom,
+        ]);
+        let mut resolver = CatalogTypeResolver::new(&catalog);
+
+        assert_eq!(
+            resolver.resolve("UnknownObj").unwrap_err(),
+            "referenced Domain or Attribute 'UnknownObj' was not found in catalog"
+        );
+        assert_eq!(
+            resolver.resolve("NoRefDom").unwrap_err(),
+            "Domain 'NoRefDom' is based on 'BaseDom' without an explicit BasedOn reference"
+        );
+        assert_eq!(
+            resolver.resolve("BadDom").unwrap_err(),
+            "domain 'BadDom' cannot be based on non-domain 'BaseAttr'"
+        );
+        assert_eq!(
+            resolver.resolve("DanglingDom").unwrap_err(),
+            "chained based_on target 'GhostDom' was not found"
+        );
+    }
 }

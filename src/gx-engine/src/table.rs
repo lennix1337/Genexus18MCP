@@ -482,6 +482,7 @@ impl Table {
 
 mod derive;
 
+pub(crate) use derive::derive_tables_partial_with_resolver;
 pub use derive::{
     derive_tables_from_catalog, derive_tables_from_transaction, derive_tables_partial,
 };

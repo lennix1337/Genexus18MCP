@@ -9,6 +9,11 @@ import {
 } from "./managers/GxCacheManager";
 import { Logger } from "./utils/Logger";
 import {
+  GX_INLAY_IGNORED_KEYWORDS as IGNORED_KEYWORDS,
+  isIdentPart,
+  isIdentStart,
+} from "./utils/GxLexicalHelpers";
+import {
   normalizeInspectSignature,
   resolveCachedKbSignature,
 } from "./utils/GxSignatureResolver";
@@ -112,66 +117,6 @@ export function resolveNativeSignature(
   return nativeSignatureMap.get(name.trim().toLowerCase());
 }
 
-const IGNORED_KEYWORDS = new Set<string>([
-  "parm",
-  "if",
-  "elseif",
-  "else",
-  "endif",
-  "do",
-  "while",
-  "enddo",
-  "for",
-  "each",
-  "endfor",
-  "where",
-  "when",
-  "case",
-  "otherwise",
-  "endcase",
-  "order",
-  "defined",
-  "by",
-  "unique",
-  "using",
-  "new",
-  "endnew",
-  "not",
-  "and",
-  "or",
-  "in",
-  "like",
-  "return",
-  "print",
-  "sub",
-  "endsub",
-  "event",
-  "endevent",
-  "default",
-  "error",
-  "noaccept",
-  "ref",
-  "prompt",
-  "hidden",
-  "color",
-  "add",
-  "subtract",
-  "serial",
-  "call",
-  "udp",
-  "submit",
-  "link",
-  "popup",
-  "webform",
-  "character",
-  "varchar",
-  "longvarchar",
-  "numeric",
-  "date",
-  "datetime",
-  "boolean",
-]);
-
 export interface ParsedCallArgument {
   index: number;
   startOffset: number;
@@ -204,25 +149,6 @@ type Frame =
   | {
       kind: "skip";
     };
-
-function isIdentStart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95
-  );
-}
-
-function isIdentPart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    (code >= 48 && code <= 57) ||
-    code === 95
-  );
-}
 
 function resolveCalleeFromChain(chain: CalleeChain | null): {
   callee: string | null;

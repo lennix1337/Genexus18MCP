@@ -2,15 +2,15 @@ import * as vscode from 'vscode';
 import { GxFileSystemProvider } from './gxFileSystem';
 import { Logger } from './utils/Logger';
 import {
+    CASE_BRANCH_REGEX,
     CLOSE_PATTERNS,
+    ELSE_REGEX,
     OPEN_PATTERNS,
     ScannedLine,
     createGxScannerState,
     scanGxLine,
 } from './utils/GxBlockScanner';
 
-const ELSE_REGEX = /^else\b/i;
-const CASE_BRANCH_REGEX = /^(?:case|otherwise)\b/i;
 const WHEN_CLAUSE_REGEX = /^when\s+(?:none|duplicate)\b/i;
 
 export class GxFormatProvider

@@ -19,6 +19,11 @@ import {
   createGxScannerState,
   scanGxLine,
 } from "./utils/GxBlockScanner";
+import {
+  GX_LANGUAGE_KEYWORDS as GX_KEYWORDS,
+  isIdentPart,
+  isIdentStart,
+} from "./utils/GxLexicalHelpers";
 import { GxUriParser } from "./utils/GxUriParser";
 import { Logger } from "./utils/Logger";
 import { runBoundedTasks } from "./utils/boundedConcurrency";
@@ -68,96 +73,6 @@ const OBJECT_CALL_METHODS = new Set<string>([
   "link",
   "popup",
   "submit",
-]);
-
-const GX_KEYWORDS = new Set<string>([
-  "event",
-  "endevent",
-  "for",
-  "each",
-  "endfor",
-  "where",
-  "when",
-  "defined",
-  "by",
-  "unique",
-  "order",
-  "if",
-  "elseif",
-  "else",
-  "endif",
-  "do",
-  "case",
-  "otherwise",
-  "endcase",
-  "while",
-  "enddo",
-  "endwhile",
-  "sub",
-  "endsub",
-  "new",
-  "duplicate",
-  "endnew",
-  "delete",
-  "commit",
-  "rollback",
-  "call",
-  "udp",
-  "return",
-  "exit",
-  "print",
-  "using",
-  "in",
-  "out",
-  "inout",
-  "parm",
-  "and",
-  "or",
-  "not",
-  "like",
-  "default",
-  "none",
-  "null",
-  "empty",
-  "true",
-  "false",
-  "unknown",
-  "numeric",
-  "character",
-  "varchar",
-  "longvarchar",
-  "date",
-  "datetime",
-  "boolean",
-  "guid",
-  "image",
-  "blob",
-  "audio",
-  "video",
-  "collection",
-  "error",
-  "msg",
-  "noaccept",
-  "ref",
-  "prompt",
-  "hidden",
-  "color",
-  "add",
-  "subtract",
-  "serial",
-  "header",
-  "footer",
-  "eject",
-  "noskip",
-  "skip",
-  "lineno",
-  "pl",
-  "mb",
-  "mt",
-  "to",
-  "step",
-  "blocking",
-  "none",
 ]);
 
 export interface RawSemanticToken {
@@ -230,25 +145,6 @@ export function classifyKbObjectType(
     return "class";
   }
   return "kbObject";
-}
-
-function isIdentStart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95
-  );
-}
-
-function isIdentPart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    (code >= 48 && code <= 57) ||
-    code === 95
-  );
 }
 
 function extractDocumentObjectName(uri: vscode.Uri): string | undefined {

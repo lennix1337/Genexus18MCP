@@ -309,6 +309,42 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void LoadLive_KeepsOtherMemoriesWhenOneHitCounterIsInvalid()
+        {
+            string kb = NewKb();
+            try
+            {
+                AppendRawLine(kb, "good", "good fact", "Obj", "Transaction", new string[0], hits: 2);
+                AppendRawLine(kb, "bad", "bad fact", "Obj", "Transaction", new string[0]);
+                string path = Path.Combine(kb, ".gx", "memory", "memory.jsonl");
+                File.WriteAllText(path, File.ReadAllText(path).Replace("\"hits\":0", "\"hits\":\"abc\""));
+
+                Assert.Equal(new[] { "good", "bad" }, MemoryService.LoadLive(kb).Select(r => (string)r["id"]!).ToArray());
+            }
+            finally { try { Directory.Delete(kb, true); } catch { } }
+        }
+
+        [Fact]
+        public void LoadLive_ReloadsAFileRestoredWithTheSameSizeAndTime()
+        {
+            string kb = NewKb();
+            try
+            {
+                AppendRawLine(kb, "one", "fact A", "Obj", "Transaction", new string[0]);
+                string path = Path.Combine(kb, ".gx", "memory", "memory.jsonl");
+                Assert.Equal("fact A", (string)MemoryService.LoadLive(kb)[0]["fact"]!);
+                var writeTime = File.GetLastWriteTimeUtc(path);
+
+                System.Threading.Thread.Sleep(50);
+                File.WriteAllText(path, File.ReadAllText(path).Replace("fact A", "fact B"));
+                File.SetLastWriteTimeUtc(path, writeTime);
+
+                Assert.Equal("fact B", (string)MemoryService.LoadLive(kb)[0]["fact"]!);
+            }
+            finally { try { Directory.Delete(kb, true); } catch { } }
+        }
+
+        [Fact]
         public void ConsolidateCore_MergesExactDuplicateFactsWithinScope()
         {
             string kb = NewKb();
