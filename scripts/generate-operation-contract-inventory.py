@@ -422,8 +422,14 @@ def check_engine_doc(inventory: dict, operations: list[str], doc_path: Path = EN
 def verify_classifier_policy() -> None:
     """Cross-check the issue-scoped variants against OperationClassifier.Describe."""
     project = ROOT / "src" / "GxMcp.Gateway.Tests" / "GxMcp.Gateway.Tests.csproj"
+    # A fresh worktree has no Debug build; compiling must not count against the test's timeout.
+    build = subprocess.run(
+        ["dotnet", "build", str(project), "--no-restore"], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    if build.returncode != 0:
+        raise ValueError("OperationClassifier parity test build failed:\n" + ((build.stdout or "") + (build.stderr or ""))[-4000:])
     command = [
-        "dotnet", "test", str(project), "--no-restore",
+        "dotnet", "test", str(project), "--no-build",
         "--filter", "FullyQualifiedName~OperationInventoryClassifierParityTests",
         "--logger", "console;verbosity=minimal",
     ]
