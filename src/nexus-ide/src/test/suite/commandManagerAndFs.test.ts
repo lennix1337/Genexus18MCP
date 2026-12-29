@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import { STATE_KEY_MCP_DISCOVERY } from "../../constants";
 import { GxFileSystemProvider, runBoundedTypedQueries } from "../../gxFileSystem";
 import { GxMcpToolError } from "../../utils/McpErrorFormatter";
 import { rebuildSearchIndex } from "../../extension";
@@ -813,6 +814,15 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
         assert.strictEqual(harness.errorMessages.length, 1, `${command} must report the failure`);
       }
       assert.ok(harness.errorMessages[0].includes("2 errors"));
+
+      for (const status of ["running", "stalled"]) {
+        harness.infoMessages.length = 0;
+        harness.errorMessages.length = 0;
+        (harness.fsProvider as any).callMcpTool = async () => ({ status });
+        await harness.commands.get("nexus-ide.runReorg")!();
+        assert.deepStrictEqual(harness.infoMessages, [], status);
+        assert.strictEqual(harness.errorMessages.length, 1, status);
+      }
     } finally {
       harness.restore();
     }
@@ -1473,5 +1483,386 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
     assert.ok(fallbackCalls > 0, "expected root timeout fallback to execute");
     assert.strictEqual(recovered.length, 1);
     assert.strictEqual(recovered[0].name, "RootMod");
+  });
+
+  test("nexus-ide.buildKb runs incremental build_all without an active editor and logs to GeneXus Build", async () => {
+    const harness = createCommandHarness({
+      activeTextEditor: undefined,
+      visibleTextEditors: [],
+    });
+    try {
+      const calls: Array<{ name: string; args: any }> = [];
+      (harness.fsProvider as any).callMcpTool = async (name: string, args: any) => {
+        calls.push({ name, args });
+        if (calls.length === 1) {
+          return { job_id: "kb-1", status: "running" };
+        }
+        return {
+          job_id: "kb-1",
+          status: "succeeded",
+          output: "Incremental KB build succeeded: 0 errors",
+        };
+      };
+
+      const handler = harness.commands.get("nexus-ide.buildKb");
+      assert.ok(handler, "expected nexus-ide.buildKb to be registered");
+      await handler!();
+
+      assert.strictEqual(calls.length, 2);
+      assert.strictEqual(calls[0].name, "genexus_lifecycle");
+      assert.deepStrictEqual(calls[0].args, { action: "build_all" });
+      assert.deepStrictEqual(calls[1].args, {
+        action: "status",
+        job_id: "kb-1",
+        wait_until_done: true,
+      });
+      assert.deepStrictEqual(harness.infoMessages, ["Build KB completed!"]);
+      assert.deepStrictEqual(harness.errorMessages, []);
+      assert.ok(
+        harness.progressOptions.some((opts) =>
+          String(opts.title).includes("Building KB"),
+        ),
+      );
+      const buildChannel = harness.createdChannels.find(
+        (c) => c.name === "GeneXus Build",
+      );
+      assert.ok(buildChannel, "expected GeneXus Build output channel");
+      assert.ok(
+        buildChannel!.lines.some((line) =>
+          line.includes("Incremental KB build succeeded"),
+        ),
+      );
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.runReorg catches gateway exceptions, logs to GeneXus Build, and formats MCP errors", async () => {
+    const harness = createCommandHarness();
+    try {
+      (harness.fsProvider as any).callMcpTool = async () => {
+        throw new GxMcpToolError({
+          status: "error",
+          error: {
+            code: "ReorgFailed",
+            message: "Unable to acquire database lock",
+            hint: "Close active SQL connections and retry",
+          },
+        });
+      };
+
+      await harness.commands.get("nexus-ide.runReorg")!();
+
+      assert.strictEqual(harness.errorMessages.length, 1);
+      assert.ok(harness.errorMessages[0].includes("Reorganization failed"));
+      assert.ok(
+        harness.errorMessages[0].includes("Unable to acquire database lock"),
+      );
+      assert.ok(
+        harness.errorMessages[0].includes(
+          "Hint: Close active SQL connections and retry",
+        ),
+      );
+      const buildChannel = harness.createdChannels.find(
+        (c) => c.name === "GeneXus Build",
+      );
+      assert.ok(buildChannel, "expected GeneXus Build output channel");
+      assert.ok(
+        buildChannel!.lines.some((line) =>
+          line.includes("Unable to acquire database lock"),
+        ),
+      );
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.showVisualStructure falls back to active GeneXus editor and shows notification when none is open", async () => {
+    const origCreateWebviewPanel = vscode.window.createWebviewPanel;
+
+    // 1. No active editor -> shows clear error message without throwing
+    const noEditorHarness = createCommandHarness({
+      activeTextEditor: undefined,
+      visibleTextEditors: [],
+    });
+    try {
+      await noEditorHarness.commands.get("nexus-ide.showVisualStructure")!(undefined);
+      assert.strictEqual(noEditorHarness.errorMessages.length, 1);
+      assert.ok(
+        noEditorHarness.errorMessages[0].includes(
+          "Open or select a GeneXus object to view its visual structure.",
+        ),
+      );
+    } finally {
+      noEditorHarness.restore();
+    }
+
+    // 2. Active GeneXus editor -> opens visual structure for that object
+    const activeUri = vscode.Uri.parse("gxkb18:/Transaction/Customer.Structure.gx");
+    const fakeEditor = {
+      document: { uri: activeUri },
+    } as unknown as vscode.TextEditor;
+    const activeHarness = createCommandHarness({
+      activeTextEditor: fakeEditor,
+      visibleTextEditors: [fakeEditor],
+    });
+    let createdPanelTitle = "";
+    let disposeCallback: (() => void) | undefined;
+    (vscode.window as any).createWebviewPanel = (
+      _viewType: string,
+      title: string,
+    ) => {
+      createdPanelTitle = title;
+      return {
+        title,
+        reveal: () => {},
+        dispose: () => {
+          disposeCallback?.();
+        },
+        onDidDispose: (cb: () => void) => {
+          disposeCallback = cb;
+          return { dispose: () => {} };
+        },
+        webview: {
+          html: "",
+          cspSource: "https://test.csp",
+          postMessage: async () => true,
+          onDidReceiveMessage: () => ({ dispose: () => {} }),
+        },
+      };
+    };
+    try {
+      (activeHarness.fsProvider as any).callMcpTool = async () => ({
+        status: "ok",
+        result: { children: [] },
+      });
+      await activeHarness.commands.get("nexus-ide.showVisualStructure")!(undefined);
+      assert.strictEqual(activeHarness.errorMessages.length, 0);
+      assert.strictEqual(createdPanelTitle, "Customer - Structure");
+    } finally {
+      disposeCallback?.();
+      (vscode.window as any).createWebviewPanel = origCreateWebviewPanel;
+      activeHarness.restore();
+    }
+  });
+
+  test("nexus-ide.openMcpResource and runMcpPrompt handle empty discovery lists, progress, failure payloads, and required prompt validation", async () => {
+    const origRegisterCommand = vscode.commands.registerCommand;
+    const origWithProgress = vscode.window.withProgress;
+    const origShowInfo = vscode.window.showInformationMessage;
+    const origShowError = vscode.window.showErrorMessage;
+    const origShowQuickPick = vscode.window.showQuickPick;
+    const origShowInputBox = vscode.window.showInputBox;
+    const origCreateOutputChannel = vscode.window.createOutputChannel;
+    const origOpenTextDocument = vscode.workspace.openTextDocument;
+    const origShowTextDocument = vscode.window.showTextDocument;
+
+    const commands = new Map<string, (...args: any[]) => any>();
+    const infoCalls: Array<{ msg: string; actions: string[] }> = [];
+    const errorMessages: string[] = [];
+    const progressTitles: string[] = [];
+    const openedDocs: any[] = [];
+    const inputBoxOptionsSeen: vscode.InputBoxOptions[] = [];
+    let quickPickCalls = 0;
+    let infoActionToReturn: string | undefined;
+    let quickPickSelector: (items: any[]) => any = () => undefined;
+    let inputBoxValue: string | undefined = "Customer";
+    let refreshCount = 0;
+    let nextRefreshSnapshot: any = null;
+    const state = new Map<string, any>();
+
+    (vscode.commands as any).registerCommand = (
+      id: string,
+      cb: (...args: any[]) => any,
+    ) => {
+      commands.set(id, cb);
+      return { dispose: () => {} };
+    };
+    (vscode.window as any).createOutputChannel = (name: string) =>
+      createFakeOutputChannel(name);
+    (vscode.window as any).withProgress = async (
+      opts: vscode.ProgressOptions,
+      task: () => Promise<any>,
+    ) => {
+      progressTitles.push(String(opts.title));
+      return task();
+    };
+    (vscode.window as any).showInformationMessage = async (
+      msg: string,
+      ...actions: string[]
+    ) => {
+      infoCalls.push({ msg, actions });
+      const action = infoActionToReturn;
+      infoActionToReturn = undefined;
+      return action;
+    };
+    (vscode.window as any).showErrorMessage = async (msg: string) => {
+      errorMessages.push(msg);
+      return undefined;
+    };
+    (vscode.window as any).showQuickPick = async (items: any[]) => {
+      quickPickCalls += 1;
+      return quickPickSelector(items);
+    };
+    (vscode.window as any).showInputBox = async (
+      opts: vscode.InputBoxOptions,
+    ) => {
+      inputBoxOptionsSeen.push(opts);
+      return inputBoxValue;
+    };
+    (vscode.workspace as any).openTextDocument = async (opts: any) => {
+      openedDocs.push(opts);
+      return { uri: vscode.Uri.parse("untitled:doc") };
+    };
+    (vscode.window as any).showTextDocument = async () => undefined;
+
+    try {
+      const fsProvider = new GxFileSystemProvider();
+      const fakeContext = {
+        subscriptions: [],
+        extensionPath: "",
+        extensionUri: vscode.Uri.file("/"),
+        globalState: {
+          get: (key: string) => state.get(key),
+          update: async (key: string, val: any) => {
+            state.set(key, val);
+          },
+        },
+      } as unknown as vscode.ExtensionContext;
+
+      const manager = new CommandManager(
+        fakeContext,
+        fsProvider,
+        { refresh: () => {} } as any,
+        { refreshAll: async () => {}, lintObject: async () => 0 } as any,
+        { setStatusBarMessage: () => {}, updateActiveContext: () => {} } as any,
+        {} as any,
+        undefined,
+        new GxReferenceProvider(fsProvider),
+        async () => {
+          refreshCount += 1;
+          if (nextRefreshSnapshot) {
+            state.set(STATE_KEY_MCP_DISCOVERY, nextRefreshSnapshot);
+          }
+          return nextRefreshSnapshot;
+        },
+      );
+      manager.register();
+
+      // 1. Empty resource list -> notice with Refresh Discovery option, no empty QuickPick
+      state.set(STATE_KEY_MCP_DISCOVERY, {
+        tools: [],
+        resources: [],
+        resourceTemplates: [],
+        prompts: [],
+      });
+      await commands.get("nexus-ide.openMcpResource")!();
+      assert.strictEqual(quickPickCalls, 0, "must not open empty QuickPick");
+      assert.strictEqual(infoCalls.length, 1);
+      assert.deepStrictEqual(infoCalls[0].actions, ["Refresh Discovery"]);
+
+      // 2. Empty resource list -> clicking Refresh Discovery reloads and reads resource, error payload shows error toast instead of untitled doc
+      infoActionToReturn = "Refresh Discovery";
+      nextRefreshSnapshot = {
+        tools: [],
+        resources: [{ name: "KB Info", uri: "genexus://kb/info" }],
+        resourceTemplates: [],
+        prompts: [],
+      };
+      quickPickSelector = (items) => items[0];
+      (fsProvider as any).readMcpResource = async () => ({
+        status: "error",
+        error: { code: "NotFound", message: "KB info unavailable" },
+      });
+      await commands.get("nexus-ide.openMcpResource")!();
+      assert.strictEqual(refreshCount, 1);
+      assert.strictEqual(quickPickCalls, 1);
+      assert.strictEqual(openedDocs.length, 0, "must not open untitled doc on error payload");
+      assert.ok(
+        progressTitles.some((t) => t.includes("genexus://kb/info")),
+        "expected progress notification for readMcpResource",
+      );
+      assert.ok(
+        errorMessages.some((m) => m.includes("KB info unavailable")),
+        "expected formatted error notification for resource error payload",
+      );
+
+      // 3. Empty prompt list -> notice with Refresh Discovery option, no empty QuickPick
+      state.set(STATE_KEY_MCP_DISCOVERY, {
+        tools: [],
+        resources: [],
+        resourceTemplates: [],
+        prompts: [],
+      });
+      await commands.get("nexus-ide.runMcpPrompt")!();
+      assert.strictEqual(quickPickCalls, 1, "must not open empty prompt QuickPick");
+      assert.deepStrictEqual(infoCalls[infoCalls.length - 1].actions, [
+        "Refresh Discovery",
+      ]);
+
+      // 4. Required prompt argument validates empty/whitespace input inline and prompt error does not open untitled doc
+      state.set(STATE_KEY_MCP_DISCOVERY, {
+        tools: [],
+        resources: [],
+        resourceTemplates: [],
+        prompts: [
+          {
+            name: "explain_object",
+            description: "Explain a KB object",
+            arguments: [
+              { name: "objectName", description: "Target object", required: true },
+              { name: "notes", description: "Optional notes", required: false },
+            ],
+          },
+        ],
+      });
+      quickPickSelector = (items) => items[0];
+      inputBoxValue = "Customer";
+      (fsProvider as any).getMcpPrompt = async () => {
+        throw new Error("Prompt execution failed");
+      };
+      await commands.get("nexus-ide.runMcpPrompt")!();
+
+      assert.strictEqual(inputBoxOptionsSeen.length, 2);
+      const requiredValidator = inputBoxOptionsSeen[0].validateInput;
+      assert.ok(requiredValidator, "required prompt argument must define validateInput");
+      assert.ok(
+        typeof requiredValidator!("") === "string",
+        "empty string must be rejected by validateInput",
+      );
+      assert.ok(
+        typeof requiredValidator!("   ") === "string",
+        "whitespace-only string must be rejected by validateInput",
+      );
+      assert.strictEqual(
+        requiredValidator!("Customer"),
+        undefined,
+        "non-empty value must pass validateInput",
+      );
+      assert.strictEqual(
+        inputBoxOptionsSeen[1].validateInput,
+        undefined,
+        "optional prompt argument should not require non-empty input",
+      );
+      assert.strictEqual(openedDocs.length, 0, "must not open untitled doc on prompt failure");
+      assert.ok(
+        progressTitles.some((t) => t.includes("explain_object")),
+        "expected progress notification for getMcpPrompt",
+      );
+      assert.ok(
+        errorMessages.some((m) => m.includes("Prompt execution failed")),
+        "expected formatted error notification for prompt failure",
+      );
+    } finally {
+      (vscode.commands as any).registerCommand = origRegisterCommand;
+      (vscode.window as any).withProgress = origWithProgress;
+      (vscode.window as any).showInformationMessage = origShowInfo;
+      (vscode.window as any).showErrorMessage = origShowError;
+      (vscode.window as any).showQuickPick = origShowQuickPick;
+      (vscode.window as any).showInputBox = origShowInputBox;
+      (vscode.window as any).createOutputChannel = origCreateOutputChannel;
+      (vscode.workspace as any).openTextDocument = origOpenTextDocument;
+      (vscode.window as any).showTextDocument = origShowTextDocument;
+    }
   });
 });

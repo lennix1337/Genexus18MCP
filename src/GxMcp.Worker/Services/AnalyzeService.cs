@@ -31,6 +31,8 @@ namespace GxMcp.Worker.Services
         private sealed class InspectCacheEntry
         {
             public string Json;
+            public string ObjectName;
+            public string ObjectType;
             public System.DateTime FilledAtUtc;
         }
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, InspectCacheEntry> _inspectCache
@@ -907,6 +909,10 @@ namespace GxMcp.Worker.Services
             try
             {
                 string kbPath = _kbService?.GetKbPath();
+                if (string.IsNullOrEmpty(kbPath) || !MemoryService.HasAnyUnsurfacedMemories(kbPath))
+                {
+                    return json;
+                }
                 string objectType = typeFilter;
                 if (string.IsNullOrEmpty(objectType))
                 {
@@ -1132,7 +1138,7 @@ namespace GxMcp.Worker.Services
                 {
                     // Phase 2: memory piggyback stays OUT of the cached json (always
                     // fresh) — attach it to a copy on every cache hit instead.
-                    return AttachRelevantMemory(cached.Json, name, typeFilter);
+                    return AttachRelevantMemory(cached.Json, cached.ObjectName ?? name, cached.ObjectType ?? typeFilter);
                 }
                 _inspectCache.TryRemove(inspectKey, out _);
             }
@@ -1272,7 +1278,13 @@ namespace GxMcp.Worker.Services
                     result["hint"] = "Minimal projection. Pass projection=standard for variables+signature+source heads, or projection=verbose for full detail.";
                     string mjson = result.ToString(Newtonsoft.Json.Formatting.None);
                     SweepExpired(_inspectCache, InspectCacheTtl);
-                    _inspectCache[inspectKey] = new InspectCacheEntry { Json = mjson, FilledAtUtc = System.DateTime.UtcNow };
+                    _inspectCache[inspectKey] = new InspectCacheEntry
+                    {
+                        Json = mjson,
+                        ObjectName = obj.Name,
+                        ObjectType = obj.TypeDescriptor.Name,
+                        FilledAtUtc = System.DateTime.UtcNow
+                    };
                     return AttachRelevantMemory(mjson, obj.Name, obj.TypeDescriptor.Name);
                 }
 
@@ -1703,6 +1715,8 @@ namespace GxMcp.Worker.Services
                 _inspectCache[inspectKey] = new InspectCacheEntry
                 {
                     Json = json,
+                    ObjectName = obj.Name,
+                    ObjectType = obj.TypeDescriptor.Name,
                     FilledAtUtc = System.DateTime.UtcNow
                 };
                 // Phase 2: attach memory to a copy returned to the caller — the

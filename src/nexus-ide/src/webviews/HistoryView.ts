@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "../gxFileSystem";
+import { GxTreeItem } from "../gxTreeProvider";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { unwrapMcpResponsePayload } from "../utils/McpResponseEnvelope";
 import { GxUriParser } from "../utils/GxUriParser";
@@ -36,13 +37,35 @@ export class HistoryView {
   private static panels = new Map<string, vscode.WebviewPanel>();
 
   static async show(
-    uri: vscode.Uri | undefined,
+    target: vscode.Uri | GxTreeItem | undefined,
     provider: GxFileSystemProvider,
     historyProvider: any,
   ) {
-    const targetUri = uri || GxUriParser.getActiveGxUri();
-    const info = targetUri ? GxUriParser.parse(targetUri) : null;
-    const objName = info?.name || "";
+    const isTreeItem =
+      target instanceof GxTreeItem ||
+      (!!target &&
+        typeof target === "object" &&
+        "resourceUri" in target &&
+        (target as { resourceUri?: unknown }).resourceUri instanceof vscode.Uri);
+
+    let targetUri: vscode.Uri | undefined;
+    let objName = "";
+
+    if (isTreeItem) {
+      const item = target as GxTreeItem;
+      if (!item.isVirtualGroup) {
+        targetUri = item.resourceUri;
+        const info = targetUri ? GxUriParser.parse(targetUri) : null;
+        objName = info?.name || item.gxName || "";
+      }
+    } else {
+      targetUri =
+        (target instanceof vscode.Uri ? target : undefined) ||
+        GxUriParser.getActiveGxUri() ||
+        undefined;
+      const info = targetUri ? GxUriParser.parse(targetUri) : null;
+      objName = info?.name || "";
+    }
 
     if (!objName) {
       vscode.window.showErrorMessage(

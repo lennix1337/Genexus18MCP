@@ -39,6 +39,7 @@ export class ProviderManager {
   public semanticTokensProvider: GxSemanticTokensProvider;
   public typeDefinitionProvider: GxTypeDefinitionProvider;
   public hoverProvider: GxHoverProvider;
+  public completionProvider: GxCompletionItemProvider;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -61,6 +62,10 @@ export class ProviderManager {
     this.semanticTokensProvider = new GxSemanticTokensProvider(this.provider);
     this.typeDefinitionProvider = new GxTypeDefinitionProvider(this.provider);
     this.hoverProvider = new GxHoverProvider(this.provider);
+    this.completionProvider = new GxCompletionItemProvider(
+      this.provider,
+      (uri) => this.provider.getPart(uri),
+    );
   }
 
   register() {
@@ -85,13 +90,12 @@ export class ProviderManager {
       this.hoverProvider,
       vscode.languages.registerCompletionItemProvider(
         "genexus",
-        new GxCompletionItemProvider(this.provider, (uri) =>
-          this.provider.getPart(uri),
-        ),
+        this.completionProvider,
         ".",
         "&",
         ":",
       ),
+      this.completionProvider,
       vscode.languages.registerInlineCompletionItemProvider(
         "genexus",
         new GxInlineCompletionItemProvider(this.provider),

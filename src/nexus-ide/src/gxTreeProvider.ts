@@ -114,6 +114,9 @@ export class GxTreeItem extends vscode.TreeItem {
     this.label = label;
     this.tooltip = `[${gxType}] ${label}`;
     this.contextValue = this.groupId ? this.groupId : `gx_${gxType.toLowerCase()}`;
+    this.id = this.groupId
+      ? `group:${this.groupId}`
+      : `node:${(resourceUri.fsPath || resourceUri.path).replace(/\\/g, "/").toLowerCase()}`;
 
     const iconFile = TYPE_ICON_FILE[gxType];
     if (iconFile) {
@@ -441,12 +444,182 @@ export class GxTreeProvider implements vscode.TreeDataProvider<GxTreeItem> {
   }
 
   refreshNode(item: GxTreeItem): void {
-    this._cache.delete(this.getCacheKey(item));
+    const key = this.getCacheKey(item);
+    for (const cached of this._cache.keys()) {
+      if (cached === key || cached.startsWith(key + path.sep)) {
+        this._cache.delete(cached);
+      }
+    }
     this._onDidChangeTreeData.fire(item);
   }
 
   getTreeItem(element: GxTreeItem): vscode.TreeItem {
     return element;
+  }
+
+  private getNormalizedRelativePath(fsPath: string): string | undefined {
+    if (!fsPath) {
+      return undefined;
+    }
+    const resolvedRoot = path.resolve(this.shadowRoot);
+    const resolvedTarget = path.resolve(fsPath);
+    const relative = path.relative(resolvedRoot, resolvedTarget);
+    if (
+      !relative ||
+      relative === "." ||
+      relative.startsWith("..") ||
+      path.isAbsolute(relative)
+    ) {
+      return undefined;
+    }
+    return relative.replace(/\\/g, "/");
+  }
+
+  getRelativePath(item: GxTreeItem | undefined): string | undefined {
+    if (!item || item.isVirtualGroup || item.resourceUri.scheme !== "file") {
+      return undefined;
+    }
+    return this.getNormalizedRelativePath(item.resourceUri.fsPath);
+  }
+
+  private async findItemByFsPath(
+    targetFsPath: string,
+  ): Promise<GxTreeItem | undefined> {
+    const relativePath = this.getNormalizedRelativePath(targetFsPath);
+    if (!relativePath) {
+      return undefined;
+    }
+
+    const segments = relativePath.split("/").filter((segment) => segment.length > 0);
+    if (segments.length === 0) {
+      return undefined;
+    }
+
+    const rootItems = await this.getChildren();
+    if (rootItems.length === 0) {
+      return undefined;
+    }
+
+    let currentChildren: GxTreeItem[];
+    if (rootItems.some((item) => item.isVirtualGroup)) {
+      const containerIndex = await this.readContainerIndex();
+      const firstSegmentKey = segments[0].toLowerCase();
+      const metadata = containerIndex.rootMetadataByPath.get(firstSegmentKey);
+      const isModule = metadata?.type.toLowerCase() === "module";
+      const targetGroupId = isModule ? ROOT_MODULE_GROUP : MAIN_PROGRAMS_GROUP;
+      const groupItem = rootItems.find((item) => item.groupId === targetGroupId);
+      if (!groupItem) {
+        return undefined;
+      }
+      currentChildren = await this.getChildren(groupItem);
+    } else {
+      currentChildren = rootItems;
+    }
+
+    const resolvedRoot = path.resolve(this.shadowRoot);
+    let currentMatch: GxTreeItem | undefined;
+    for (let i = 0; i < segments.length; i++) {
+      const stepPathLower = path
+        .resolve(resolvedRoot, ...segments.slice(0, i + 1))
+        .replace(/\\/g, "/")
+        .toLowerCase();
+      currentMatch = currentChildren.find(
+        (child) =>
+          !child.isVirtualGroup &&
+          path.resolve(child.resourceUri.fsPath).replace(/\\/g, "/").toLowerCase() ===
+            stepPathLower,
+      );
+      if (!currentMatch) {
+        return undefined;
+      }
+      if (i < segments.length - 1) {
+        currentChildren = await this.getChildren(currentMatch);
+      }
+    }
+
+    return currentMatch;
+  }
+
+  async findItemForUri(
+    uri: vscode.Uri | undefined,
+  ): Promise<GxTreeItem | undefined> {
+    if (!uri) {
+      return undefined;
+    }
+
+    if (uri.scheme === "file") {
+      const direct = await this.findItemByFsPath(uri.fsPath);
+      if (direct) {
+        return direct;
+      }
+    }
+
+    if (!GxUriParser.isGeneXusUri(uri)) {
+      return undefined;
+    }
+
+    const info = GxUriParser.parse(uri);
+    if (!info?.type || !info?.name) {
+      return undefined;
+    }
+
+    const candidatePaths: string[] = [];
+    const exactMirror = GxUriParser.findMirrorPath(info.type, info.name, info.part);
+    if (exactMirror) {
+      candidatePaths.push(exactMirror);
+    }
+    if (info.part !== "Source") {
+      const sourceMirror = GxUriParser.findMirrorPath(info.type, info.name, "Source");
+      if (sourceMirror && !candidatePaths.includes(sourceMirror)) {
+        candidatePaths.push(sourceMirror);
+      }
+    }
+    const sibling = GxUriParser.findMirrorSibling(info.type, info.name);
+    if (sibling?.path) {
+      const siblingPath = path.join(this.shadowRoot, sibling.path);
+      if (!candidatePaths.includes(siblingPath)) {
+        candidatePaths.push(siblingPath);
+      }
+    }
+
+    for (const candidatePath of candidatePaths) {
+      const match = await this.findItemByFsPath(candidatePath);
+      if (match) {
+        return match;
+      }
+    }
+
+    return undefined;
+  }
+
+  async getParent(element: GxTreeItem): Promise<GxTreeItem | undefined> {
+    if (!element || element.isVirtualGroup || element.resourceUri.scheme !== "file") {
+      return undefined;
+    }
+
+    const relativePath = this.getNormalizedRelativePath(element.resourceUri.fsPath);
+    if (!relativePath) {
+      return undefined;
+    }
+
+    const parentRelative = path.posix.dirname(relativePath);
+    if (parentRelative === ".") {
+      const rootItems = await this.getChildren();
+      if (!rootItems.some((item) => item.isVirtualGroup)) {
+        return undefined;
+      }
+
+      const containerIndex = await this.readContainerIndex();
+      const metadata = containerIndex.rootMetadataByPath.get(
+        relativePath.toLowerCase(),
+      );
+      const isModule = metadata?.type.toLowerCase() === "module";
+      const targetGroupId = isModule ? ROOT_MODULE_GROUP : MAIN_PROGRAMS_GROUP;
+      return rootItems.find((item) => item.groupId === targetGroupId);
+    }
+
+    const parentFsPath = path.join(this.shadowRoot, parentRelative);
+    return this.findItemByFsPath(parentFsPath);
   }
 
   async getChildren(element?: GxTreeItem): Promise<GxTreeItem[]> {

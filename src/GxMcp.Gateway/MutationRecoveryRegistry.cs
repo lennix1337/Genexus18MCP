@@ -60,7 +60,7 @@ namespace GxMcp.Gateway
         // immutable reference so the read path can read the pair without the lock and
         // cannot observe half of a new stamp. null means "never loaded", which the
         // change signal reports as changed.
-        private volatile JournalStamp? _loadedStamp;
+        private volatile JournalFileStamp? _loadedStamp;
 
         public MutationRecoveryRegistry(string? journalPath = null)
         {
@@ -666,8 +666,8 @@ namespace GxMcp.Gateway
             if (string.IsNullOrWhiteSpace(_journalPath)) return;
             var info = new FileInfo(_journalPath);
             _loadedStamp = info.Exists
-                ? new JournalStamp(info.LastWriteTimeUtc, info.Length, Environment.TickCount64)
-                : new JournalStamp(DateTime.MinValue, -1, Environment.TickCount64);
+                ? new JournalFileStamp(info.LastWriteTimeUtc, info.Length, Environment.TickCount64)
+                : new JournalFileStamp(DateTime.MinValue, -1, Environment.TickCount64);
         }
 
         internal JObject GetJournalStatus()
@@ -765,24 +765,12 @@ namespace GxMcp.Gateway
         private async Task<FileStream?> AcquireJournalLockAsync(int leaseBudgetMs, CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(_journalPath)) return null;
-            var directory = Path.GetDirectoryName(Path.GetFullPath(_journalPath));
-            Directory.CreateDirectory(directory!);
-            var started = Environment.TickCount64;
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                try
-                {
-                    var lease = new FileStream(_journalPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                    _journalBusy = false;
-                    return lease;
-                }
-                catch (IOException ex) when (JournalDiskIo.IsSharingViolation(ex))
-                {
-                    if (Environment.TickCount64 - started >= leaseBudgetMs) throw new JournalBusyException();
-                    await Task.Delay(20, cancellationToken).ConfigureAwait(false);
-                }
-            }
+            var lease = await JournalDiskIo.AcquireLeaseAsync(
+                _journalPath,
+                TimeSpan.FromMilliseconds(leaseBudgetMs),
+                cancellationToken).ConfigureAwait(false);
+            _journalBusy = false;
+            return lease;
         }
 
         private Task<string[]> TemporaryFilesAsync(CancellationToken cancellationToken)
@@ -817,7 +805,7 @@ namespace GxMcp.Gateway
                 string[] fastTemporaries = await TemporaryFilesAsync(cancellationToken).ConfigureAwait(false);
                 if (fastTemporaries.Length == 0)
                 {
-                    _loadedStamp = new JournalStamp(loaded!.LastWriteUtc, loaded.Length, Environment.TickCount64);
+                    _loadedStamp = new JournalFileStamp(loaded!.LastWriteUtc, loaded.Length, Environment.TickCount64);
                     return;
                 }
             }
@@ -894,13 +882,7 @@ namespace GxMcp.Gateway
             var entries = Pending.ToArray();
             byte[] bytes = ValidateSize(entries);
             string temporary = await WriteCandidateAsync(bytes, cancellationToken).ConfigureAwait(false);
-            // File.Replace can fail on Windows with "Unable to remove the file
-            // to be replaced" even with a writable destination. Overwrite rename
-            // avoids its metadata-merging semantics and retains atomicity.
-            string destination = _journalPath;
-            await JournalDiskIo.RunAsync(
-                () => File.Move(temporary, destination, overwrite: true),
-                cancellationToken).ConfigureAwait(false);
+            await JournalDiskIo.CommitTemporaryFileAsync(temporary, _journalPath, cancellationToken).ConfigureAwait(false);
             var verified = await ReadJournalAsync(_journalPath, cancellationToken).ConfigureAwait(false);
             if (!JToken.DeepEquals(JArray.FromObject(entries), JArray.FromObject(verified)))
                 throw new InvalidDataException("journal readback did not match the committed recovery fences");
@@ -931,31 +913,9 @@ namespace GxMcp.Gateway
                 ["expectedVersion"] = item.ExpectedVersion
             }));
 
-        private sealed class JournalBusyException : IOException { }
-
-        /// <summary>
-        /// The journal's metadata as one immutable value, so the read path can read
-        /// timestamp, length and observation time without the lock and without the
-        /// risk of pairing one field from a new stamp with another from the old.
-        /// </summary>
-        private sealed class JournalStamp
-        {
-            internal JournalStamp(DateTime lastWriteUtc, long length, long observedAtTicks)
-            {
-                LastWriteUtc = lastWriteUtc;
-                Length = length;
-                ObservedAtTicks = observedAtTicks;
-            }
-
-            internal DateTime LastWriteUtc { get; }
-            /// <summary>-1 when the journal was not on disk at observation time.</summary>
-            internal long Length { get; }
-            internal long ObservedAtTicks { get; }
-        }
-
         private void RecordFault(string prefix, Exception exception)
         {
-            if (exception is JournalBusyException) _journalBusy = true;
+            if (exception is JournalLeaseBusyException) _journalBusy = true;
             else MarkJournalUnhealthy(prefix + exception.Message);
         }
 

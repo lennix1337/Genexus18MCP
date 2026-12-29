@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
-import { parseNamedBlock } from "./symbolProvider";
 import {
+  BRANCH_PATTERNS,
   BlockKind,
   CLOSE_PATTERNS,
   OPEN_PATTERNS,
@@ -8,23 +8,20 @@ import {
   createGxScannerState,
   scanGxLine,
 } from "./utils/GxBlockScanner";
+import {
+  findSubroutineAtPosition,
+  getSubroutineIndex,
+  getSubroutineReferences,
+} from "./utils/GxSubroutineIndex";
+import {
+  GX_NON_ATTRIBUTE_KEYWORDS as NON_ATTRIBUTE_KEYWORDS,
+  IDENTIFIER_REGEX,
+  isIdentPart,
+  isIdentStart,
+} from "./utils/GxLexicalHelpers";
+import { escapeRegExp } from "./utils/GxSourceBatchScanner";
 import { isVariableToken, stripVariablePrefix } from "./utils/GxVariableToken";
 
-interface BranchPattern {
-  readonly kind: BlockKind;
-  readonly regex: RegExp;
-}
-
-const BRANCH_PATTERNS: ReadonlyArray<BranchPattern> = [
-  { kind: "if", regex: /^(?:elseif|else)\b/i },
-  { kind: "for", regex: /^when\s+none\b/i },
-  { kind: "docase", regex: /^(?:case|otherwise)\b/i },
-  { kind: "new", regex: /^when\s+duplicate\b/i },
-];
-
-const DO_SUB_REGEX = /^do\b(?!\s+(?:case|while)\b)/i;
-const SUB_OPEN_REGEX = /^sub\b/i;
-const IDENTIFIER_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const CONDITIONAL_LINE_REGEX = /^(?:if|elseif|where|when|case|do\s+while)\b/i;
 const PARM_START_REGEX = /^parm\s*\(/i;
 const PARM_OUT_PREFIX_REGEX = /(?:^|[(,])\s*(?:out|inout)\s*:\s*$/i;
@@ -33,89 +30,9 @@ const COMPOUND_ASSIGNMENT_OP_REGEX = /^\s*(?:\+=|-=|\*=|\/=)/;
 const SIMPLE_ASSIGNMENT_OP_REGEX = /^\s*=(?!=)/;
 const TRAILING_LOGICAL_OP_REGEX = /\b(?:and|or)\s*$/i;
 
-const NON_ATTRIBUTE_KEYWORDS = new Set<string>([
-  "event",
-  "endevent",
-  "sub",
-  "endsub",
-  "for",
-  "each",
-  "endfor",
-  "if",
-  "elseif",
-  "else",
-  "endif",
-  "do",
-  "case",
-  "otherwise",
-  "endcase",
-  "while",
-  "enddo",
-  "endwhile",
-  "new",
-  "duplicate",
-  "endnew",
-  "where",
-  "when",
-  "none",
-  "order",
-  "defined",
-  "by",
-  "unique",
-  "parm",
-  "in",
-  "out",
-  "inout",
-  "and",
-  "or",
-  "not",
-  "like",
-  "true",
-  "false",
-  "null",
-  "to",
-  "step",
-  "delete",
-  "commit",
-  "rollback",
-  "return",
-  "exit",
-  "using",
-  "print",
-  "header",
-  "footer",
-  "blocking",
-]);
-
 interface BlockHighlightFrame {
   readonly kind: BlockKind;
   readonly keywords: vscode.Range[];
-}
-
-interface SubroutineOccurrence {
-  readonly nameLower: string;
-  readonly range: vscode.Range;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function isIdentStart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95
-  );
-}
-
-function isIdentPart(ch: string): boolean {
-  const code = ch.charCodeAt(0);
-  return (
-    isIdentStart(ch) ||
-    (code >= 48 && code <= 57)
-  );
 }
 
 function getLeadingWhitespaceLength(text: string): number {
@@ -124,68 +41,6 @@ function getLeadingWhitespaceLength(text: string): number {
     i += 1;
   }
   return i;
-}
-
-function parseSubroutineOnLine(
-  scanned: ScannedLine,
-  lineIndex: number,
-): SubroutineOccurrence | undefined {
-  const { codeText, nonCommentText, trimmedCode } = scanned;
-  if (trimmedCode.length === 0) {
-    return undefined;
-  }
-
-  const leadingWs = getLeadingWhitespaceLength(codeText);
-  const rest = codeText.slice(leadingWs);
-
-  const subMatch = SUB_OPEN_REGEX.exec(rest);
-  if (subMatch) {
-    const keywordStart = leadingWs;
-    const keywordEnd = leadingWs + subMatch[0].length;
-    const parsed = parseNamedBlock(
-      nonCommentText,
-      lineIndex,
-      keywordStart,
-      keywordEnd,
-      "",
-    );
-    if (
-      parsed.name.length > 0 &&
-      (parsed.selectionRange.start.character !== keywordStart ||
-        parsed.selectionRange.end.character !== keywordEnd)
-    ) {
-      return {
-        nameLower: parsed.name.toLowerCase(),
-        range: parsed.selectionRange,
-      };
-    }
-    return undefined;
-  }
-
-  const doMatch = DO_SUB_REGEX.exec(rest);
-  if (doMatch) {
-    const keywordStart = leadingWs;
-    const keywordEnd = leadingWs + doMatch[0].length;
-    const parsed = parseNamedBlock(
-      nonCommentText,
-      lineIndex,
-      keywordStart,
-      keywordEnd,
-      "",
-    );
-    if (
-      parsed.name.length > 0 &&
-      (parsed.selectionRange.start.character !== keywordStart ||
-        parsed.selectionRange.end.character !== keywordEnd)
-    ) {
-      return {
-        nameLower: parsed.name.toLowerCase(),
-        range: parsed.selectionRange,
-      };
-    }
-  }
-
-  return undefined;
 }
 
 function matchBlockKeywordOnLine(
@@ -297,6 +152,31 @@ export class GxDocumentHighlightProvider
       return [];
     }
 
+    // 1. Subroutine name in `Sub <name>` or `Do <name>`.
+    const subroutineIndex = getSubroutineIndex(document, token);
+    if (token?.isCancellationRequested) {
+      return [];
+    }
+    if (subroutineIndex) {
+      const subroutineTarget = findSubroutineAtPosition(
+        subroutineIndex,
+        position,
+      );
+      if (subroutineTarget) {
+        return getSubroutineReferences(
+          subroutineIndex,
+          subroutineTarget.normalizedName,
+          true,
+        ).map(
+          (location) =>
+            new vscode.DocumentHighlight(
+              location.range,
+              vscode.DocumentHighlightKind.Text,
+            ),
+        );
+      }
+    }
+
     const scannedLines: ScannedLine[] = new Array(document.lineCount);
     const scannerState = createGxScannerState();
 
@@ -314,15 +194,6 @@ export class GxDocumentHighlightProvider
     }
 
     const cursorLine = scannedLines[position.line];
-
-    // 1. Subroutine name in `Sub <name>` or `Do <name>`.
-    const cursorSub = parseSubroutineOnLine(cursorLine, position.line);
-    if (cursorSub && cursorSub.range.contains(position)) {
-      if (!this.scanRemainingLines(document, scannedLines, position.line + 1, scannerState, token)) {
-        return [];
-      }
-      return this.highlightSubroutine(scannedLines, cursorSub.nameLower, token);
-    }
 
     // 2. Control-flow block keyword (`If`/`Else`/`EndIf`, `For Each`/`When None`/`EndFor`, etc.).
     const cursorBlockKeyword = matchBlockKeywordOnLine(cursorLine, position.line);
@@ -369,29 +240,6 @@ export class GxDocumentHighlightProvider
       );
     }
     return true;
-  }
-
-  private highlightSubroutine(
-    scannedLines: ReadonlyArray<ScannedLine>,
-    targetNameLower: string,
-    token: vscode.CancellationToken,
-  ): vscode.DocumentHighlight[] {
-    const highlights: vscode.DocumentHighlight[] = [];
-    for (let lineIndex = 0; lineIndex < scannedLines.length; lineIndex++) {
-      if (token?.isCancellationRequested) {
-        return [];
-      }
-      const occurrence = parseSubroutineOnLine(scannedLines[lineIndex], lineIndex);
-      if (occurrence && occurrence.nameLower === targetNameLower) {
-        highlights.push(
-          new vscode.DocumentHighlight(
-            occurrence.range,
-            vscode.DocumentHighlightKind.Text,
-          ),
-        );
-      }
-    }
-    return highlights;
   }
 
   private highlightBlockKeywords(

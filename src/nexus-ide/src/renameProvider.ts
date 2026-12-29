@@ -5,46 +5,16 @@ import { GxShadowService } from './gxShadowService';
 import { formatMcpErrorMessage, throwIfMcpError } from './utils/McpErrorFormatter';
 import { isVariableToken, stripVariablePrefix } from './utils/GxVariableToken';
 import { createGxScannerState, scanGxLine } from './utils/GxBlockScanner';
+import {
+    GX_LANGUAGE_KEYWORDS as NON_RENAMEABLE_KEYWORDS,
+    IDENTIFIER_REGEX,
+    isIdentStart,
+} from './utils/GxLexicalHelpers';
 import { nativeFunctions } from './gxNativeFunctions';
-
-const IDENTIFIER_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
-
-// Union of NON_ATTRIBUTE_KEYWORDS (documentHighlightProvider.ts) and GX_KEYWORDS (semanticTokensProvider.ts).
-const NON_RENAMEABLE_KEYWORDS = new Set<string>([
-    'event', 'endevent',
-    'for', 'each', 'endfor',
-    'where', 'when', 'defined', 'by', 'unique', 'order',
-    'if', 'elseif', 'else', 'endif',
-    'do', 'case', 'otherwise', 'endcase',
-    'while', 'enddo', 'endwhile',
-    'sub', 'endsub',
-    'new', 'duplicate', 'endnew',
-    'delete', 'commit', 'rollback',
-    'call', 'udp', 'return', 'exit',
-    'print', 'using',
-    'in', 'out', 'inout', 'parm',
-    'and', 'or', 'not', 'like',
-    'default', 'none', 'null', 'empty', 'true', 'false', 'unknown',
-    'numeric', 'character', 'varchar', 'longvarchar', 'date', 'datetime',
-    'boolean', 'guid', 'image', 'blob', 'audio', 'video', 'collection',
-    'error', 'msg', 'noaccept', 'ref', 'prompt', 'hidden', 'color',
-    'add', 'subtract', 'serial',
-    'header', 'footer', 'eject', 'noskip', 'skip', 'lineno',
-    'pl', 'mb', 'mt', 'to', 'step', 'blocking',
-]);
 
 const NATIVE_FUNCTION_NAMES = new Set<string>(
     nativeFunctions.map((fn) => fn.name.toLowerCase()),
 );
-
-function isIdentStart(ch: string): boolean {
-    const code = ch.charCodeAt(0);
-    return (
-        (code >= 65 && code <= 90) ||
-        (code >= 97 && code <= 122) ||
-        code === 95
-    );
-}
 
 export type RenameTargetResolution =
     | {

@@ -14,8 +14,10 @@ namespace GxMcp.Gateway
     /// </summary>
     internal static class JournalDiskIo
     {
+        internal const int DefaultLeaseRetryDelayMs = 20;
         private const int WorkerCount = 2;
         private static readonly BlockingCollection<Action> Queue = new BlockingCollection<Action>();
+        private static readonly IMonotonicClock DefaultClock = new StopwatchMonotonicClock();
 
         static JournalDiskIo()
         {
@@ -156,11 +158,91 @@ namespace GxMcp.Gateway
         }
 
         /// <summary>
+        /// Acquires an exclusive cross-process <see cref="FileShare.None"/> lease on
+        /// <c>{journalPath}.lock</c>, retrying on sharing violations until
+        /// <paramref name="waitBudget"/> elapses on <paramref name="clock"/>.
+        /// Throws <see cref="JournalLeaseBusyException"/> when the wait budget expires.
+        /// </summary>
+        internal static async Task<FileStream> AcquireLeaseAsync(
+            string journalPath,
+            TimeSpan waitBudget,
+            CancellationToken cancellationToken = default,
+            IMonotonicClock? clock = null,
+            int retryDelayMs = DefaultLeaseRetryDelayMs)
+        {
+            if (string.IsNullOrWhiteSpace(journalPath))
+                throw new ArgumentException("Journal path must not be blank.", nameof(journalPath));
+            if (retryDelayMs < 0)
+                throw new ArgumentOutOfRangeException(nameof(retryDelayMs));
+
+            string? directory = Path.GetDirectoryName(Path.GetFullPath(journalPath));
+            if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+
+            string lockPath = journalPath + ".lock";
+            IMonotonicClock effectiveClock = clock ?? DefaultClock;
+            var started = effectiveClock.Now;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    // FileShare.None is what makes this cross-process: a second
+                    // Gateway cannot hold the same lease file, so its
+                    // read-modify-write cannot interleave with this one.
+                    return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                }
+                catch (IOException ex) when (IsSharingViolation(ex))
+                {
+                    if (effectiveClock.Now - started >= waitBudget)
+                        throw new JournalLeaseBusyException();
+                    await Task.Delay(retryDelayMs, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Atomically replaces <paramref name="destinationPath"/> with
+        /// <paramref name="temporaryPath"/> on the dedicated background I/O worker.
+        /// Uses <see cref="File.Move(string, string, bool)"/> with <c>overwrite: true</c>
+        /// to avoid Windows <see cref="File.Replace(string, string, string?)"/> failures
+        /// while preserving atomic same-volume rename semantics.
+        /// </summary>
+        internal static Task CommitTemporaryFileAsync(
+            string temporaryPath,
+            string destinationPath,
+            CancellationToken cancellationToken = default)
+            => RunAsync(() => File.Move(temporaryPath, destinationPath, overwrite: true), cancellationToken);
+
+        /// <summary>
         /// Matches cross-process file lease contention: Windows ERROR_SHARING_VIOLATION (32)
         /// / ERROR_LOCK_VIOLATION (33) and non-Windows flock EAGAIN/EWOULDBLOCK (11 / 35).
         /// </summary>
         internal static bool IsSharingViolation(IOException ex)
             => (ex.HResult & 0xffff) is 32 or 33
                 || (!OperatingSystem.IsWindows() && ex.HResult is 11 or 35);
+    }
+
+    internal sealed class JournalLeaseBusyException : IOException { }
+
+    /// <summary>
+    /// Immutable journal file metadata snapshot so callers (including <c>volatile</c>
+    /// fields on lock-free read paths) observe timestamp, length, and observation time
+    /// atomically as a single reference.
+    /// </summary>
+    internal sealed class JournalFileStamp
+    {
+        internal JournalFileStamp(DateTime lastWriteUtc, long length, long observedAtTicks = 0)
+        {
+            LastWriteUtc = lastWriteUtc;
+            Length = length;
+            ObservedAtTicks = observedAtTicks;
+        }
+
+        internal DateTime LastWriteUtc { get; }
+
+        /// <summary>-1 when the journal file did not exist at observation time.</summary>
+        internal long Length { get; }
+
+        internal long ObservedAtTicks { get; }
     }
 }
