@@ -475,7 +475,9 @@ suite("Bulk full-KB catalog materialization & bounded fallback", () => {
     }
   });
 
-  test("materializes asynchronously with cooperative event-loop yielding and zero placeholder hashing", async () => {
+  test("materializes asynchronously with cooperative event-loop yielding and zero placeholder hashing", async function () {
+    // Writes 630 real files; Mocha's 2 s default measures the disk, not the yielding asserted here.
+    this.timeout(15000);
     assert.strictEqual(DEFAULT_MATERIALIZATION_CONCURRENCY, 32);
 
     const tempRoot = makeTempDir("nexus-ide-async-yield-");
