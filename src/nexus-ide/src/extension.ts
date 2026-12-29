@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import * as fs from "fs";
 import * as path from "path";
 import { GxFileSystemProvider } from "./gxFileSystem";
-import { GxTreeProvider } from "./gxTreeProvider";
+import { GxTreeItem, GxTreeProvider } from "./gxTreeProvider";
 import { GxActionsProvider } from "./gxActionsProvider";
 import { GxDiagnosticProvider } from "./diagnosticProvider";
 import { GxShadowService } from "./gxShadowService";
@@ -32,9 +32,70 @@ import {
   VIEW_EXPLORER, 
   VIEW_ACTIONS,
   CONFIG_SECTION,
+  CONFIG_EXPLORER_AUTO_REVEAL,
   DEFAULT_STATUS_BAR_TIMEOUT,
   ROOT_PARENT_NAME,
 } from "./constants";
+
+export interface RevealInExplorerOptions {
+  automatic: boolean;
+  focus?: boolean;
+  isStale?: () => boolean;
+}
+
+export async function revealUriInExplorer(
+  treeView: Pick<vscode.TreeView<GxTreeItem>, "visible" | "reveal">,
+  treeProvider: Pick<GxTreeProvider, "findItemForUri">,
+  uri: vscode.Uri | undefined,
+  options: RevealInExplorerOptions,
+): Promise<boolean> {
+  if (!uri || !GxUriParser.isGeneXusUri(uri)) {
+    return false;
+  }
+
+  if (options.automatic) {
+    const autoReveal = vscode.workspace
+      .getConfiguration(CONFIG_SECTION)
+      .get<boolean>(CONFIG_EXPLORER_AUTO_REVEAL, true);
+    if (!autoReveal || !treeView.visible) {
+      return false;
+    }
+  }
+
+  let item: GxTreeItem | undefined;
+  try {
+    item = await treeProvider.findItemForUri(uri);
+  } catch (error) {
+    Logger.debug(
+      `[Nexus IDE] Failed to resolve KB Explorer node for ${uri.toString()}: ${error}`,
+    );
+    return false;
+  }
+
+  if (!item) {
+    return false;
+  }
+
+  if (options.automatic) {
+    if (!treeView.visible || options.isStale?.()) {
+      return false;
+    }
+  }
+
+  try {
+    await treeView.reveal(item, {
+      select: true,
+      focus: options.focus ?? !options.automatic,
+      expand: false,
+    });
+    return true;
+  } catch (error) {
+    Logger.debug(
+      `[Nexus IDE] Failed to reveal ${uri.toString()} in KB Explorer: ${error}`,
+    );
+    return false;
+  }
+}
 
 let backendManager: BackendManager;
 const IS_TEST_MODE = process.env.NEXUS_IDE_TEST_MODE === "1";
@@ -691,6 +752,29 @@ function initializeExtension(
   syncManager.register();
   context.subscriptions.push({ dispose: () => syncManager.dispose() });
 
+  const revealInExplorer = (
+    uri: vscode.Uri | undefined,
+    options: RevealInExplorerOptions = { automatic: false, focus: true },
+  ) => revealUriInExplorer(treeView, treeProvider, uri, options);
+
+  context.subscriptions.push(
+    treeView.onDidChangeVisibility(async (e) => {
+      if (!e.visible) {
+        return;
+      }
+      const activeUri = vscode.window.activeTextEditor?.document.uri;
+      if (activeUri) {
+        await revealInExplorer(activeUri, {
+          automatic: true,
+          focus: false,
+          isStale: () =>
+            vscode.window.activeTextEditor?.document.uri.toString() !==
+            activeUri.toString(),
+        });
+      }
+    }),
+  );
+
   const commandManager = new CommandManager(
     context,
     provider,
@@ -704,6 +788,7 @@ function initializeExtension(
     shadowService,
     undefined,
     testController,
+    revealInExplorer,
   );
   commandManager.register();
 
@@ -962,6 +1047,13 @@ function initializeExtension(
       }
 
       await hydrateMirrorDocument(editor.document);
+      await revealInExplorer(editor.document.uri, {
+        automatic: true,
+        focus: false,
+        isStale: () =>
+          vscode.window.activeTextEditor?.document.uri.toString() !==
+          editor.document.uri.toString(),
+      });
     }),
   );
 

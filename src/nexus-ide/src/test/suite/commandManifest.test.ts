@@ -19,9 +19,18 @@ interface ManifestMenuItem {
 interface PackageManifest {
   contributes: {
     commands: ManifestCommand[];
+    configuration?: {
+      properties?: Record<
+        string,
+        { type?: string; default?: unknown; description?: string }
+      >;
+    };
     menus: {
       commandPalette?: ManifestMenuItem[];
       "editor/title"?: ManifestMenuItem[];
+      "editor/context"?: ManifestMenuItem[];
+      "editor/title/context"?: ManifestMenuItem[];
+      "view/item/context"?: ManifestMenuItem[];
     };
   };
 }
@@ -159,6 +168,61 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
         declared!.category,
         "GeneXus",
         `Action Center command '${commandId}' must use category 'GeneXus'`,
+      );
+    }
+  });
+
+  test("KB Explorer autoReveal setting, revealInExplorer menus, and view/item/context rules are properly configured", () => {
+    const manifest = loadPackageManifest();
+    const props = manifest.contributes.configuration?.properties ?? {};
+    assert.ok(props["genexus.explorer.autoReveal"], "expected genexus.explorer.autoReveal setting");
+    assert.strictEqual(props["genexus.explorer.autoReveal"].type, "boolean");
+    assert.strictEqual(props["genexus.explorer.autoReveal"].default, true);
+
+    const declaredIds = new Set(manifest.contributes.commands.map((c) => c.command));
+    assert.ok(declaredIds.has("nexus-ide.revealInExplorer"));
+    assert.ok(declaredIds.has("nexus-ide.showProperties"));
+
+    for (const menuKey of [
+      "commandPalette",
+      "editor/context",
+      "editor/title/context",
+    ] as const) {
+      const rules = manifest.contributes.menus[menuKey] ?? [];
+      const revealRule = rules.find((r) => r.command === "nexus-ide.revealInExplorer");
+      assert.ok(revealRule, `expected nexus-ide.revealInExplorer in ${menuKey}`);
+      assert.strictEqual(revealRule!.when, "resourceLangId == genexus");
+    }
+
+    const itemContext = manifest.contributes.menus["view/item/context"] ?? [];
+    const expectedObjectCommands = [
+      "nexus-ide.buildObject",
+      "nexus-ide.getSQL",
+      "nexus-ide.runTest",
+      "nexus-ide.runLinter",
+      "nexus-ide.generateDiagram",
+      "nexus-ide.viewHistory",
+      "nexus-ide.showProperties",
+    ];
+    for (const cmd of expectedObjectCommands) {
+      const rule = itemContext.find((r) => r.command === cmd);
+      assert.ok(rule, `expected ${cmd} in view/item/context`);
+      assert.ok(
+        rule!.when?.includes("view == genexusExplorer"),
+        `${cmd} must be scoped to genexusExplorer`,
+      );
+      assert.ok(
+        rule!.when?.includes("gx_"),
+        `${cmd} must match gx_ object viewItems and exclude virtual root groups`,
+      );
+    }
+
+    for (const cmd of ["nexus-ide.newObject", "nexus-ide.refreshTree"]) {
+      const rule = itemContext.find((r) => r.command === cmd);
+      assert.ok(rule, `expected container command ${cmd} in view/item/context`);
+      assert.strictEqual(
+        rule!.when,
+        "view == genexusExplorer && viewItem =~ /^gx_(folder|module)$/",
       );
     }
   });
