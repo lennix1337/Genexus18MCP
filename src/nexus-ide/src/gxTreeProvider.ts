@@ -444,7 +444,12 @@ export class GxTreeProvider implements vscode.TreeDataProvider<GxTreeItem> {
   }
 
   refreshNode(item: GxTreeItem): void {
-    this._cache.delete(this.getCacheKey(item));
+    const key = this.getCacheKey(item);
+    for (const cached of this._cache.keys()) {
+      if (cached === key || cached.startsWith(key + path.sep)) {
+        this._cache.delete(cached);
+      }
+    }
     this._onDidChangeTreeData.fire(item);
   }
 

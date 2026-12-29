@@ -655,7 +655,14 @@ export class CommandManager {
                   name: name,
                 };
                 if (parentPath) {
-                  payload.parentPath = parentPath;
+                  // Mirror directories may be disambiguated as "Name [Module]", and a
+                  // single bare segment would match same-named containers at any depth.
+                  payload.parentPath = [
+                    "Root Module",
+                    ...parentPath
+                      .split("/")
+                      .map((segment) => segment.replace(/ \[(Folder|Module)\]$/, "")),
+                  ].join("/");
                 }
                 const result = await this.provider.callMcpTool(
                   "genexus_create_object",
