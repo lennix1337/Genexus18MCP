@@ -1,7 +1,8 @@
 import * as vscode from "vscode";
 import { GxFileSystemProvider } from "./gxFileSystem";
 import { isPrimitiveGxType } from "./gxMemberResolver";
-import { createGxScannerState, scanGxLine } from "./utils/GxBlockScanner";
+import { checkTokenInCodeLine } from "./utils/GxBlockScanner";
+import { GX_NAVIGATION_KEYWORDS as GX_KEYWORDS } from "./utils/GxLexicalHelpers";
 import { GxUriParser } from "./utils/GxUriParser";
 import { isVariableToken, stripVariablePrefix } from "./utils/GxVariableToken";
 import { Logger } from "./utils/Logger";
@@ -37,57 +38,6 @@ const ATTRIBUTE_PREFERRED_KINDS: readonly string[] = [
 const TYPE_DEFINING_OBJECT_KINDS = new Set(
   DEFAULT_TYPE_DEFINITION_KINDS.map((k) => k.toLowerCase()),
 );
-
-const GX_KEYWORDS = new Set([
-  "and",
-  "by",
-  "call",
-  "case",
-  "commit",
-  "defined",
-  "delete",
-  "do",
-  "each",
-  "else",
-  "elseif",
-  "endcase",
-  "enddo",
-  "endevent",
-  "endfor",
-  "endif",
-  "endnew",
-  "endsub",
-  "endwhile",
-  "event",
-  "exit",
-  "false",
-  "for",
-  "if",
-  "in",
-  "inout",
-  "link",
-  "msg",
-  "new",
-  "none",
-  "not",
-  "null",
-  "nullvalue",
-  "or",
-  "order",
-  "otherwise",
-  "out",
-  "parm",
-  "return",
-  "rollback",
-  "sub",
-  "submit",
-  "to",
-  "true",
-  "udp",
-  "when",
-  "where",
-  "while",
-]);
 
 export interface VariableTypeCandidate {
   readonly typeName: string;
@@ -220,24 +170,6 @@ export function selectBestTypeObject(
   return exactTypeMatches[0];
 }
 
-function isTokenInsideCode(
-  document: vscode.TextDocument,
-  position: vscode.Position,
-  range: vscode.Range,
-): { inCode: boolean; codeLine: string } {
-  const state = createGxScannerState();
-  let codeLine = "";
-  for (let lineIdx = 0; lineIdx <= position.line; lineIdx++) {
-    const scanned = scanGxLine(document.lineAt(lineIdx).text, lineIdx, state);
-    if (lineIdx === position.line) {
-      codeLine = scanned.codeText;
-    }
-  }
-
-  const slice = codeLine.slice(range.start.character, range.end.character);
-  return { inCode: slice.trim().length > 0, codeLine };
-}
-
 function isSubroutineTarget(codeLine: string, word: string): boolean {
   const match = codeLine.match(/\b(?:do|sub)\s+([a-zA-Z0-9_]+)\b/i);
   return Boolean(match && match[1].toLowerCase() === word.toLowerCase());
@@ -279,7 +211,12 @@ export class GxTypeDefinitionProvider implements vscode.TypeDefinitionProvider {
     const range = document.getWordRangeAtPosition(position);
     if (!range) return undefined;
 
-    const { inCode, codeLine } = isTokenInsideCode(document, position, range);
+    const { inCode, codeLine } = checkTokenInCodeLine(
+      document,
+      position.line,
+      range.start.character,
+      range.end.character,
+    );
     if (!inCode) return undefined;
 
     const word = document.getText(range);

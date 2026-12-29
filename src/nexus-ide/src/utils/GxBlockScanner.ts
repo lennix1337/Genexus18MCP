@@ -33,6 +33,24 @@ export const CLOSE_PATTERNS: ReadonlyArray<BlockPattern> = [
   { kind: "new", regex: /^endnew\b/i },
 ];
 
+export interface BranchPattern {
+  readonly kind: BlockKind;
+  readonly regex: RegExp;
+}
+
+export const BRANCH_PATTERNS: ReadonlyArray<BranchPattern> = [
+  { kind: "if", regex: /^(?:elseif|else)\b/i },
+  { kind: "for", regex: /^when\s+none\b/i },
+  { kind: "docase", regex: /^(?:case|otherwise)\b/i },
+  { kind: "new", regex: /^when\s+duplicate\b/i },
+];
+
+export const REGION_START_REGEX = /^\s*\/\/\s*#?region\b/i;
+export const REGION_END_REGEX = /^\s*\/\/\s*#?endregion\b/i;
+
+export const ELSE_REGEX = /^else\b/i;
+export const CASE_BRANCH_REGEX = /^(?:case|otherwise)\b/i;
+
 export interface GxScannerState {
   inBlockComment: boolean;
   blockCommentStart: number;
@@ -170,4 +188,41 @@ export function scanGxLine(
     sawLineComment,
     closedBlockComments,
   };
+}
+
+export interface GxLineReadable {
+  lineAt(line: number): { readonly text: string };
+}
+
+export interface TokenCodeCheckResult {
+  readonly inCode: boolean;
+  readonly codeLine: string;
+}
+
+/**
+ * Scans lines `0..targetLine` with `scanGxLine` so cross-line block comments are
+ * tracked accurately, and reports whether `[startChar, endChar)` on `targetLine`
+ * contains executable code (outside comments and string literals).
+ */
+export function checkTokenInCodeLine(
+  source: GxLineReadable | readonly string[],
+  targetLine: number,
+  startChar: number,
+  endChar: number,
+): TokenCodeCheckResult {
+  const getLine = Array.isArray(source)
+    ? (index: number) => source[index] ?? ""
+    : (index: number) => (source as GxLineReadable).lineAt(index).text;
+
+  const state = createGxScannerState();
+  let codeLine = "";
+  for (let lineIdx = 0; lineIdx <= targetLine; lineIdx++) {
+    const scanned = scanGxLine(getLine(lineIdx), lineIdx, state);
+    if (lineIdx === targetLine) {
+      codeLine = scanned.codeText;
+    }
+  }
+
+  const slice = codeLine.slice(startChar, endChar);
+  return { inCode: slice.trim().length > 0, codeLine };
 }
