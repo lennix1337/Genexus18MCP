@@ -6,28 +6,28 @@ namespace GxMcp.Worker.Tests
 {
     public class TypeDefinitionMetadataTests
     {
-        private sealed class FakeTable
+        public sealed class FakeTable
         {
             public string Name { get; set; }
         }
 
-        private sealed class FakeDomain
+        public sealed class FakeDomain
         {
             public string Name { get; set; }
         }
 
-        private sealed class FakeAttributeRef
+        public sealed class FakeAttributeRef
         {
             public string Name { get; set; }
         }
 
-        private sealed class FakeBasedOnRef
+        public sealed class FakeBasedOnRef
         {
             public string BasedOn { get; set; }
             public string Name { get; set; }
         }
 
-        private sealed class FakeAttribute
+        public sealed class FakeAttribute
         {
             public string Name { get; set; }
             public string Description { get; set; }
@@ -39,7 +39,7 @@ namespace GxMcp.Worker.Tests
             public object BasedOn { get; set; }
         }
 
-        private sealed class FakeVariable
+        public sealed class FakeVariable
         {
             public string Name { get; set; }
             public string Type { get; set; }
