@@ -4,6 +4,8 @@ import { GxDefinitionProvider } from "../../definitionProvider";
 import { GxDocumentSymbolProvider } from "../../symbolProvider";
 import { GxCompletionItemProvider } from "../../completionProvider";
 import { GxFileSystemProvider } from "../../gxFileSystem";
+import { keywords, nativeFunctions, ruleKeywords } from "../../gxNativeFunctions";
+import { ProviderManager } from "../../managers/ProviderManager";
 import { createAbortError } from "../../utils/cancellation";
 
 async function openDoc(content: string): Promise<vscode.TextDocument> {
@@ -823,5 +825,460 @@ suite("GxCompletionItemProvider - cancellation, parallelism, and caching", () =>
       actualTotalRpcs < uncachedBaselineRpcs,
       `expected cached RPC count (${actualTotalRpcs}) to be strictly less than uncached 2L baseline (${uncachedBaselineRpcs})`,
     );
+  });
+});
+
+suite("GxCompletionItemProvider - Rules part dispatch and cache invalidation", () => {
+  test("returns only resolved fields and methods on '&var.' in Rules part without rule keywords or variables", async () => {
+    const doc = await openDoc("default(&Customer., 'x');");
+    const fsProvider = new GxFileSystemProvider();
+    let varCalls = 0;
+
+    (fsProvider as any).readObjectVariables = async () => {
+      varCalls++;
+      return [
+        { name: "Customer", type: "SDTCustomer", length: 0 },
+        { name: "OtherVar", type: "Character", length: 20 },
+      ];
+    };
+    (fsProvider as any).getStructure = async () => ({
+      children: [
+        { name: "CustomerId", type: "Numeric" },
+        { name: "CustomerName", type: "Character" },
+      ],
+    });
+    (fsProvider as any).queryObjects = async () => {
+      throw new Error("queryObjects must not be called for member access");
+    };
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Rules");
+    try {
+      const pos = new vscode.Position(0, "default(&Customer.".length);
+      const items = (await provider.provideCompletionItems(
+        doc,
+        pos,
+        NO_TOKEN,
+        NO_CONTEXT,
+      )) as vscode.CompletionItem[];
+
+      const labels = items.map((i) => (typeof i.label === "string" ? i.label : i.label.label));
+      assert.ok(labels.includes("CustomerId"), "expected SDT field CustomerId");
+      assert.ok(labels.includes("CustomerName"), "expected SDT field CustomerName");
+      assert.ok(
+        items.every(
+          (i) =>
+            i.kind === vscode.CompletionItemKind.Field ||
+            i.kind === vscode.CompletionItemKind.Method,
+        ),
+        "member completion in Rules must contain only fields and methods",
+      );
+      for (const rk of ruleKeywords) {
+        assert.ok(
+          !labels.includes(rk.name),
+          `rule keyword "${rk.name}" must not appear in &var. member dropdown`,
+        );
+      }
+      assert.ok(!labels.includes("&Customer"), "local variable must not appear in &var. member dropdown");
+      assert.ok(!labels.includes("&OtherVar"), "other local variables must not appear in &var. member dropdown");
+      assert.strictEqual(varCalls, 1);
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  test("returns [] for unknown '&missing.' member access in Rules part", async () => {
+    const doc = await openDoc("&missing.");
+    const fsProvider = new GxFileSystemProvider();
+    (fsProvider as any).readObjectVariables = async () => [
+      { name: "Customer", type: "SDTCustomer", length: 0 },
+    ];
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Rules");
+    try {
+      const items = (await provider.provideCompletionItems(
+        doc,
+        new vscode.Position(0, doc.getText().length),
+        NO_TOKEN,
+        NO_CONTEXT,
+      )) as vscode.CompletionItem[];
+
+      assert.deepStrictEqual(items, []);
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  test("Rules top-level completion deduplicates variables, prioritizes rule keywords, runs lookups concurrently, and omits procedural keywords and For Each scanning", async () => {
+    const doc = await openDoc("For Each Customer\nCust");
+    const fsProvider = new GxFileSystemProvider();
+    let varCalls = 0;
+    let structureCalls = 0;
+    let resolveVars!: (value: any[]) => void;
+    let varsResolved = false;
+    let queryStartedBeforeVarsResolved = false;
+
+    (fsProvider as any).readObjectVariables = () => {
+      varCalls++;
+      return new Promise<any[]>((resolve) => {
+        resolveVars = (val) => {
+          varsResolved = true;
+          resolve(val);
+        };
+      });
+    };
+    (fsProvider as any).queryObjects = async () => {
+      queryStartedBeforeVarsResolved = !varsResolved;
+      return {
+        results: [
+          { name: "CustomerName", dataType: "Character", length: 40, decimals: 0, table: "Customer" },
+        ],
+      };
+    };
+    (fsProvider as any).getStructure = async () => {
+      structureCalls++;
+      return { children: [{ name: "CustomerId", type: "Numeric" }] };
+    };
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Rules");
+    try {
+      const pending = provider.provideCompletionItems(
+        doc,
+        new vscode.Position(1, 4),
+        NO_TOKEN,
+        NO_CONTEXT,
+      );
+
+      await new Promise((r) => setTimeout(r, 10));
+      assert.strictEqual(
+        queryStartedBeforeVarsResolved,
+        true,
+        "expected attribute queryObjects to run concurrently with readObjectVariables in Rules",
+      );
+
+      resolveVars([
+        { name: "CustomerId", type: "Numeric", length: 8 },
+        { name: "Status", type: "Character", length: 1 },
+      ]);
+
+      const items = (await pending) as vscode.CompletionItem[];
+      const labels = items.map((i) => (typeof i.label === "string" ? i.label : i.label.label));
+
+      // Variables fetched once and emitted exactly once each
+      assert.strictEqual(varCalls, 1, "readObjectVariables must be called once per Rules completion request");
+      assert.strictEqual(
+        labels.filter((l) => l === "&CustomerId").length,
+        1,
+        "expected &CustomerId to appear exactly once",
+      );
+      assert.strictEqual(
+        labels.filter((l) => l === "&Status").length,
+        1,
+        "expected &Status to appear exactly once",
+      );
+
+      // Rule keywords present with top priority (000_)
+      const parmItem = items.find((i) => i.label === "Parm");
+      assert.ok(parmItem, "expected rule keyword Parm");
+      assert.strictEqual(parmItem!.sortText, "000_Parm");
+
+      // Variables sort after rule keywords and before native functions
+      const varItem = items.find((i) => i.label === "&CustomerId");
+      assert.ok(varItem);
+      assert.strictEqual(varItem!.sortText, "001_CustomerId");
+
+      // Native functions and KB attributes remain available
+      const sampleNative = nativeFunctions[0];
+      assert.ok(labels.includes(sampleNative.name), "expected native functions in Rules");
+      assert.ok(labels.includes("CustomerName"), "expected KB attribute in Rules");
+
+      // Procedural block snippets and For Each base-table scanning are excluded
+      for (const kw of keywords) {
+        assert.ok(
+          !labels.includes(kw.name),
+          `procedural keyword "${kw.name}" must not appear in Rules completion`,
+        );
+      }
+      assert.strictEqual(structureCalls, 0, "For Each base-table scanning must not run in Rules");
+      const attrItem = items.find((i) => i.label === "CustomerName");
+      assert.strictEqual(attrItem?.preselect, undefined, "Rules attributes must not be For Each preselected");
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  test("invalidates varCache, queryCache, and structure cache when GxCacheManager emits signature or symbol invalidation", async () => {
+    const fsProvider = new GxFileSystemProvider();
+    let varCalls = 0;
+    let queryCalls = 0;
+    let structureCalls = 0;
+
+    (fsProvider as any).readObjectVariables = async () => {
+      varCalls++;
+      return [
+        { name: `Customer${varCalls}`, type: "SDTCustomer", length: 0 },
+      ];
+    };
+    (fsProvider as any).queryObjects = async () => {
+      queryCalls++;
+      return {
+        results: [
+          { name: `CustAttr${queryCalls}`, dataType: "Character", length: 20, decimals: 0, table: "Customer" },
+        ],
+      };
+    };
+    (fsProvider as any).getStructure = async () => {
+      structureCalls++;
+      return {
+        children: [{ name: `FieldV${structureCalls}`, type: "Character" }],
+      };
+    };
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Source");
+    try {
+      const topDoc = await openDoc("Cust");
+      const memberDoc1 = await openDoc("&Customer1.");
+
+      // Populate varCache, queryCache, and structure cache
+      const firstTop = (await provider.provideCompletionItems(
+        topDoc,
+        new vscode.Position(0, 4),
+        NO_TOKEN,
+        NO_CONTEXT,
+      )) as vscode.CompletionItem[];
+      const firstMember = (await provider.provideCompletionItems(
+        memberDoc1,
+        new vscode.Position(0, memberDoc1.getText().length),
+        NO_TOKEN,
+        NO_CONTEXT,
+      )) as vscode.CompletionItem[];
+
+      assert.strictEqual(varCalls, 1);
+      assert.strictEqual(queryCalls, 1);
+      assert.strictEqual(structureCalls, 1);
+      assert.ok(firstTop.some((i) => i.label === "&Customer1"));
+      assert.ok(firstTop.some((i) => i.label === "CustAttr1"));
+      assert.ok(firstMember.some((i) => i.label === "FieldV1"));
+
+      // Second pass hits all caches
+      await provider.provideCompletionItems(topDoc, new vscode.Position(0, 4), NO_TOKEN, NO_CONTEXT);
+      await provider.provideCompletionItems(
+        memberDoc1,
+        new vscode.Position(0, memberDoc1.getText().length),
+        NO_TOKEN,
+        NO_CONTEXT,
+      );
+      assert.strictEqual(varCalls, 1);
+      assert.strictEqual(queryCalls, 1);
+      assert.strictEqual(structureCalls, 1);
+
+      // Fire onDidInvalidateSignatures via GxCacheManager
+      fsProvider.cache.invalidateSignature("TestObj");
+
+      const secondTop = (await provider.provideCompletionItems(
+        topDoc,
+        new vscode.Position(0, 4),
+        NO_TOKEN,
+        NO_CONTEXT,
+      )) as vscode.CompletionItem[];
+      const memberDoc2 = await openDoc("&Customer2.");
+      const secondMember = (await provider.provideCompletionItems(
+        memberDoc2,
+        new vscode.Position(0, memberDoc2.getText().length),
+        NO_TOKEN,
+        NO_CONTEXT,
+      )) as vscode.CompletionItem[];
+
+      assert.strictEqual(varCalls, 2, "signature invalidation must clear varCache");
+      assert.strictEqual(queryCalls, 2, "signature invalidation must clear queryCache");
+      assert.strictEqual(structureCalls, 2, "signature invalidation must clear structure cache");
+      assert.ok(secondTop.some((i) => i.label === "&Customer2"));
+      assert.ok(secondTop.some((i) => i.label === "CustAttr2"));
+      assert.ok(secondMember.some((i) => i.label === "FieldV2"));
+
+      // Fire onDidInvalidateSymbols via GxCacheManager
+      fsProvider.cache.invalidateSymbols("SDTCustomer");
+
+      const thirdTop = (await provider.provideCompletionItems(
+        topDoc,
+        new vscode.Position(0, 4),
+        NO_TOKEN,
+        NO_CONTEXT,
+      )) as vscode.CompletionItem[];
+      const memberDoc3 = await openDoc("&Customer3.");
+      const thirdMember = (await provider.provideCompletionItems(
+        memberDoc3,
+        new vscode.Position(0, memberDoc3.getText().length),
+        NO_TOKEN,
+        NO_CONTEXT,
+      )) as vscode.CompletionItem[];
+
+      assert.strictEqual(varCalls, 3, "symbol invalidation must clear varCache");
+      assert.strictEqual(queryCalls, 3, "symbol invalidation must clear queryCache");
+      assert.strictEqual(structureCalls, 3, "symbol invalidation must clear structure cache");
+      assert.ok(thirdTop.some((i) => i.label === "&Customer3"));
+      assert.ok(thirdTop.some((i) => i.label === "CustAttr3"));
+      assert.ok(thirdMember.some((i) => i.label === "FieldV3"));
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  test("in-flight queryObjectsCached started before invalidation does not write stale data into queryCache", async () => {
+    const fsProvider = new GxFileSystemProvider();
+    let queryCalls = 0;
+    let resolveFirstQuery!: (value: any) => void;
+
+    (fsProvider as any).readObjectVariables = async () => [];
+    (fsProvider as any).queryObjects = async () => {
+      queryCalls++;
+      if (queryCalls === 1) {
+        return new Promise((resolve) => {
+          resolveFirstQuery = resolve;
+        });
+      }
+      return {
+        results: [
+          { name: "FreshAttr", dataType: "Character", length: 20, decimals: 0, table: "Customer" },
+        ],
+      };
+    };
+
+    const provider = new GxCompletionItemProvider(fsProvider, () => "Source");
+    try {
+      const doc = await openDoc("Cust");
+      const firstRequest = provider.provideCompletionItems(
+        doc,
+        new vscode.Position(0, 4),
+        NO_TOKEN,
+        NO_CONTEXT,
+      );
+
+      // Wait until the first queryObjects RPC is in flight
+      await new Promise((r) => setTimeout(r, 10));
+      assert.strictEqual(queryCalls, 1);
+
+      // Invalidate while the first request is still in flight
+      fsProvider.cache.invalidateSymbols();
+
+      // Now resolve the stale in-flight request
+      resolveFirstQuery({
+        results: [
+          { name: "StaleAttr", dataType: "Character", length: 20, decimals: 0, table: "Customer" },
+        ],
+      });
+      await firstRequest;
+
+      // Next request must NOT serve StaleAttr from queryCache; it must refetch FreshAttr
+      const secondItems = (await provider.provideCompletionItems(
+        doc,
+        new vscode.Position(0, 4),
+        NO_TOKEN,
+        NO_CONTEXT,
+      )) as vscode.CompletionItem[];
+
+      assert.strictEqual(queryCalls, 2, "stale in-flight query must not populate queryCache after invalidation");
+      assert.ok(secondItems.some((i) => i.label === "FreshAttr"));
+      assert.ok(!secondItems.some((i) => i.label === "StaleAttr"));
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  test("dispose unsubscribes cache listeners and minimal GxFileSystemProvider mocks without cache are handled safely", async () => {
+    // 1. Minimal mock without provider.cache must not throw
+    const minimalFsMock = {
+      readObjectVariables: async () => [{ name: "x", type: "Numeric", length: 4 }],
+      queryObjects: async () => ({ results: [] }),
+    } as unknown as GxFileSystemProvider;
+    const minimalProvider = new GxCompletionItemProvider(minimalFsMock, () => "Rules");
+    const rulesDoc = await openDoc("pa");
+    const minimalItems = (await minimalProvider.provideCompletionItems(
+      rulesDoc,
+      new vscode.Position(0, 2),
+      NO_TOKEN,
+      NO_CONTEXT,
+    )) as vscode.CompletionItem[];
+    assert.ok(minimalItems.some((i) => i.label === "&x"));
+    minimalProvider.dispose();
+
+    // 2. dispose() unsubscribes from GxCacheManager events
+    let sigListeners = 0;
+    let symListeners = 0;
+    let clearCalls = 0;
+    const stubFs = {
+      cache: {
+        onDidInvalidateSignatures: () => {
+          sigListeners++;
+          return {
+            dispose: () => {
+              sigListeners--;
+            },
+          };
+        },
+        onDidInvalidateSymbols: () => {
+          symListeners++;
+          return {
+            dispose: () => {
+              symListeners--;
+            },
+          };
+        },
+      },
+    } as unknown as GxFileSystemProvider;
+
+    const disposableProvider = new GxCompletionItemProvider(stubFs, () => "Source");
+    const origClear = disposableProvider.clearCache.bind(disposableProvider);
+    disposableProvider.clearCache = () => {
+      clearCalls++;
+      origClear();
+    };
+
+    assert.strictEqual(sigListeners, 1);
+    assert.strictEqual(symListeners, 1);
+
+    disposableProvider.dispose();
+    assert.strictEqual(sigListeners, 0, "signature listener must be disposed");
+    assert.strictEqual(symListeners, 0, "symbol listener must be disposed");
+    assert.strictEqual(clearCalls, 1, "dispose must clear caches");
+  });
+
+  test("ProviderManager.register stores GxCompletionItemProvider and registers it as a disposable", () => {
+    const subscriptions: vscode.Disposable[] = [];
+    const fakeContext = { subscriptions } as unknown as vscode.ExtensionContext;
+    const fsProvider = new GxFileSystemProvider();
+    const manager = new ProviderManager(fakeContext, fsProvider);
+
+    assert.ok(
+      manager.completionProvider instanceof GxCompletionItemProvider,
+      "expected ProviderManager to store completionProvider",
+    );
+
+    const origRegister = vscode.languages.registerCompletionItemProvider;
+    let registeredProvider: vscode.CompletionItemProvider | undefined;
+    (vscode.languages as any).registerCompletionItemProvider = (
+      _selector: vscode.DocumentSelector,
+      provider: vscode.CompletionItemProvider,
+    ) => {
+      registeredProvider = provider;
+      return { dispose: () => {} };
+    };
+
+    try {
+      manager.register();
+      assert.strictEqual(
+        registeredProvider,
+        manager.completionProvider,
+        "expected ProviderManager.register to register its stored completionProvider instance",
+      );
+      assert.ok(
+        subscriptions.includes(manager.completionProvider),
+        "expected completionProvider to be pushed into context.subscriptions for disposal",
+      );
+    } finally {
+      (vscode.languages as any).registerCompletionItemProvider = origRegister;
+      for (const sub of subscriptions) {
+        sub.dispose();
+      }
+    }
   });
 });
