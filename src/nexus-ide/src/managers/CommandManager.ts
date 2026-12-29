@@ -35,10 +35,13 @@ import { GxUriParser } from "../utils/GxUriParser";
 import { Logger } from "../utils/Logger";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
 import { unwrapMcpResponsePayload } from "../utils/McpResponseEnvelope";
+import { isMcpSuccessResponse } from "../utils/McpResponseStatus";
 import {
-  hasMcpFailureFlag,
-  isMcpSuccessResponse,
-} from "../utils/McpResponseStatus";
+  getGatewayFailureMessage,
+  runLifecycleCommand,
+  runMcpCommand,
+  stringifyGatewayResult,
+} from "./CommandRunner";
 import { GxReferenceProvider } from "../referenceProvider";
 import {
   AUTO_FIX_PREVIEW_SCHEME,
@@ -204,46 +207,7 @@ export class CommandManager {
     prefix: string,
     result: unknown,
   ): string | undefined {
-    if (result === null || result === undefined) {
-      return `${prefix}: Empty response from Gateway.`;
-    }
-    if (typeof result !== "object") {
-      return undefined;
-    }
-
-    const payload = result as Record<string, unknown>;
-    const status =
-      typeof payload.status === "string"
-        ? payload.status.trim().toLowerCase()
-        : "";
-    const statusIndicatesFailure =
-      status === "error" ||
-      status === "failed" ||
-      status === "failure" ||
-      status === "aborted" ||
-      status === "cancelled" ||
-      status === "canceled" ||
-      status === "timeout" ||
-      status.startsWith("fail") ||
-      status.startsWith("err");
-
-    if (hasMcpFailureFlag(payload) || statusIndicatesFailure) {
-      if (
-        (typeof payload.error === "string" && payload.error.trim().length > 0) ||
-        (payload.error && typeof payload.error === "object")
-      ) {
-        return formatMcpErrorMessage(prefix, payload);
-      }
-      const detail =
-        (typeof payload.message === "string" && payload.message.trim()) ||
-        (typeof payload.output === "string" && payload.output.trim()) ||
-        (typeof payload.details === "string" && payload.details.trim()) ||
-        (typeof payload.summary === "string" && payload.summary.trim()) ||
-        (status ? `Status: ${String(payload.status)}` : "Unknown failure");
-      return `${prefix}: ${detail}`;
-    }
-
-    return undefined;
+    return getGatewayFailureMessage(prefix, result);
   }
 
   register() {
@@ -255,35 +219,7 @@ export class CommandManager {
   }
 
   private stringifyGatewayResult(value: unknown): string {
-    if (value === null || value === undefined) {
-      return "";
-    }
-
-    if (typeof value === "string") {
-      return value;
-    }
-
-    if (typeof value === "object") {
-      const obj = value as Record<string, unknown>;
-      if (typeof obj.message === "string" && obj.message.length > 0) {
-        return obj.message;
-      }
-      if (typeof obj.output === "string" && obj.output.length > 0) {
-        return obj.output;
-      }
-      if (typeof obj.error === "string" && obj.error.length > 0) {
-        return obj.error;
-      }
-
-      try {
-        return JSON.stringify(obj, null, 2);
-      } catch (e) {
-        Logger.debug(`[Nexus IDE] Failed to stringify gateway result: ${e}`);
-        return String(value);
-      }
-    }
-
-    return String(value);
+    return stringifyGatewayResult(value);
   }
 
   private registerSwitchPartCommands() {
@@ -352,8 +288,9 @@ export class CommandManager {
     }
 
     this.context.subscriptions.push(
-      vscode.commands.registerCommand("nexus-ide.showVisualStructure", (u) =>
-        StructureView.show(u, this.provider),
+      vscode.commands.registerCommand(
+        "nexus-ide.showVisualStructure",
+        (u?: vscode.Uri) => StructureView.show(u, this.provider),
       ),
       vscode.commands.registerCommand(
         "nexus-ide.repairVirtualFolder",
@@ -392,26 +329,27 @@ export class CommandManager {
   private registerBuildCommands() {
     this.context.subscriptions.push(
       vscode.commands.registerCommand("nexus-ide.runReorg", async () => {
-        await vscode.window.withProgress(
-          {
-            location: vscode.ProgressLocation.Notification,
-            title: "Checking and Installing Database (Reorg)...",
-            cancellable: false,
-          },
-          async () => {
-            const result = await this.runLifecycleJob({ action: "reorg" });
-            if (/^succe(ss|eded)$/i.test(result?.status)) {
-              vscode.window.showInformationMessage(
-                "Reorganization successful.",
-              );
-            } else {
-              vscode.window.showErrorMessage(
-                "Reorganization failed: " +
-                  (result?.output || result?.error || result?.summary || "Unknown error"),
-              );
-            }
-          },
-        );
+        await runLifecycleCommand({
+          title: "Checking and Installing Database (Reorg)...",
+          failurePrefix: "Reorganization failed",
+          successMessage: "Reorganization successful.",
+          startLogLine: "[Reorg] Starting database reorganization...",
+          defaultSuccessLogLine: "Reorganization completed successfully.",
+          outputChannel: this.getOutputChannel("GeneXus Build"),
+          execute: () => this.runLifecycleJob({ action: "reorg" }),
+        });
+      }),
+
+      vscode.commands.registerCommand("nexus-ide.buildKb", async () => {
+        await runLifecycleCommand({
+          title: "GeneXus: Building KB...",
+          failurePrefix: "Build KB failed",
+          successMessage: "Build KB completed!",
+          startLogLine: "[Build] Starting incremental Build KB...",
+          defaultSuccessLogLine: "Build KB completed successfully.",
+          outputChannel: this.getOutputChannel("GeneXus Build"),
+          execute: () => this.runLifecycleJob({ action: "build_all" }),
+        });
       }),
 
       vscode.commands.registerCommand(
@@ -876,30 +814,59 @@ export class CommandManager {
       }),
 
       vscode.commands.registerCommand("nexus-ide.openMcpResource", async () => {
-        const snapshot = await this.loadDiscoverySnapshot();
+        let snapshot = await this.loadDiscoverySnapshot();
         if (!snapshot) {
           return;
         }
 
-        const resourceItems: DiscoveryResourceItem[] = (snapshot.resources ?? []).map((resource) => ({
-          label: resource.name || resource.uri,
-          description: resource.uri,
-          detail: resource.description,
-          itemType: "resource" as const,
-          value: resource.uri,
-        }));
-        const templateItems: DiscoveryResourceItem[] = (snapshot.resourceTemplates ?? []).map(
-          (template) => ({
+        const buildResourceItems = (
+          current: DiscoverySnapshot,
+        ): DiscoveryResourceItem[] => {
+          const resourceItems: DiscoveryResourceItem[] = (
+            current.resources ?? []
+          ).map((resource) => ({
+            label: resource.name || resource.uri,
+            description: resource.uri,
+            detail: resource.description,
+            itemType: "resource" as const,
+            value: resource.uri,
+          }));
+          const templateItems: DiscoveryResourceItem[] = (
+            current.resourceTemplates ?? []
+          ).map((template) => ({
             label: template.name || template.uriTemplate,
             description: template.uriTemplate,
             detail: template.description,
             itemType: "template" as const,
             value: template.uriTemplate,
-          }),
-        );
+          }));
+          return [...resourceItems, ...templateItems];
+        };
+
+        let items = buildResourceItems(snapshot);
+        if (items.length === 0) {
+          const action = await vscode.window.showInformationMessage(
+            "No MCP resources or resource templates are available.",
+            "Refresh Discovery",
+          );
+          if (action !== "Refresh Discovery") {
+            return;
+          }
+          snapshot = await this.loadDiscoverySnapshot(true);
+          if (!snapshot) {
+            return;
+          }
+          items = buildResourceItems(snapshot);
+          if (items.length === 0) {
+            vscode.window.showInformationMessage(
+              "No MCP resources or resource templates are available.",
+            );
+            return;
+          }
+        }
 
         const selected = await vscode.window.showQuickPick<DiscoveryResourceItem>(
-          [...resourceItems, ...templateItems],
+          items,
           { placeHolder: "Select an MCP resource or resource template" },
         );
         if (!selected) return;
@@ -911,7 +878,17 @@ export class CommandManager {
           uri = resolvedUri;
         }
 
-        const result = await this.provider.readMcpResource(uri, 30000);
+        const outcome = await runMcpCommand({
+          title: `GeneXus: Reading MCP resource ${uri}...`,
+          failurePrefix: `Failed to read MCP resource '${uri}'`,
+          outputChannel: this.getOutputChannel("GeneXus Build"),
+          execute: () => this.provider.readMcpResource(uri, 30000),
+        });
+        if (!outcome.ok) {
+          return;
+        }
+
+        const result = outcome.value;
         const doc = await vscode.workspace.openTextDocument({
           language: "json",
           content:
@@ -923,29 +900,60 @@ export class CommandManager {
       }),
 
       vscode.commands.registerCommand("nexus-ide.runMcpPrompt", async () => {
-        const snapshot = await this.loadDiscoverySnapshot();
+        let snapshot = await this.loadDiscoverySnapshot();
         if (!snapshot) {
           return;
         }
 
-        const selected = await vscode.window.showQuickPick(
-          (snapshot.prompts ?? []).map((prompt) => ({
+        const buildPromptItems = (current: DiscoverySnapshot) =>
+          (current.prompts ?? []).map((prompt) => ({
             label: prompt.name,
             detail: prompt.description,
             prompt,
-          })),
-          { placeHolder: "Select an MCP prompt" },
-        );
+          }));
+
+        let items = buildPromptItems(snapshot);
+        if (items.length === 0) {
+          const action = await vscode.window.showInformationMessage(
+            "No MCP prompts are available.",
+            "Refresh Discovery",
+          );
+          if (action !== "Refresh Discovery") {
+            return;
+          }
+          snapshot = await this.loadDiscoverySnapshot(true);
+          if (!snapshot) {
+            return;
+          }
+          items = buildPromptItems(snapshot);
+          if (items.length === 0) {
+            vscode.window.showInformationMessage(
+              "No MCP prompts are available.",
+            );
+            return;
+          }
+        }
+
+        const selected = await vscode.window.showQuickPick(items, {
+          placeHolder: "Select an MCP prompt",
+        });
         if (!selected) return;
 
         const args = await this.collectPromptArguments(selected.prompt);
         if (args === undefined) return;
 
-        const response = await this.provider.getMcpPrompt(
-          selected.prompt.name,
-          args,
-          30000,
-        );
+        const outcome = await runMcpCommand({
+          title: `GeneXus: Running MCP prompt ${selected.prompt.name}...`,
+          failurePrefix: `Failed to run MCP prompt '${selected.prompt.name}'`,
+          outputChannel: this.getOutputChannel("GeneXus Build"),
+          execute: () =>
+            this.provider.getMcpPrompt(selected.prompt.name, args, 30000),
+        });
+        if (!outcome.ok) {
+          return;
+        }
+
+        const response = outcome.value;
         const messages = Array.isArray(response?.messages) ? response.messages : [];
         const content = messages
           .map((message: any, index: number) => {
@@ -1814,10 +1822,20 @@ export class CommandManager {
         value = await vscode.window.showInputBox({
           prompt: arg.description || `Enter value for '${arg.name}'`,
           placeHolder: arg.name,
+          validateInput: arg.required
+            ? (input: string) =>
+                input.trim().length === 0
+                  ? `Value for '${arg.name}' is required.`
+                  : undefined
+            : undefined,
         });
       }
 
       if (value === undefined) {
+        return undefined;
+      }
+
+      if (arg.required && value.trim().length === 0) {
         return undefined;
       }
 

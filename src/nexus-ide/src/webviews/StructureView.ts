@@ -143,12 +143,18 @@ export class StructureView {
     return isDirty ? `● ${objName} - Structure` : `${objName} - Structure`;
   }
 
-  static async show(uri: vscode.Uri, provider: GxFileSystemProvider) {
-    const info = GxUriParser.parse(uri);
-    if (!info) return;
+  static async show(uri: vscode.Uri | undefined, provider: GxFileSystemProvider) {
+    const targetUri = uri || GxUriParser.getActiveGxUri();
+    const info = targetUri ? GxUriParser.parse(targetUri) : null;
+    if (!targetUri || !info || !info.name) {
+      vscode.window.showErrorMessage(
+        "Open or select a GeneXus object to view its visual structure.",
+      );
+      return;
+    }
 
     const { name: objName, type: typeStr } = info;
-    const uriKey = uri.toString() + ":VisualStructure";
+    const uriKey = targetUri.toString() + ":VisualStructure";
     const target = typeStr ? `${typeStr}:${objName}` : objName;
 
     // Apenas Table é Read-Only. Transaction permite edição.

@@ -30,7 +30,7 @@ export class GxActionsProvider implements vscode.TreeDataProvider<ActionItem> {
 
         if (element.contextValue === 'devops') {
             return [
-                new ActionItem('Build KB', vscode.TreeItemCollapsibleState.None, 'action', 'play', 'nexus-ide.buildObject'),
+                new ActionItem('Build KB', vscode.TreeItemCollapsibleState.None, 'action', 'play', 'nexus-ide.buildKb'),
                 new ActionItem('Rebuild All', vscode.TreeItemCollapsibleState.None, 'action', 'zap', 'nexus-ide.rebuildAll'),
                 new ActionItem('Re-Index KB (Search)', vscode.TreeItemCollapsibleState.None, 'action', 'search', 'nexus-ide.indexKb')
             ];

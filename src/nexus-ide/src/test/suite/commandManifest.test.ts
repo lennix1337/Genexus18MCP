@@ -138,6 +138,7 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
     );
 
     for (const requiredId of [
+      "nexus-ide.buildKb",
       "nexus-ide.runTest",
       "nexus-ide.runLinter",
       "nexus-ide.extractProcedure",
@@ -148,6 +149,22 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
         `expected Action Center to expose '${requiredId}'`,
       );
     }
+
+    const devopsRoot = roots.find((item) => item.contextValue === "devops");
+    assert.ok(devopsRoot, "expected DevOps category in Action Center");
+    const buildKbItem = actionsProvider
+      .getChildren(devopsRoot!)
+      .find((item) => item.label === "Build KB");
+    assert.ok(buildKbItem, "expected 'Build KB' item under DevOps");
+    assert.strictEqual(
+      buildKbItem!.command?.command,
+      "nexus-ide.buildKb",
+      "'Build KB' in Action Center must invoke nexus-ide.buildKb",
+    );
+
+    const buildObjectDecl = declaredById.get("nexus-ide.buildObject");
+    assert.ok(buildObjectDecl, "expected nexus-ide.buildObject to remain declared");
+    assert.strictEqual(buildObjectDecl!.title, "Build with this only");
 
     for (const commandId of actionCommandIds) {
       const declared = declaredById.get(commandId);
