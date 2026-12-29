@@ -788,6 +788,38 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
+        public void ShardedLoad_RejectsContentAfterShardJsonRoot()
+        {
+            string kbPath = UniqueKbPath();
+            var cache = new IndexCacheService();
+            cache.Initialize(kbPath, proactiveLoad: false);
+            try
+            {
+                cache.ReplaceAll(new[] { Entry("Procedure", "TrailingJsonProbe") });
+                Assert.True(cache.FlushNow(), IndexCacheService.LastFlushErrorMessage ?? "no error");
+
+                // Without shard hashes (older snapshots) only the parser can notice the leftover text.
+                string manifestPath = cache.ShardManifestPathForTest;
+                var manifest = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(manifestPath));
+                manifest.Remove("ShardHashes");
+                File.WriteAllText(manifestPath, manifest.ToString(Newtonsoft.Json.Formatting.None), new UTF8Encoding(false));
+
+                string shardPath = cache.ShardFilePathForTest(IndexCacheService.ShardOf("Procedure:TrailingJsonProbe"));
+                string json;
+                using (var reader = new StreamReader(new System.IO.Compression.GZipStream(File.OpenRead(shardPath), System.IO.Compression.CompressionMode.Decompress), Encoding.UTF8))
+                    json = reader.ReadToEnd();
+                using (var writer = new StreamWriter(new System.IO.Compression.GZipStream(File.Create(shardPath), System.IO.Compression.CompressionMode.Compress), new UTF8Encoding(false)))
+                    writer.Write(json + "{}");
+
+                var reloaded = new IndexCacheService();
+                reloaded.Initialize(kbPath, proactiveLoad: false);
+                Assert.ThrowsAny<Exception>(() => reloaded.GetIndex());
+                Assert.Null(reloaded.TryGetLoadedIndex());
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
+        }
+
+        [Fact]
         public void ShardedLoad_AllowsLegacyManifestWithoutShardHashes()
         {
             string kbPath = UniqueKbPath();

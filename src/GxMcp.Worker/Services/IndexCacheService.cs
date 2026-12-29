@@ -2245,6 +2245,8 @@ namespace GxMcp.Worker.Services
 
                         if (jr.TokenType != Newtonsoft.Json.JsonToken.EndObject)
                             throw new ShardedIntegrityException("truncated shard json: " + id);
+                        if (jr.Read())
+                            throw new ShardedIntegrityException("content after shard json root: " + id);
                     }
 
                     if (verifyHashes)
