@@ -54,7 +54,7 @@ function Test-GateDependencies([string]$Workflow) {
 }
 
 Assert-Policy (@(Test-GateDependencies $ci).Count -eq 0) ("gate dependencies: " + (@(Test-GateDependencies $ci) -join '; '))
-foreach ($required in @('changes', 'dotnet', 'toolchain', 'rust', 'rust-engine', 'contracts', 'sdk-validation')) {
+foreach ($required in @('changes', 'dotnet', 'toolchain', 'rust', 'rust-engine', 'rust-engine-tds', 'contracts', 'sdk-validation')) {
     Assert-Policy ((Get-JobNeeds $ci 'test') -contains $required) "test must depend on $required."
 }
 
@@ -108,7 +108,14 @@ function Get-WorkflowSteps([string]$JobBlock) {
 
 function Test-RustLanesFailClosed([string]$Workflow) {
     $errors = @()
-    foreach ($job in @('rust', 'rust-engine')) {
+    # fmt and doctests do not depend on the tds feature, so only the two crate lanes run them.
+    $crateCommands = @('^cargo fmt .*--check\b', '^cargo clippy .*--all-targets .*-- -D warnings\s*$', '^cargo test ')
+    $requiredCommands = [ordered]@{
+        'rust'            = $crateCommands
+        'rust-engine'     = $crateCommands
+        'rust-engine-tds' = @('^cargo clippy .*--all-targets .*--features tds -- -D warnings\s*$', '^cargo nextest run .*--features tds ')
+    }
+    foreach ($job in $requiredCommands.Keys) {
         $block = Get-JobBlock $Workflow $job
         if ($null -eq $block) { $errors += "job $job is missing"; continue }
         $commands = @()
@@ -120,7 +127,7 @@ function Test-RustLanesFailClosed([string]$Workflow) {
             }
             $commands += $cargo
         }
-        foreach ($pattern in @('^cargo fmt .*--check\b', '^cargo clippy .*--all-targets .*-- -D warnings\s*$', '^cargo test ')) {
+        foreach ($pattern in $requiredCommands[$job]) {
             if (-not @($commands | Where-Object { $_ -match $pattern }).Count) { $errors += "$job does not run a cargo command matching $pattern" }
         }
         foreach ($command in @($commands | Where-Object { $_ -match '^cargo (clippy|test|build) ' -and $_ -notmatch '\s--locked\b' })) {
@@ -427,7 +434,7 @@ function Test-LaneSelection([string]$Workflow) {
 }
 
 Assert-Policy (@(Test-LaneSelection $ci).Count -eq 0) ('lane selection: ' + (@(Test-LaneSelection $ci) -join '; '))
-Assert-Policy (@($laneOutputs.Keys) -join ',' -eq 'dotnet,toolchain,rust,rust-engine') "lane-paths.json must classify exactly the skippable lanes, got $(@($laneOutputs.Keys) -join ',')."
+Assert-Policy (@($laneOutputs.Keys) -join ',' -eq 'dotnet,toolchain,rust,rust-engine,rust-engine-tds') "lane-paths.json must classify exactly the skippable lanes, got $(@($laneOutputs.Keys) -join ',')."
 foreach ($rule in @($lanePolicy.rules)) {
     foreach ($lane in @($rule.lanes)) {
         Assert-Policy ($lane -eq 'all' -or $laneOutputs.Contains([string]$lane)) "lane rule '$($rule.reason)' names unknown lane '$lane'."
@@ -676,7 +683,7 @@ Assert-Policy ($chainedGxEnginePython -ne $ci) 'mutation setup: gx-engine Python
 Assert-Policy (-not (Test-GxEnginePythonTests $chainedGxEnginePython)) 'chaining another command into the gx-engine Python unit test step escaped the CI policy guard.'
 
 function Test-GxEngineTdsSteps([string]$Workflow) {
-    $block = Get-JobBlock $Workflow 'rust-engine'
+    $block = Get-JobBlock $Workflow 'rust-engine-tds'
     if ($null -eq $block) { return $false }
     $requiredCommands = @(
         'cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings',
@@ -694,7 +701,7 @@ function Test-GxEngineTdsSteps([string]$Workflow) {
     return $true
 }
 
-Assert-Policy (Test-GxEngineTdsSteps $ci) 'the rust-engine lane must run locked gx-engine tds clippy and nextest steps as unconditional standalone steps.'
+Assert-Policy (Test-GxEngineTdsSteps $ci) 'the rust-engine-tds lane must run locked gx-engine tds clippy and nextest steps as unconditional standalone steps.'
 $withoutGxEngineTdsClippy = $ci -replace '(?m)^        run: cargo clippy --manifest-path src/gx-engine/Cargo\.toml --all-targets --locked --features tds -- -D warnings\s*$', '        run: Write-Host skipped'
 Assert-Policy ($withoutGxEngineTdsClippy -ne $ci) 'mutation setup: gx-engine tds clippy was not removed.'
 Assert-Policy (-not (Test-GxEngineTdsSteps $withoutGxEngineTdsClippy)) 'removing the gx-engine tds clippy step escaped the CI policy guard.'
@@ -788,14 +795,15 @@ $chainedBenchmarksRelease = $ci -replace '(?m)^        run: (dotnet build src/Gx
 Assert-Policy ($chainedBenchmarksRelease -ne $ci) 'mutation setup: GxMcp.Benchmarks Release build was not chained.'
 Assert-Policy (-not (Test-DotnetReleaseBuildSteps $chainedBenchmarksRelease)) 'chaining another command into the GxMcp.Benchmarks Release build step escaped the CI policy guard.'
 
-# Both Rust lanes must use SHA-pinned Swatinem/rust-cache with explicit workspace
+# Every Rust lane must use SHA-pinned Swatinem/rust-cache with explicit workspace
 # paths and cache-bin: false, and must not cache unpruned target/ directories or
 # hash **/*.rs with raw actions/cache.
 function Test-RustCachePolicy([string]$Workflow) {
     $errors = @()
     $expectedWorkspaces = [ordered]@{
-        'rust'        = 'src/gxwire -> target'
-        'rust-engine' = 'src/gx-engine -> target'
+        'rust'            = 'src/gxwire -> target'
+        'rust-engine'     = 'src/gx-engine -> target'
+        'rust-engine-tds' = 'src/gx-engine -> target'
     }
     foreach ($job in $expectedWorkspaces.Keys) {
         $block = Get-JobBlock $Workflow $job
@@ -842,23 +850,23 @@ Assert-Policy (@(Test-RustCachePolicy $ci).Count -eq 0) ('Rust cache policy: ' +
 # gating the step, or restoring actions/cache with target/ or **/*.rs keys must fail.
 $withoutRustCache = $ci -replace '(?ms)^      - name: Cache [^\r\n]*Rust dependencies\r?\n(?:        [^\r\n]*\r?\n)+', ''
 Assert-Policy ($withoutRustCache -ne $ci) 'mutation setup: Swatinem/rust-cache steps were not removed.'
-Assert-Policy (@(Test-RustCachePolicy $withoutRustCache | Where-Object { $_ -like '*must define exactly one Swatinem/rust-cache step*' }).Count -eq 2) 'removing Swatinem/rust-cache was not detected.'
+Assert-Policy (@(Test-RustCachePolicy $withoutRustCache | Where-Object { $_ -like '*must define exactly one Swatinem/rust-cache step*' }).Count -eq 3) 'removing Swatinem/rust-cache was not detected.'
 
 $floatingRustCacheTag = $ci -replace 'Swatinem/rust-cache@[0-9a-f]{40}', 'Swatinem/rust-cache@v2'
 Assert-Policy ($floatingRustCacheTag -ne $ci) 'mutation setup: Swatinem/rust-cache SHA was not replaced with a floating tag.'
-Assert-Policy (@(Test-RustCachePolicy $floatingRustCacheTag | Where-Object { $_ -like '*40-character commit SHA*' }).Count -eq 2) 'a floating Swatinem/rust-cache tag was not detected.'
+Assert-Policy (@(Test-RustCachePolicy $floatingRustCacheTag | Where-Object { $_ -like '*40-character commit SHA*' }).Count -eq 3) 'a floating Swatinem/rust-cache tag was not detected.'
 
 $withoutWorkspaces = $ci -replace '(?m)^          workspaces: [^\r\n]*\r?\n', ''
 Assert-Policy ($withoutWorkspaces -ne $ci) 'mutation setup: workspaces input was not removed.'
-Assert-Policy (@(Test-RustCachePolicy $withoutWorkspaces | Where-Object { $_ -like '*must declare workspaces:*' }).Count -eq 2) 'omitting workspaces from Swatinem/rust-cache was not detected.'
+Assert-Policy (@(Test-RustCachePolicy $withoutWorkspaces | Where-Object { $_ -like '*must declare workspaces:*' }).Count -eq 3) 'omitting workspaces from Swatinem/rust-cache was not detected.'
 
 $withoutCacheBin = $ci -replace '(?m)^          cache-bin: false\r?\n', ''
 Assert-Policy ($withoutCacheBin -ne $ci) 'mutation setup: cache-bin: false was not removed.'
-Assert-Policy (@(Test-RustCachePolicy $withoutCacheBin | Where-Object { $_ -like '*must set cache-bin: false*' }).Count -eq 2) 'omitting cache-bin: false from Swatinem/rust-cache was not detected.'
+Assert-Policy (@(Test-RustCachePolicy $withoutCacheBin | Where-Object { $_ -like '*must set cache-bin: false*' }).Count -eq 3) 'omitting cache-bin: false from Swatinem/rust-cache was not detected.'
 
 $gatedRustCache = $ci -replace '(?m)^(      - name: Cache [^\r\n]*Rust dependencies\r?\n)(        uses: Swatinem/rust-cache@)', "`${1}        if: false`n`${2}"
 Assert-Policy ($gatedRustCache -ne $ci) 'mutation setup: Swatinem/rust-cache steps were not gated.'
-Assert-Policy (@(Test-RustCachePolicy $gatedRustCache | Where-Object { $_ -like '*must run unconditionally*' }).Count -eq 2) 'gating Swatinem/rust-cache was not detected.'
+Assert-Policy (@(Test-RustCachePolicy $gatedRustCache | Where-Object { $_ -like '*must run unconditionally*' }).Count -eq 3) 'gating Swatinem/rust-cache was not detected.'
 
 $restoredRawCache = $ci -replace '(?m)^(      - name: Check gxwire formatting\r?\n)', @"
       - name: Cache gxwire dependencies and build outputs
@@ -1253,9 +1261,9 @@ try {
     Assert-LaneClassification 'nexus-ide-only' (With-Files 'src/nexus-ide/src/extension.ts') @('toolchain')
     Assert-LaneClassification 'nexus-ide-csharp' (With-Files 'src/nexus-ide/src/Interop.cs') @('dotnet', 'toolchain')
     Assert-LaneClassification 'gxwire-only' (With-Files 'src/gxwire/src/main.rs,src/gxwire/Cargo.lock') @('rust', 'dotnet')
-    Assert-LaneClassification 'gx-engine-only' (With-Files 'src/gx-engine/src/lib.rs') @('rust-engine', 'dotnet')
-    Assert-LaneClassification 'gx-engine-readme' (With-Files 'src/gx-engine/README.md') @('rust-engine', 'dotnet')
-    Assert-LaneClassification 'gx-engine-python-scripts' (With-Files 'src/gx-engine/scripts/test_artifact_diff.py') @('rust-engine', 'dotnet')
+    Assert-LaneClassification 'gx-engine-only' (With-Files 'src/gx-engine/src/lib.rs') @('rust-engine', 'rust-engine-tds', 'dotnet')
+    Assert-LaneClassification 'gx-engine-readme' (With-Files 'src/gx-engine/README.md') @('rust-engine', 'rust-engine-tds', 'dotnet')
+    Assert-LaneClassification 'gx-engine-python-scripts' (With-Files 'src/gx-engine/scripts/test_artifact_diff.py') @('rust-engine', 'rust-engine-tds', 'dotnet')
     Assert-LaneClassification 'csharp-only' (With-Files 'src/GxMcp.Worker/Services/PropertyService.cs,src/GxMcp.Gateway.Tests/EngineBackendTests.cs') @('dotnet')
     Assert-LaneClassification 'benchmarks-only' (With-Files 'src/GxMcp.Benchmarks/Program.cs') @('dotnet')
     Assert-LaneClassification 'tool-definitions' (With-Files 'src/GxMcp.Gateway/tool_definitions.json') @('dotnet', 'toolchain')
@@ -1295,7 +1303,7 @@ try {
     $commit = 'a' * 40
     function New-NeedsJson([hashtable]$Overrides = @{}, [string]$SdkResult = 'skipped', [string]$SdkState = '', [string]$SdkCommit = '', [hashtable]$Decisions = @{}) {
         $needs = [ordered]@{}
-        foreach ($lane in @('changes', 'dotnet', 'toolchain', 'rust', 'rust-engine', 'contracts')) {
+        foreach ($lane in @('changes', 'dotnet', 'toolchain', 'rust', 'rust-engine', 'rust-engine-tds', 'contracts')) {
             $needs[$lane] = @{ result = $(if ($Overrides.ContainsKey($lane)) { $Overrides[$lane] } else { 'success' }); outputs = @{} }
         }
         foreach ($lane in $laneOutputs.Keys) {
@@ -1319,6 +1327,7 @@ try {
     Assert-Gate 'unrelated-optional-lane-skipped' (New-NeedsJson) @{ SdkEvidenceRequired = 'false'; SdkEnabled = '' } 0 'not required'
     Assert-Gate 'unrelated-optional-lane-failed' (New-NeedsJson -SdkResult 'failure' -SdkState 'fail') @{ SdkEvidenceRequired = 'false'; SdkEnabled = 'true' } 0
     Assert-Gate 'rust-engine-failed' (New-NeedsJson @{ 'rust-engine' = 'failure' }) @{ SdkEvidenceRequired = 'false' } 1 'rust-engine=failure'
+    Assert-Gate 'rust-engine-tds-failed' (New-NeedsJson @{ 'rust-engine-tds' = 'failure' }) @{ SdkEvidenceRequired = 'false' } 1 'rust-engine-tds=failure'
     Assert-Gate 'lane-skipped-is-not-success' (New-NeedsJson @{ contracts = 'skipped' }) @{ SdkEvidenceRequired = 'false' } 1 'contracts=skipped'
     Assert-Gate 'contracts-skipped-even-if-classified' (New-NeedsJson @{ contracts = 'skipped' } -Decisions @{ run_contracts = 'false' }) @{ SdkEvidenceRequired = 'false' } 1 'contracts=skipped'
     Assert-Gate 'lane-skipped-by-classifier' (New-NeedsJson @{ 'rust-engine' = 'skipped' } -Decisions @{ run_rust_engine = 'false' }) @{ SdkEvidenceRequired = 'false' } 0 'Lanes skipped because this diff cannot affect them: rust-engine'

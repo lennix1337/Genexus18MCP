@@ -63,6 +63,7 @@ jobs:
       run_toolchain: ${{ steps.lanes.outputs.run_toolchain }}
       run_rust: ${{ steps.lanes.outputs.run_rust }}
       run_rust_engine: ${{ steps.lanes.outputs.run_rust_engine }}
+      run_rust_engine_tds: ${{ steps.lanes.outputs.run_rust_engine_tds }}
       lanes_reason: ${{ steps.lanes.outputs.lanes_reason }}
     steps:
       - name: Checkout
@@ -336,10 +337,6 @@ jobs:
         shell: pwsh
         run: cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked -- -D warnings
 
-      - name: Lint gx-engine (tds)
-        shell: pwsh
-        run: cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings
-
       - name: Check gx-engine formatting
         shell: pwsh
         run: cargo fmt --manifest-path src/gx-engine/Cargo.toml --check
@@ -363,10 +360,6 @@ jobs:
         shell: pwsh
         run: cargo test --doc --manifest-path src/gx-engine/Cargo.toml --locked
 
-      - name: Test gx-engine (tds)
-        shell: pwsh
-        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --features tds --profile ci
-
       - name: Test gx-engine Python scripts
         shell: pwsh
         run: python -m unittest discover -s src/gx-engine/scripts -v
@@ -378,6 +371,39 @@ jobs:
       - name: Audit gx-engine dependencies
         shell: pwsh
         run: cargo audit --file src/gx-engine/Cargo.lock
+
+  # The same crate with its `tds` feature. No build artifact of the lane above serves this
+  # one, because the feature changes the crate every test binary links, so the two run at the same
+  # time instead of one after the other.
+  rust-engine-tds:
+    name: rust (gx-engine tds)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_rust_engine_tds != 'false' }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
+
+      - name: Cache gx-engine tds Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src/gx-engine -> target
+          cache-bin: false
+
+      # One native command per step: see the gxwire job.
+      - name: Lint gx-engine (tds)
+        shell: pwsh
+        run: cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-nextest@0.9.146
+
+      - name: Test gx-engine (tds)
+        shell: pwsh
+        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --features tds --profile ci
 
   contracts:
     name: contracts (python + docs)
@@ -517,7 +543,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: ${{ !cancelled() }}
-    needs: [changes, dotnet, toolchain, rust, rust-engine, contracts, sdk-validation]
+    needs: [changes, dotnet, toolchain, rust, rust-engine, rust-engine-tds, contracts, sdk-validation]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
