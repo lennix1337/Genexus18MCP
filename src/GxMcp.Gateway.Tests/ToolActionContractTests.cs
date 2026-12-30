@@ -133,7 +133,7 @@ namespace GxMcp.Gateway.Tests
         public void HelpNamesOnlyErrorCodesTheProductHas()
         {
             var errorCode = new Regex(
-                @"\b[A-Z][a-z]+[A-Za-z]*(?:Failed|Unsupported|NotFound|NotPersisted|NotSupported|NotObserved|Conflict|Mismatch|Unavailable|Unverified|Ambiguous|Duplicate|Required|Refused|Unsafe|Disabled|Invalid|Busy|Interrupted|TimedOut)\b",
+                @"\bKB_[A-Z_]+\b|\b[A-Z][a-z]+[A-Za-z]*(?:Failed|Unsupported|NotFound|NotPersisted|NotSupported|NotObserved|Conflict|Mismatch|Unavailable|Unverified|Ambiguous|Duplicate|Required|Refused|Unsafe|Disabled|Invalid|Busy|Interrupted|TimedOut)\b",
                 RegexOptions.CultureInvariant);
             var named = ToolHelpCatalog.KnownTools
                 .SelectMany(tool => errorCode.Matches(ToolHelpCatalog.Get(tool, null)!).Select(match => match.Value))

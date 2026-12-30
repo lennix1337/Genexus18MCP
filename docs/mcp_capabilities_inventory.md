@@ -66,7 +66,7 @@ only the current session; `close` releases only the caller's reference. A
 stateful KB-bound operation without its own active lease fails with
 `KB_NOT_OWNED`; invalid/mismatched and expired leases use
 `KB_LEASE_INVALID`/`KB_LEASE_EXPIRED`. Worker duplicate-lock startup is
-`KB_LOCKED` (internal marker `WORKER_HANDSHAKE_REJECT_BUSY`). Neutral gateway
+`KB_WORKER_OWNED_ELSEWHERE` (internal marker `WORKER_HANDSHAKE_REJECT_BUSY`). Neutral gateway
 operations and explicitly lease-free reads must not be used to infer a KB.
 
 `genexus_kb action=open` reports `ready` separately from `workerPid` and

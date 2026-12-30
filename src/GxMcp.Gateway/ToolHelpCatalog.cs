@@ -11,7 +11,7 @@ namespace GxMcp.Gateway
             "- Default local workflow: `GatewayMode=stdio-isolated`, `ResolutionPolicy=strict`. An explicit valid local KB path is sufficient for `genexus_kb action=open`; hardened deployments add OS/root/network controls outside client registration.\n" +
             "- Strict resolution is explicit `kb` → session `select`/`set_session_default` → strict rules. Persisted defaults do not seed a strict session and declared KBs are not auto-opened. `ResolutionPolicy=legacy` preserves `config-default` → `single-open` → `declared-first` and legacy persistent `set_default`.\n" +
             "- `open` creates an owner-scoped lease; `select` changes only in-memory session state; `close` releases only the caller's lease. A `kb` selector identifies a target but does not transfer ownership.\n" +
-            "- Stateful KB-bound calls without the caller's active lease fail with `KB_NOT_OWNED`; invalid/mismatched and expired leases use `KB_LEASE_INVALID`/`KB_LEASE_EXPIRED`. Duplicate worker startup is `KB_LOCKED` (internal marker `WORKER_HANDSHAKE_REJECT_BUSY`).\n" +
+            "- Stateful KB-bound calls without the caller's active lease fail with `KB_NOT_OWNED`; invalid/mismatched and expired leases use `KB_LEASE_INVALID`/`KB_LEASE_EXPIRED`. Duplicate worker startup is `KB_WORKER_OWNED_ELSEWHERE` (internal marker `WORKER_HANDSHAKE_REJECT_BUSY`).\n" +
             "- Neutral gateway operations and explicitly lease-free reads must not be used to infer a KB. Sessionless HTTP cannot use `select` and returns `KB_SESSION_UNAVAILABLE`.\n" +
             "- `GXMCP_HTTP_TOKEN` is an environment secret: when set, send it on every `/mcp` request in an Authorization header using Bearer TOKEN or in X-GXMCP-Token; never put it in config, registration, MCP output, leases, journals, or logs. Loopback without a token remains local-friendly; non-loopback without one is refused.\\n";
 
@@ -624,7 +624,7 @@ namespace GxMcp.Gateway
                 "- Default (`force: false`) probes every open worker and replaces only unhealthy workers.\n" +
                 "- `force: true` deliberately recovers all open workers, including responsive ones; use it only as an explicit administrative action.\n" +
                 "- This is a gateway/process operation, not an ordinary KB edit. Apart from `recovery_read_complete` (which reads one KB through its Worker) it has no KB selector or per-KB lease input, and worker recovery clears semantic cache afterwards.\n" +
-                "- A worker duplicate-lock condition is `KB_LOCKED`; do not retry blindly or expect proxy fallback.\n\n" +
+                "- A worker duplicate-lock condition is `KB_WORKER_OWNED_ELSEWHERE`; do not retry blindly or expect proxy fallback.\n\n" +
                 "## Example\n" +
                 "- `{ force: false }`\n" +
                 "- `{ force: true }` — recover all workers\n",
