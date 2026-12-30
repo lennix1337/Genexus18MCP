@@ -432,6 +432,18 @@ jobs:
         with:
           tool: cargo-nextest@0.9.146
 
+      # The tests that build generated C# wait for the first start of the .NET SDK and for a
+      # 550 MB NuGet restore, up to 98s each. Both are disk and network work, so they run in
+      # the background while cargo compiles. The step checks nothing: a failure here only leaves
+      # that wait to the tests.
+      - name: Start the .NET SDK and its NuGet restore in the background
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/dotnet-warm-up"
+          '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="GeneXus.Classes.Web.Core" Version="1.30.0" /></ItemGroup></Project>' | Set-Content "$dir/WarmUp.csproj"
+          'public class WarmUp { }' | Set-Content "$dir/WarmUp.cs"
+          Start-Process dotnet -WindowStyle Hidden -ArgumentList 'build', "$dir/WarmUp.csproj", '-c', 'Release'
+
       - name: Test gx-engine
         shell: pwsh
         env:
