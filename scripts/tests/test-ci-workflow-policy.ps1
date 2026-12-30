@@ -54,7 +54,7 @@ function Test-GateDependencies([string]$Workflow) {
 }
 
 Assert-Policy (@(Test-GateDependencies $ci).Count -eq 0) ("gate dependencies: " + (@(Test-GateDependencies $ci) -join '; '))
-foreach ($required in @('changes', 'dotnet', 'toolchain', 'rust', 'rust-engine', 'rust-engine-tds', 'contracts', 'sdk-validation')) {
+foreach ($required in @('changes', 'dotnet', 'dotnet-release', 'toolchain', 'rust', 'rust-engine', 'rust-engine-tds', 'contracts', 'sdk-validation')) {
     Assert-Policy ((Get-JobNeeds $ci 'test') -contains $required) "test must depend on $required."
 }
 
@@ -70,16 +70,16 @@ Assert-Policy (@(Test-GateDependencies $noAlways).Count -gt 0) 'missing !cancell
 $withoutGate = $ci -replace 'assert-ci-gate\.ps1', 'removed.ps1'
 Assert-Policy (@(Test-GateDependencies $withoutGate).Count -gt 0) 'removed SDK evidence assertion was not detected.'
 
-# The standalone Hub is excluded from the main solution; the .NET lane must
+# The standalone Hub is excluded from the main solution; the .NET release lane must
 # compile it explicitly and exercise the write policy on every relevant change.
 function Test-HubCiChecks([string]$Workflow) {
-    $job = Get-JobBlock $Workflow 'dotnet'
+    $job = Get-JobBlock $Workflow 'dotnet-release'
     return $null -ne $job -and
         $job.Contains('dotnet build src/GxMcpHub/GxMcpHub.csproj') -and
         $job.Contains('GxMcpHub.exe --self-test-only') -and
         $job.Contains('src/GxMcpHub/scripts/call.policy.tests.ps1')
 }
-Assert-Policy (Test-HubCiChecks $ci) 'dotnet lane must build and test optional GxMcpHub.'
+Assert-Policy (Test-HubCiChecks $ci) 'the dotnet-release lane must build and test optional GxMcpHub.'
 $withoutHubBuild = $ci.Replace('dotnet build src/GxMcpHub/GxMcpHub.csproj', 'dotnet build src/GxMcpHub/Missing.csproj')
 Assert-Policy (-not (Test-HubCiChecks $withoutHubBuild)) 'missing Hub build escaped the CI policy guard.'
 
@@ -434,11 +434,12 @@ function Test-LaneSelection([string]$Workflow) {
 }
 
 Assert-Policy (@(Test-LaneSelection $ci).Count -eq 0) ('lane selection: ' + (@(Test-LaneSelection $ci) -join '; '))
-Assert-Policy (@($laneOutputs.Keys) -join ',' -eq 'dotnet,toolchain,rust,rust-engine,rust-engine-tds') "lane-paths.json must classify exactly the skippable lanes, got $(@($laneOutputs.Keys) -join ',')."
+Assert-Policy (@($laneOutputs.Keys) -join ',' -eq 'dotnet,dotnet-release,toolchain,rust,rust-engine,rust-engine-tds') "lane-paths.json must classify exactly the skippable lanes, got $(@($laneOutputs.Keys) -join ',')."
 foreach ($rule in @($lanePolicy.rules)) {
     foreach ($lane in @($rule.lanes)) {
         Assert-Policy ($lane -eq 'all' -or $laneOutputs.Contains([string]$lane)) "lane rule '$($rule.reason)' names unknown lane '$lane'."
     }
+    Assert-Policy ((@($rule.lanes) -contains 'dotnet') -eq (@($rule.lanes) -contains 'dotnet-release')) "lane rule '$($rule.reason)' must name dotnet and dotnet-release together: they build the same sources."
 }
 
 # Mutations: the lane-selection checks above must be able to fail.
@@ -757,7 +758,7 @@ Assert-Policy ($chainedVsixContentCheck -ne $ci) 'mutation setup: Nexus IDE VSIX
 Assert-Policy (-not (Test-NexusVsixContentVerification $chainedVsixContentCheck)) 'chaining another command into the Nexus IDE VSIX content verification step escaped the CI policy guard.'
 
 function Test-DotnetReleaseBuildSteps([string]$Workflow) {
-    $block = Get-JobBlock $Workflow 'dotnet'
+    $block = Get-JobBlock $Workflow 'dotnet-release'
     if ($null -eq $block) { return $false }
     $requiredCommands = @(
         'dotnet build src/GxMcp.Gateway.Tests/GxMcp.Gateway.Tests.csproj -c Release --nologo',
@@ -775,7 +776,7 @@ function Test-DotnetReleaseBuildSteps([string]$Workflow) {
     return $true
 }
 
-Assert-Policy (Test-DotnetReleaseBuildSteps $ci) 'the dotnet lane must build GxMcp.Gateway.Tests and GxMcp.Benchmarks in Release mode as unconditional standalone steps.'
+Assert-Policy (Test-DotnetReleaseBuildSteps $ci) 'the dotnet-release lane must build GxMcp.Gateway.Tests and GxMcp.Benchmarks in Release mode as unconditional standalone steps.'
 $withoutGatewayTestsRelease = $ci -replace '(?m)^        run: dotnet build src/GxMcp\.Gateway\.Tests/GxMcp\.Gateway\.Tests\.csproj -c Release --nologo\s*$', '        run: Write-Host skipped'
 Assert-Policy ($withoutGatewayTestsRelease -ne $ci) 'mutation setup: GxMcp.Gateway.Tests Release build was not removed.'
 Assert-Policy (-not (Test-DotnetReleaseBuildSteps $withoutGatewayTestsRelease)) 'removing the GxMcp.Gateway.Tests Release build step escaped the CI policy guard.'
@@ -1254,20 +1255,20 @@ try {
     function With-Files([string]$Files) { @{ EventName = 'pull_request'; ChangedFile = $Files } }
     Assert-LaneClassification 'docs-only' (With-Files 'docs/agent_playbook.md,docs/superpowers/specs/x.md') @()
     Assert-LaneClassification 'docs-unskippable-skip' (With-Files 'README.md,CHANGELOG.md,docs/README.md') @()
-    Assert-LaneClassification 'isolation-doc' (With-Files 'docs/kb-isolation-contract.md') @('dotnet')
-    Assert-LaneClassification 'environment-variables-doc' (With-Files 'docs/environment_variables.md') @('dotnet')
+    Assert-LaneClassification 'isolation-doc' (With-Files 'docs/kb-isolation-contract.md') @('dotnet', 'dotnet-release')
+    Assert-LaneClassification 'environment-variables-doc' (With-Files 'docs/environment_variables.md') @('dotnet', 'dotnet-release')
     Assert-LaneClassification 'plans-only' (With-Files 'plans/001-index-flush-count-regression-test.md') @()
-    Assert-LaneClassification 'cli-only' (With-Files 'cli/run.js,cli/run.test.js') @('dotnet', 'toolchain')
+    Assert-LaneClassification 'cli-only' (With-Files 'cli/run.js,cli/run.test.js') @('dotnet', 'dotnet-release', 'toolchain')
     Assert-LaneClassification 'nexus-ide-only' (With-Files 'src/nexus-ide/src/extension.ts') @('toolchain')
-    Assert-LaneClassification 'nexus-ide-csharp' (With-Files 'src/nexus-ide/src/Interop.cs') @('dotnet', 'toolchain')
-    Assert-LaneClassification 'gxwire-only' (With-Files 'src/gxwire/src/main.rs,src/gxwire/Cargo.lock') @('rust', 'dotnet')
-    Assert-LaneClassification 'gx-engine-only' (With-Files 'src/gx-engine/src/lib.rs') @('rust-engine', 'rust-engine-tds', 'dotnet')
-    Assert-LaneClassification 'gx-engine-readme' (With-Files 'src/gx-engine/README.md') @('rust-engine', 'rust-engine-tds', 'dotnet')
-    Assert-LaneClassification 'gx-engine-python-scripts' (With-Files 'src/gx-engine/scripts/test_artifact_diff.py') @('rust-engine', 'rust-engine-tds', 'dotnet')
-    Assert-LaneClassification 'csharp-only' (With-Files 'src/GxMcp.Worker/Services/PropertyService.cs,src/GxMcp.Gateway.Tests/EngineBackendTests.cs') @('dotnet')
-    Assert-LaneClassification 'benchmarks-only' (With-Files 'src/GxMcp.Benchmarks/Program.cs') @('dotnet')
-    Assert-LaneClassification 'tool-definitions' (With-Files 'src/GxMcp.Gateway/tool_definitions.json') @('dotnet', 'toolchain')
-    Assert-LaneClassification 'backslash-path' (With-Files 'src\gxwire\src\main.rs') @('rust', 'dotnet')
+    Assert-LaneClassification 'nexus-ide-csharp' (With-Files 'src/nexus-ide/src/Interop.cs') @('dotnet', 'dotnet-release', 'toolchain')
+    Assert-LaneClassification 'gxwire-only' (With-Files 'src/gxwire/src/main.rs,src/gxwire/Cargo.lock') @('rust', 'dotnet', 'dotnet-release')
+    Assert-LaneClassification 'gx-engine-only' (With-Files 'src/gx-engine/src/lib.rs') @('rust-engine', 'rust-engine-tds', 'dotnet', 'dotnet-release')
+    Assert-LaneClassification 'gx-engine-readme' (With-Files 'src/gx-engine/README.md') @('rust-engine', 'rust-engine-tds', 'dotnet', 'dotnet-release')
+    Assert-LaneClassification 'gx-engine-python-scripts' (With-Files 'src/gx-engine/scripts/test_artifact_diff.py') @('rust-engine', 'rust-engine-tds', 'dotnet', 'dotnet-release')
+    Assert-LaneClassification 'csharp-only' (With-Files 'src/GxMcp.Worker/Services/PropertyService.cs,src/GxMcp.Gateway.Tests/EngineBackendTests.cs') @('dotnet', 'dotnet-release')
+    Assert-LaneClassification 'benchmarks-only' (With-Files 'src/GxMcp.Benchmarks/Program.cs') @('dotnet', 'dotnet-release')
+    Assert-LaneClassification 'tool-definitions' (With-Files 'src/GxMcp.Gateway/tool_definitions.json') @('dotnet', 'dotnet-release', 'toolchain')
+    Assert-LaneClassification 'backslash-path' (With-Files 'src\gxwire\src\main.rs') @('rust', 'dotnet', 'dotnet-release')
     Assert-LaneClassification 'workflow-change' (With-Files 'docs/agent_playbook.md,.github/workflows/ci.yml') @('all') 'changes how every lane runs'
     Assert-LaneClassification 'ci-script-change' (With-Files 'scripts/ci/assert-ci-gate.ps1') @('all') 'changes how every lane runs'
     Assert-LaneClassification 'lane-map-change' (With-Files 'scripts/ci/lane-paths.json') @('all')
@@ -1296,14 +1297,14 @@ try {
     $renameHead = Invoke-RenameGit @('rev-parse', 'HEAD')
     Assert-Policy ((Invoke-RenameGit @('diff', '--name-only', "$renameBase...$renameHead")) -eq 'plans/engine-routing.md') 'mutation setup: git must detect the move as a rename.'
     $renameArguments = @{ EventName = 'pull_request'; BaseSha = $renameBase; HeadSha = $renameHead; Repository = $renameRepo }
-    Assert-LaneClassification 'rename-out-of-dotnet' $renameArguments @('dotnet')
+    Assert-LaneClassification 'rename-out-of-dotnet' $renameArguments @('dotnet', 'dotnet-release')
     Assert-Classification 'rename-out-of-engine-routing' $renameArguments 'true'
 
     # assert-ci-gate.ps1
     $commit = 'a' * 40
     function New-NeedsJson([hashtable]$Overrides = @{}, [string]$SdkResult = 'skipped', [string]$SdkState = '', [string]$SdkCommit = '', [hashtable]$Decisions = @{}) {
         $needs = [ordered]@{}
-        foreach ($lane in @('changes', 'dotnet', 'toolchain', 'rust', 'rust-engine', 'rust-engine-tds', 'contracts')) {
+        foreach ($lane in @('changes', 'dotnet', 'dotnet-release', 'toolchain', 'rust', 'rust-engine', 'rust-engine-tds', 'contracts')) {
             $needs[$lane] = @{ result = $(if ($Overrides.ContainsKey($lane)) { $Overrides[$lane] } else { 'success' }); outputs = @{} }
         }
         foreach ($lane in $laneOutputs.Keys) {
