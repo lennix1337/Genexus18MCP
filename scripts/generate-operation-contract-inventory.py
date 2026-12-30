@@ -448,6 +448,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="write the deterministic inventory JSON")
     parser.add_argument("--check", action="store_true", help="compare the generated inventory with the published artifact")
+    parser.add_argument("--skip-classifier-parity", action="store_true",
+                        help="with --check, leave OperationInventoryClassifierParityTests to the Gateway test suite")
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         inventory = build_inventory()
@@ -460,7 +462,8 @@ def main(argv: Iterable[str] | None = None) -> int:
             # The Python projection has issue-scoped special variants; validate those
             # against the executable C# policy too. A generic C#-driven projection
             # remains a separate follow-up rather than silently widening this gate.
-            verify_classifier_policy()
+            if not args.skip_classifier_parity:
+                verify_classifier_policy()
         if args.output and not args.check:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(json.dumps(inventory, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

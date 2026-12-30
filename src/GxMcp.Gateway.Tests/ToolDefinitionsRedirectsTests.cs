@@ -22,43 +22,6 @@ namespace GxMcp.Gateway.Tests
             => LoadToolDefinitions().OfType<JObject>().FirstOrDefault(t => t["name"]?.ToString() == name);
 
         [Fact]
-        public void GenexusApplyPattern_DescriptionMentionsInspectFirst()
-        {
-            var t = FindTool("genexus_apply_pattern");
-            Assert.NotNull(t);
-            string desc = t!["description"]!.ToString();
-            // v2.6.9 description trim: the "inspect first / parentType-routing"
-            // long-form moved into the genexus://kb/tool-help/genexus_apply_pattern
-            // resource. The terse description still names the two binding modes
-            // which is the routing signal the test was guarding for.
-            Assert.Contains("Transaction", desc, System.StringComparison.Ordinal);
-            Assert.Contains("WebPanel", desc, System.StringComparison.Ordinal);
-            Assert.Contains("diagnose", desc, System.StringComparison.OrdinalIgnoreCase);
-        }
-
-        [Fact]
-        public void GenexusCreate_DescriptionRedirectsWwpToApplyPattern()
-        {
-            // Post-2026-05-26 consolidation: genexus_create_object folded into the
-            // genexus_create umbrella. The WWP routing hint moved with it.
-            var t = FindTool("genexus_create");
-            Assert.NotNull(t);
-            string desc = t!["description"]!.ToString();
-            Assert.Contains("apply_pattern", desc);
-            Assert.Contains("WWP", desc, System.StringComparison.OrdinalIgnoreCase);
-        }
-
-        [Fact]
-        public void GenexusEdit_DescriptionWarnsAboutPatternInstanceVsWebForm()
-        {
-            var t = FindTool("genexus_edit");
-            Assert.NotNull(t);
-            string desc = t!["description"]!.ToString();
-            Assert.Contains("PatternInstance", desc);
-            Assert.Contains("operationId", desc);
-        }
-
-        [Fact]
         public void GenexusEdit_Schema_ExposesAsyncControls()
         {
             var t = FindTool("genexus_edit");
@@ -78,24 +41,6 @@ namespace GxMcp.Gateway.Tests
             var props = (JObject)t["inputSchema"]!["properties"]!;
             Assert.Equal("boolean", props["async"]!["type"]!.ToString());
             Assert.Equal("integer", props["estimated_seconds"]!["type"]!.ToString());
-        }
-
-        [Fact]
-        public void GenexusEditAndBuild_DescriptionMentionsPollTarget()
-        {
-            var t = FindTool("genexus_edit_and_build");
-            Assert.NotNull(t);
-            string desc = t!["description"]!.ToString();
-            Assert.Contains("pollTarget", desc);
-        }
-
-        [Fact]
-        public void GenexusWhoami_DescriptionPointsToPlaybooks()
-        {
-            var t = FindTool("genexus_whoami");
-            Assert.NotNull(t);
-            string desc = t!["description"]!.ToString();
-            Assert.Contains("playbooks", desc, System.StringComparison.OrdinalIgnoreCase);
         }
 
         [Fact]

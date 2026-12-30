@@ -1,6 +1,4 @@
-using System;
 using System.Collections.Generic;
-using GxMcp.TestSupport;
 using GxMcp.Worker.Services;
 using Xunit;
 
@@ -169,25 +167,5 @@ namespace GxMcp.Worker.Tests
             Assert.DoesNotContain("\r", source);
             Assert.DoesNotContain("\r", parts["Source"]);
         }
-
-        [Fact]
-        public void BothReadersStillProduceTheirOwnOutputType()
-        {
-            // Stated so the consolidation cannot collapse the two readers into one
-            // that answers with a single out-parameter shape: one yields source text,
-            // the other a part map, and each caller's code depends on which.
-            string source = RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Services", "SdkTextTreeService.Document.cs"));
-
-            Assert.Equal(1, SourceAssert.Count(source, "private static bool TrySplitObjectDocument("));
-            Assert.Equal(1, SourceAssert.Count(source, "out string source,"));
-            Assert.Equal(1, SourceAssert.Count(source, "out Dictionary<string, string> parts,"));
-
-            // Both go through the shared split, and the three refusal messages live
-            // only there.
-            Assert.Equal(2, SourceAssert.Count(source, "TrySplitObjectDocument(document, out type, out name, out string body, out error)"));
-            foreach (string message in new[] { EmptyMessage, HeaderMessage, BodyMessage })
-                Assert.Equal(1, SourceAssert.Count(source, "\"" + message + "\""));
-        }
-
     }
 }

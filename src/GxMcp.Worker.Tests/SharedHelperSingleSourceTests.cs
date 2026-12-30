@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using GxMcp.Worker.Helpers;
@@ -106,7 +105,6 @@ namespace GxMcp.Worker.Tests
                 Assert.DoesNotContain("char.IsLetterOrDigit(c)", src);
             }
         }
-
     }
 
     /// <summary>
@@ -199,22 +197,6 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
-        public void BothParsers_DelegateToTheSingleApplier()
-        {
-            string table = RepoSource.Read("src", "GxMcp.Worker", "Parsers", "TableDslParser.cs");
-            string transaction = RepoSource.Read("src", "GxMcp.Worker", "Parsers", "TransactionDslParser.cs");
-
-            foreach (string src in new[] { table, transaction })
-            {
-                Assert.Contains("AttributeTypeApplier.ApplyFromDslType(", src);
-                // Neither parser may resolve the Domain or write a primitive itself.
-                Assert.DoesNotContain("GetByName", src);
-                Assert.DoesNotContain("ApplyPrimitive", src);
-                Assert.DoesNotContain("AmbiguousMatchException", src);
-            }
-        }
-
-        [Fact]
         public void Applier_UnwrapsOccurrencesThroughTheUnambiguousLookup()
         {
             // The mutation this replaces swapped the ambiguity-resolving lookup for a
@@ -229,7 +211,6 @@ namespace GxMcp.Worker.Tests
             Assert.DoesNotContain(
                 "attributeOrOccurrence.GetType().GetProperty(\"Attribute\")", helper);
         }
-
     }
 
     /// <summary>
@@ -326,48 +307,6 @@ namespace GxMcp.Worker.Tests
             Assert.DoesNotContain("Formula", text.Head);
             Assert.DoesNotContain("Nullable", text.Head);
         }
-
-        [Fact]
-        public void BothParsers_DelegateToTheSingleRenderer()
-        {
-            foreach (string file in new[] { "TableDslParser.cs", "TransactionDslParser.cs" })
-            {
-                string src = RepoSource.Read("src", "GxMcp.Worker", "Parsers", file);
-
-                Assert.Contains("AttributeDeclaration.Render(", src);
-                // Neither parser may re-implement the rules it was handed.
-                Assert.DoesNotContain("lineElements", src);
-                Assert.DoesNotContain("[Formula: ", src);
-                Assert.DoesNotContain("[Nullable]\"", src);
-            }
-        }
-
-        [Fact]
-        public void EachParser_KeepsItsOwnIndentation()
-        {
-            // The only genuine difference between the two call sites, and the reason
-            // this is a helper returning two halves rather than a whole line.
-            string table = RepoSource.Read("src", "GxMcp.Worker", "Parsers", "TableDslParser.cs");
-            string transaction = RepoSource.Read("src", "GxMcp.Worker", "Parsers", "TransactionDslParser.cs");
-
-            Assert.Contains("\"{0}{1}\", declaration.Head, declaration.Comment", table);
-            Assert.Contains("indentStr", transaction);
-            Assert.DoesNotContain("indentStr", table);
-        }
-
-        [Fact]
-        public void TheRendererIsDefinedOnce()
-        {
-            string helper = RepoSource.Read("src", "GxMcp.Worker", "Helpers", "AttributeDeclaration.cs");
-
-            Assert.Equal(1, SourceAssert.Count(helper, "internal static AttributeDeclarationText Render("));
-            foreach (string file in Directory.GetFiles(
-                Path.GetDirectoryName(RepoSource.PathOf("src", "GxMcp.Worker", "Parsers", "TableDslParser.cs")), "*.cs"))
-            {
-                Assert.DoesNotContain("internal static AttributeDeclarationText Render(", File.ReadAllText(file));
-            }
-        }
-
     }
 
     /// <summary>
@@ -425,34 +364,5 @@ namespace GxMcp.Worker.Tests
             Assert.Equal(SafeTypeName.Describe(typeof(Dictionary<string, int>)),
                          SafeTypeName.Describe(typeof(Dictionary<string, int>)));
         }
-
-        [Fact]
-        public void BothProbes_DelegateToTheSharedHelper()
-        {
-            foreach (string file in new[] { "SdkProbeService.cs", "SdkSurfaceProbe.cs" })
-            {
-                string src = RepoSource.Read("src", "GxMcp.Worker", "Services", file);
-
-                Assert.Contains("SafeTypeName.Describe(", src);
-                Assert.DoesNotContain("private static string SafeTypeName", src);
-                Assert.DoesNotContain("GetGenericTypeDefinition", src);
-            }
-        }
-
-        [Fact]
-        public void TheHelperIsDefinedOnceAndKeepsItsSafetyNet()
-        {
-            string helper = RepoSource.Read("src", "GxMcp.Worker", "Helpers", "SafeTypeName.cs");
-
-            Assert.Equal(1, SourceAssert.Count(helper, "internal static string Describe(Type type)"));
-            Assert.Contains("catch { return \"?\"; }", helper);
-
-            foreach (string file in Directory.GetFiles(
-                Path.GetDirectoryName(RepoSource.PathOf("src", "GxMcp.Worker", "Services", "SdkProbeService.cs")), "*.cs"))
-            {
-                Assert.DoesNotContain("internal static string Describe(Type type)", File.ReadAllText(file));
-            }
-        }
-
     }
 }

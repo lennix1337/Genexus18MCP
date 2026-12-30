@@ -470,42 +470,6 @@ namespace GxMcp.Gateway.Tests
         }
 
         [Fact]
-        public async Task MeasuresPerCommitCostAndWholeResponseOverhead()
-        {
-            var recorder = NewRecorder(capacity: 4096);
-            recorder.TryEnqueue(WriteJob("warm\n", name: "Warm"));
-            while (recorder.Committed < 1) await Task.Delay(20); // repository init + first commit excluded below
-
-            const int commits = 20;
-            var sw = Stopwatch.StartNew();
-            for (int i = 0; i < commits; i++) recorder.TryEnqueue(WriteJob("line " + i + "\n" + new string('c', 20_000), name: "Obj" + (i % 5)));
-            while (recorder.Committed < 1 + commits) await Task.Delay(5);
-            sw.Stop();
-            _output.WriteLine($"background commit (write file + git add + git commit, 20 KB part): {sw.Elapsed.TotalMilliseconds / commits:F1} ms per commit (avg of {commits})");
-
-            // The same Worker envelope shaped with the feature off and on: the difference is the request-path cost.
-            string source = new string('s', 100_000);
-            var ctx = Context("genexus_edit", EditArgs(), _kb, "Demo");
-            double Measure(KbHistoryRecorder? rec)
-            {
-                var previous = Program._kbHistory;
-                Program._kbHistory = rec;
-                try
-                {
-                    for (int i = 0; i < 20; i++) Program.ShapeWorkerToolResponse(new JObject { ["result"] = Receipt(source) }, ctx);
-                    var watch = Stopwatch.StartNew();
-                    for (int i = 0; i < 200; i++) Program.ShapeWorkerToolResponse(new JObject { ["result"] = Receipt(source) }, ctx);
-                    return watch.Elapsed.TotalMilliseconds / 200;
-                }
-                finally { Program._kbHistory = previous; }
-            }
-            double off = Measure(null);
-            double on = Measure(recorder);
-            _output.WriteLine($"ShapeWorkerToolResponse (100 KB receipt): off {off:F3} ms, on {on:F3} ms, added {(on - off) * 1000:F0} us per call");
-            await recorder.StopAsync(TimeSpan.Zero);
-        }
-
-        [Fact]
         public void RequestPathCostIsAnEnqueue()
         {
             var recorder = NewRecorder(git: Path.Combine(_temp, "never-started"), capacity: 4096);

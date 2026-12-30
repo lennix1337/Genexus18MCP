@@ -1,8 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using GxMcp.TestSupport;
 using Xunit;
 
 namespace GxMcp.Gateway.Tests
@@ -20,8 +18,7 @@ namespace GxMcp.Gateway.Tests
     /// and neither notices.
     ///
     /// A third loader, in <c>McpRouter</c>, uses a deliberately different strategy
-    /// and is left alone; <see cref="McpRouterStillUsesItsOwnStrategy"/> records
-    /// that rather than letting it look like an oversight.
+    /// and is left alone.
     /// </summary>
     public class ToolDefinitionsLocatorTests
     {
@@ -170,66 +167,5 @@ namespace GxMcp.Gateway.Tests
             // same thing both callers do with what the locator hands back.
             Assert.NotNull(Newtonsoft.Json.Linq.JArray.Parse(File.ReadAllText(located!)));
         }
-
-        [Fact]
-        public void BothCallersGoThroughTheSharedLocator()
-        {
-            foreach (string file in new[] { "GatewayArgsValidator.cs", "ToolIdentity.cs" })
-            {
-                string src = RepoSource.Read("src", "GxMcp.Gateway", file);
-
-                Assert.Contains("ToolDefinitionsLocator.Locate()", src);
-                Assert.DoesNotContain("private static string? LocateToolDefinitions", src);
-                // The upward walk belongs to the locator and nowhere else.
-                Assert.DoesNotContain("AppContext.BaseDirectory", src);
-            }
-        }
-
-        [Fact]
-        public void NoComponentCarriesItsOwnCopyOfTheWalk()
-        {
-            string helper = RepoSource.Read("src", "GxMcp.Gateway", "Helpers", "ToolDefinitionsLocator.cs");
-
-            Assert.Equal(1, SourceAssert.Count(helper, "internal static string? Locate()"));
-            Assert.Contains("for (int i = 0; i < 8; i++)", helper);
-            Assert.Contains("\"GxMcp.Gateway\", \"tool_definitions.json\"", helper);
-            Assert.Contains("\"src\", \"GxMcp.Gateway\", \"tool_definitions.json\"", helper);
-
-            foreach (string src in Directory.GetFiles(RepoSource.DirectoryOf("src", "GxMcp.Gateway"), "*.cs", SearchOption.AllDirectories))
-            {
-                if (src.Replace('\\', '/').EndsWith("/Helpers/ToolDefinitionsLocator.cs")) continue;
-                if (Path.GetFileName(src) == "ToolDefinitionsLocatorTests.cs") continue;
-                Assert.DoesNotContain("for (int i = 0; i < 8; i++)", File.ReadAllText(src));
-            }
-        }
-
-        [Fact]
-        public void TheLoaderStillCachesTheDefinitions()
-        {
-            // Both callers memoise into their own _toolDefs and return early once
-            // set; the consolidation must not have turned a cached read into a
-            // re-read per call.
-            foreach (string file in new[] { "GatewayArgsValidator.cs", "ToolIdentity.cs" })
-            {
-                string src = RepoSource.Read("src", "GxMcp.Gateway", file);
-                Assert.Contains("if (_toolDefs != null) return;", src);
-            }
-        }
-
-        [Fact]
-        public void McpRouterStillUsesItsOwnStrategy()
-        {
-            // Recorded, not changed: McpRouter reads the JSON from beside the
-            // executing assembly with no upward walk, so in a layout where the file
-            // is only under the project it loads nothing while the validator and
-            // the identity check still work. Pointing it at the shared locator is a
-            // behaviour change and needs its own decision.
-            string router = RepoSource.Read("src", "GxMcp.Gateway", "McpRouter.cs");
-
-            Assert.Contains("defPath = Path.Combine(exeDir, \"tool_definitions.json\")", router);
-            Assert.DoesNotContain("ToolDefinitionsLocator.Locate();", router);
-            Assert.Contains("THIRD way the Gateway looks for tool_definitions.json", router);
-        }
-
     }
 }

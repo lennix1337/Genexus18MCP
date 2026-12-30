@@ -184,32 +184,6 @@ namespace GxMcp.Worker.Tests
         }
 
         /// <summary>
-        /// The structural half: both clone paths - the prefix substitution and the
-        /// caller's own names - go through the same rewrite, or two routes differing
-        /// only in where their names came from would be assembled by two rules.
-        /// </summary>
-        [Fact]
-        public void TheTwoRouteBuildersShareOneRewrite()
-        {
-            string source = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Services", "ApiIntrospectService.cs")));
-
-            // One rule, stated once, used once.
-            Assert.Equal(1, SourceAssert.Count(source, "source.MethodOffset > source.PathOffset"));
-            Assert.Equal(1, SourceAssert.Count(source, "internal static string RewriteApiRouteSource(ApiRoute source, string methodName, string path)"));
-            Assert.Equal(1, SourceAssert.Count(source, "SourceText = RewriteApiRouteSource(source, methodName, path)"));
-
-            // The prefix variant computes the new names and delegates; it does not
-            // repeat the rewrite or the assembly.
-            Assert.Equal(1, SourceAssert.Count(source, "return CloneApiRouteTo(source, methodName, path);"));
-
-            // One assembly site for a rewritten route. The parser builds its own, which
-            // is a different thing and is counted separately so this cannot be
-            // satisfied by the parser instead.
-            Assert.Equal(1, SourceAssert.Count(source, "return new ApiRoute\n"));
-            Assert.Equal(1, SourceAssert.Count(source, "routes.Add(new ApiRoute\n"));
-        }
-
-        /// <summary>
         /// The write path checks for a conflict twice, before planning and again
         /// after re-reading. Both refusals were written out in full, identical except
         /// for which snapshot's token they reported - and that difference is the

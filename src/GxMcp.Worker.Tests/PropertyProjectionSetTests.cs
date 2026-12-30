@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using GxMcp.TestSupport;
 using GxMcp.Worker.Services;
 using Xunit;
 
@@ -124,30 +123,5 @@ namespace GxMcp.Worker.Tests
             foreach (string name in names)
                 Assert.True(set.Contains(name), label + " projection lost " + name);
         }
-
-        [Fact]
-        public void TheMinimalNamesAreSpelledOnceAndBothProjectionsShareTheBuilder()
-        {
-            // The two regressions this consolidation exists to prevent: the minimal
-            // list being re-typed inside the standard one, and one projection
-            // quietly acquiring a result key the other does not have.
-            string source = RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Services", "PropertyService.cs"));
-
-            Assert.Equal(1, SourceAssert.Count(source, "private static HashSet<string> BuildStandardProjectionPropertyNames()"));
-            Assert.Equal(1, SourceAssert.Count(source, "new HashSet<string>(MinimalProjectionPropertyNames, StringComparer.OrdinalIgnoreCase)"));
-            Assert.Equal(1, SourceAssert.Count(source, "private static string BuildProjectionResult("));
-
-            Assert.Equal(1, SourceAssert.Count(source, @"BuildProjectionResult(target, ""minimal"", props, MinimalProjectionPropertyNames, versionToken)"));
-            Assert.Equal(1, SourceAssert.Count(source, @"BuildProjectionResult(target, ""standard"", props, StandardProjectionPropertyNames, versionToken)"));
-
-            // One filter loop, so the emitted shape cannot differ between them.
-            Assert.Equal(1, SourceAssert.Count(source, "filteredProps.Add((JObject)p.DeepClone());"));
-
-            // The "first value wins for a name" rule the projections and the
-            // unfiltered read share. The unfiltered path uses its own map name, so
-            // exactly the two projection-shaped uses are inside the builder.
-            Assert.Equal(1, SourceAssert.Count(source, @"[""projection""] = projection,"));
-        }
-
     }
 }

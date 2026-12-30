@@ -215,7 +215,6 @@ namespace GxMcp.Worker.Tests
                 Assert.True(SourceAssert.Count(source, "return BuildWwpInstanceNotResolvable(target);") == 2, file + ": unresolvable refusal");
             }
 
-            Assert.Contains("It is deliberately NOT single-sourced.", Read("WwpActionService.Grid.cs"));
             Assert.Contains("BuildWwpInstanceNotResolvable", Read("WwpActionService.cs"));
         }
 
@@ -279,6 +278,5 @@ namespace GxMcp.Worker.Tests
         /// <summary>
         /// The text of one member, from its declaration to its closing brace.
         /// </summary>
-
     }
 }

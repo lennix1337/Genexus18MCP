@@ -375,11 +375,23 @@ jobs:
         shell: pwsh
         run: cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-nextest@0.9.146
+
+      # The `tds` feature replaces code only under src/udm, and a read uses it only when
+      # GXMCP_ENGINE_SQL_TRANSPORT=tds, which no test under tests/ sets. The library tests are
+      # the ones that enter it; rust-engine-tests runs the whole suite without the feature.
+      - name: Test gx-engine (tds)
+        shell: pwsh
+        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --lib --bins --locked --features tds --profile ci
+
       - name: Check gx-engine formatting
         shell: pwsh
         run: cargo fmt --manifest-path src/gx-engine/Cargo.toml --check
 
-      # The rust-engine-tests lane runs nextest, which skips doctests (gx-engine has compile_fail ones).
+      # nextest skips doctests (gx-engine has compile_fail ones).
       - name: Test gx-engine doctests
         shell: pwsh
         run: cargo test --doc --manifest-path src/gx-engine/Cargo.toml --locked
@@ -396,11 +408,11 @@ jobs:
         shell: pwsh
         run: cargo audit --file src/gx-engine/Cargo.lock
 
-  # The whole suite with and without the `tds` feature, each split in two slices. The slices of one
-  # feature set are disjoint and complete: nextest deals every listed test to exactly one of them.
+  # The whole suite without optional features, split in two slices. The slices are disjoint and
+  # complete: nextest deals every listed test to exactly one of them.
   # The run is CPU-bound on a 4-core runner, so more runners are what shortens it.
   rust-engine-tests:
-    name: rust (gx-engine tests${{ matrix.features && ', tds' }}, ${{ matrix.slice }}/2)
+    name: rust (gx-engine tests, ${{ matrix.slice }}/2)
     needs: [changes]
     if: ${{ needs.changes.outputs.run_rust_engine_tests != 'false' }}
     runs-on: windows-latest
@@ -408,7 +420,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        features: ['', 'tds']
         slice: [1, 2]
     steps:
       - name: Checkout
@@ -419,7 +430,7 @@ jobs:
         with:
           workspaces: src/gx-engine -> target
           cache-bin: false
-          key: ${{ matrix.features && 'tds' || 'default' }}
+          key: default
           save-if: ${{ matrix.slice == 1 }}
 
       # cargo test runs the ~90 test binaries one after another (~230s, two of them
@@ -447,9 +458,8 @@ jobs:
       - name: Test gx-engine
         shell: pwsh
         env:
-          FEATURES: ${{ matrix.features }}
           SLICE: ${{ matrix.slice }}/2
-        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --features "$env:FEATURES" --profile ci --partition "slice:$env:SLICE"
+        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --profile ci --partition "slice:$env:SLICE"
 
   contracts:
     name: contracts (python + docs)
@@ -560,7 +570,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'v3 execution plan validation failed.' }
           python scripts/validate-tool-contracts.py
           if ($LASTEXITCODE -ne 0) { throw 'tool contract validation failed.' }
-          python scripts/generate-operation-contract-inventory.py --check
+          # OperationInventoryClassifierParityTests runs in the dotnet lane, which every change to the
+          # classifier, that test or the published inventory selects.
+          python scripts/generate-operation-contract-inventory.py --check --skip-classifier-parity
           if ($LASTEXITCODE -ne 0) { throw 'operation contract inventory validation failed.' }
 
       # Includes test-ci-workflow-policy, install-contract, test-live-matrix and

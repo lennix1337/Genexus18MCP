@@ -285,5 +285,23 @@ namespace GxMcp.Gateway.Tests.SharedHost
     }
 
     [CollectionDefinition("SharedHostQueueProcessSmokeSerial", DisableParallelization = true)]
-    public sealed class SharedHostQueueProcessSmokeSerialCollection { }
+    public sealed class SharedHostQueueProcessSmokeSerialCollection : ICollectionFixture<SharedHostProcessImages> { }
+
+    /// <summary>
+    /// Runs every executable of these tests once before the first of them. The first start of an
+    /// image on a machine takes from 1 to 10 s (image read, antivirus scan) and the next ones 0.5 s;
+    /// without this the test that happens to run first pays for it in its own time budget.
+    /// </summary>
+    public sealed class SharedHostProcessImages : IAsyncLifetime
+    {
+        public async Task InitializeAsync()
+        {
+            using var harness = SharedHostProcessHarness.TryCreate();
+            if (harness == null) return;
+            var client = await harness.StartClientAsync();
+            await client.OpenOrThrowAsync(harness.CreateKbDirectory());
+        }
+
+        public Task DisposeAsync() => Task.CompletedTask;
+    }
 }

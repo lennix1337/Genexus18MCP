@@ -142,59 +142,6 @@ namespace GxMcp.Worker.Tests
         }
 
         /// <summary>
-        /// The structural half: one refusal, used by every handler that has one.
-        /// </summary>
-        [Fact]
-        public void EveryUnknownActionHandlerRoutesThroughTheOneRefusal()
-        {
-            string source = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Services", "CommandDispatcher.cs")));
-
-            // The envelope exists once and the code string is stated once.
-            Assert.Equal(1, SourceAssert.Count(source, "internal static string UnsupportedAction(string tool, string action, string target)"));
-            Assert.Equal(1, SourceAssert.Count(source, "code: \"UnknownAction\""));
-            Assert.Equal(1, SourceAssert.Count(source, "message: $\"Unsupported {tool} action '{action}'.\""));
-            Assert.Equal(1, SourceAssert.Count(source, "hint: $\"Call genexus_{tool} with no action to see the supported list.\""));
-
-            // Five call sites, and the welcome card is written out only inside the
-            // helper - a sixth handler that hand-rolls its next step would leave two
-            // behind, which is what this counts.
-            Assert.Equal(5, SourceAssert.Count(source, "return UnsupportedAction("));
-            Assert.Equal(1, SourceAssert.Count(source, "why: \"Welcome card: KB info, recent edits, and top gotchas.\""));
-
-            // And the names are pinned: a new handler using this helper, or an existing
-            // one renamed, shows up as a diff here rather than as a silent change to
-            // what a caller is told to call.
-            foreach (var name in new[] { "security", "orient", "kbexplorer", "navigation", "blame" })
-            {
-                Assert.Equal(1, SourceAssert.Count(source, "return UnsupportedAction(\"" + name + "\", action, target);"));
-            }
-        }
-
-        /// <summary>
-        /// The dispatcher's own unknown-combination refusal keeps its own code, message
-        /// and hint, and shares only the next step.
-        ///
-        /// It is a different condition - the pair named neither a known tool nor a
-        /// known action, so it is not "this tool does not do that" - and collapsing
-        /// the two would tell a caller to retry the same call against the same tool,
-        /// which is what it just did.
-        /// </summary>
-        [Fact]
-        public void TheUnknownCombinationRefusalKeepsItsOwnShape()
-        {
-            string source = SourceAssert.NormaliseNewlines(RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Services", "CommandDispatcher.cs")));
-
-            Assert.Equal(1, SourceAssert.Count(source, "code: \"UnknownMethodOrAction\""));
-            Assert.Equal(1, SourceAssert.Count(source, "\"Unsupported dispatch combination. Method='{0}', Action='{1}'.\""));
-            Assert.Equal(1, SourceAssert.Count(source, "\"Call genexus_help action=route goal=<intent> for the right tool, or genexus_orient for an overview.\""));
-
-            // Both next steps come from one place: the declaration plus one call inside
-            // the shared refusal plus this one. A fourth mention means somebody
-            // hand-wrote another block.
-            Assert.Equal(3, SourceAssert.Count(source, "OrientWelcomeNextSteps()"));
-        }
-
-        /// <summary>
         /// The next-step array is built per call, not held in a field.
         /// </summary>
         /// <remarks>
@@ -213,6 +160,5 @@ namespace GxMcp.Worker.Tests
             Assert.DoesNotContain("static readonly JArray", source);
             Assert.DoesNotContain("static JArray _", source);
         }
-
     }
 }

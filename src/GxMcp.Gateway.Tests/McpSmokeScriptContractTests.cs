@@ -24,15 +24,16 @@ namespace GxMcp.Gateway.Tests
     /// Worker test suite.
     /// </summary>
     [Trait("Category", "ProcessSmoke")]
-    public class McpSmokeScriptContractTests
+    public class McpSmokeScriptContractTests : IAsyncLifetime
     {
-        private readonly Xunit.Abstractions.ITestOutputHelper _output;
-
-        public McpSmokeScriptContractTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
+        private readonly string _workDir = Path.Combine(Path.GetTempPath(), "gxmcp-smoketest-" + Guid.NewGuid().ToString("N")[..8]);
+        private Process? _gateway;
+        private StringBuilder _gatewayOutput = new StringBuilder();
+        private StringBuilder _gatewayError = new StringBuilder();
+        private int _port;
 
         private static bool IsWindows =>
             OperatingSystem.IsWindows();
-
 
         private static string FindRepoRoot()
         {
@@ -49,22 +50,16 @@ namespace GxMcp.Gateway.Tests
             return string.Empty;
         }
 
-        [Fact]
-        public async System.Threading.Tasks.Task McpSmokeScript_Succeeds_AgainstLiveGateway()
+        /// <summary>
+        /// Starts the just-built gateway before the test. The first start of the executable on a
+        /// machine takes from 1 to 10 s (image read, antivirus scan), which is not time the smoke
+        /// script spends, so it stays out of the test's duration and has its own 30 s limit.
+        /// </summary>
+        public async System.Threading.Tasks.Task InitializeAsync()
         {
-            if (!IsWindows)
-            {
-                // mcp_smoke.ps1 requires PowerShell (Windows). Skip on other platforms.
-                return;
-            }
+            // mcp_smoke.ps1 requires PowerShell (Windows).
             string repoRoot = FindRepoRoot();
-            if (string.IsNullOrEmpty(repoRoot))
-            {
-                return; // Repo root not found from test assembly.
-            }
-
-            string script = Path.Combine(repoRoot, "scripts", "mcp_smoke.ps1");
-            Assert.True(File.Exists(script), $"mcp_smoke.ps1 not found at {script}");
+            if (!IsWindows || string.IsNullOrEmpty(repoRoot)) return;
 
             string gatewayExe = FindGatewayExe(repoRoot);
             Assert.True(File.Exists(gatewayExe),
@@ -72,9 +67,9 @@ namespace GxMcp.Gateway.Tests
                 "run 'dotnet build src/GxMcp.Gateway/GxMcp.Gateway.csproj' first.\n" +
                 "Searched:\n" + gatewayExeCandidates(repoRoot));
 
-            // Launch the just-built gateway with an ephemeral port and a scratch config
-            // so the test never touches the user's running instance or KB. The config
-            // mirrors what doctor's smoke targets: HTTP-only loopback, no stdio.
+            // Launch it with an ephemeral port and a scratch config so the test never touches
+            // the user's running instance or KB. The config mirrors what doctor's smoke targets:
+            // HTTP-only loopback, no stdio.
             // A port can be claimed between GetFreePort and gateway startup on a busy
             // CI runner. Retry only that bounded infrastructure race; protocol failures
             // still fail immediately and retain the full smoke-script assertions.
@@ -83,15 +78,9 @@ namespace GxMcp.Gateway.Tests
             for (int startupAttempt = 1; startupAttempt <= maxStartupAttempts; startupAttempt++)
             {
                 int port = GetFreePort();
-                string workDir = Path.Combine(Path.GetTempPath(), "gxmcp-smoketest-" + Guid.NewGuid().ToString("N")[..8]);
-                Directory.CreateDirectory(workDir);
-                Process? proc = null;
-                var gatewayOutput = new StringBuilder();
-                var gatewayError = new StringBuilder();
-                try
-                {
-                    string configPath = Path.Combine(workDir, "gateway.smoke.json");
-                    File.WriteAllText(configPath, $@"
+                Directory.CreateDirectory(_workDir);
+                string configPath = Path.Combine(_workDir, "gateway.smoke.json");
+                File.WriteAllText(configPath, $@"
 {{
   ""Server"": {{
     ""HttpPort"": {port},
@@ -102,116 +91,61 @@ namespace GxMcp.Gateway.Tests
 }}
 ");
 
-                    proc = new Process
+                var gatewayOutput = new StringBuilder();
+                var gatewayError = new StringBuilder();
+                var proc = new Process
+                {
+                    StartInfo = new ProcessStartInfo
                     {
-                        StartInfo = new ProcessStartInfo
-                        {
-                            FileName = gatewayExe,
-                            Arguments = string.Empty,
-                            UseShellExecute = false,
-                            CreateNoWindow = true,
-                            RedirectStandardOutput = true,
-                            RedirectStandardError = true,
-                            WorkingDirectory = Path.GetDirectoryName(gatewayExe)!,
-                        }
-                    };
-                    proc.StartInfo.EnvironmentVariables["GX_CONFIG_PATH"] = configPath;
-                    // Drain output so a chatty gateway can't block on a full pipe and keep
-                    // it for diagnostics if startup fails.
-                    proc.OutputDataReceived += (_, e) =>
-                    {
-                        if (e.Data != null)
-                        {
-                            lock (gatewayOutput) gatewayOutput.AppendLine(e.Data);
-                        }
-                    };
-                    proc.ErrorDataReceived += (_, e) =>
-                    {
-                        if (e.Data != null)
-                        {
-                            lock (gatewayError) gatewayError.AppendLine(e.Data);
-                        }
-                    };
-                    bool started;
-                    var phase = Stopwatch.StartNew();
-                    try
-                    {
-                        started = proc.Start();
-                    }
-                    catch (Exception ex)
-                    {
-                        startupFailures.Add($"tentativa {startupAttempt}/{maxStartupAttempts}, porta {port}: " +
-                            $"falha ao iniciar ({ex.GetType().Name}: {ex.Message})");
-                        continue;
-                    }
-                    Assert.True(started);
-                    proc.BeginOutputReadLine();
-                    proc.BeginErrorReadLine();
-
-                    // Wait until the HTTP listener answers (gateway startup + lease check).
-                    bool listening = await WaitForHttpAsync(port, timeoutSeconds: 30);
-                    if (!listening)
-                    {
-                        string exitCode = proc.HasExited ? proc.ExitCode.ToString() : "em execução";
-                        startupFailures.Add(
-                            $"tentativa {startupAttempt}/{maxStartupAttempts}, porta {port}: " +
-                            $"não respondeu em 30s (exitCode={exitCode}, stdout={gatewayOutput}, stderr={gatewayError})");
-                        continue;
-                    }
-
-                    // Phase timings reach the TRX StdOut, which assert-test-durations.ps1 prints
-                    // when this test breaks the CI time budget: they say whether the gateway
-                    // cold start or the PowerShell script ate the time.
-                    long gatewayReadyMs = phase.ElapsedMilliseconds;
-                    _output.WriteLine($"gateway listening after {gatewayReadyMs} ms (attempt {startupAttempt})");
-
-                    // THE CONTRACT: run the actual smoke script unmodified. If anyone
-                    // tightens gateway header validation without updating the script —
-                    // or loosens the script below the gateway's requirements — this fails.
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = McpSmokeDiagnostics.PowerShellExecutable,
-                        Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -BaseUrl \"http://127.0.0.1:{port}/mcp\"",
+                        FileName = gatewayExe,
+                        Arguments = string.Empty,
                         UseShellExecute = false,
                         CreateNoWindow = true,
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,
-                        WorkingDirectory = repoRoot,
-                    };
-                    using var smoke = Process.Start(psi)!;
-                    bool smokeExited = smoke.WaitForExit(120_000);
-                    if (!smokeExited)
-                    {
-                        try { smoke.Kill(entireProcessTree: true); } catch { /* best effort */ }
-                        smoke.WaitForExit(5_000);
+                        WorkingDirectory = Path.GetDirectoryName(gatewayExe)!,
                     }
-                    string stdout = smoke.StandardOutput.ReadToEnd();
-                    string stderr = smoke.StandardError.ReadToEnd();
-                    _output.WriteLine($"smoke script finished {phase.ElapsedMilliseconds - gatewayReadyMs} ms after the gateway was ready");
-
-                    Assert.True(smokeExited && smoke.ExitCode == 0,
-                        "mcp_smoke.ps1 FAILED against a healthy gateway — first-party diagnostic " +
-                        "script has drifted from the gateway's protocol contract.\n" +
-                        $"smokeExited={smokeExited}, smokeExitCode={(smokeExited ? smoke.ExitCode.ToString() : "unknown")}\n" +
-                        "--- smoke host ---\n" + McpSmokeDiagnostics.GetPowerShellDiagnostics() + "\n" +
-                        "--- stdout ---\n" + stdout + "\n--- stderr ---\n" + stderr + "\n" +
-                        McpSmokeDiagnostics.BuildGatewayDiagnostics(proc, gatewayOutput, gatewayError));
-                    Assert.Contains("[SMOKE] PASS", stdout);
-                    return;
-                }
-                finally
+                };
+                proc.StartInfo.EnvironmentVariables["GX_CONFIG_PATH"] = configPath;
+                // Drain output so a chatty gateway can't block on a full pipe and keep
+                // it for diagnostics if startup fails.
+                proc.OutputDataReceived += (_, e) =>
                 {
-                    if (proc != null)
+                    if (e.Data != null)
                     {
-                        try
-                        {
-                            if (!proc.HasExited) proc.Kill(entireProcessTree: true);
-                        }
-                        catch { /* best-effort cleanup */ }
-                        proc.Dispose();
+                        lock (gatewayOutput) gatewayOutput.AppendLine(e.Data);
                     }
-                    try { Directory.Delete(workDir, recursive: true); } catch { /* best-effort cleanup */ }
+                };
+                proc.ErrorDataReceived += (_, e) =>
+                {
+                    if (e.Data != null)
+                    {
+                        lock (gatewayError) gatewayError.AppendLine(e.Data);
+                    }
+                };
+                try
+                {
+                    Assert.True(proc.Start());
                 }
+                catch (System.ComponentModel.Win32Exception ex)
+                {
+                    startupFailures.Add($"tentativa {startupAttempt}/{maxStartupAttempts}, porta {port}: " +
+                        $"falha ao iniciar ({ex.GetType().Name}: {ex.Message})");
+                    proc.Dispose();
+                    continue;
+                }
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+                (_gateway, _gatewayOutput, _gatewayError, _port) = (proc, gatewayOutput, gatewayError, port);
+
+                // Wait until the HTTP listener answers (gateway startup + lease check).
+                if (await WaitForHttpAsync(port, timeoutSeconds: 30)) return;
+
+                string exitCode = proc.HasExited ? proc.ExitCode.ToString() : "em execução";
+                startupFailures.Add(
+                    $"tentativa {startupAttempt}/{maxStartupAttempts}, porta {port}: " +
+                    $"não respondeu em 30s (exitCode={exitCode}, stdout={gatewayOutput}, stderr={gatewayError})");
+                StopGateway();
             }
 
             Assert.Fail(
@@ -219,6 +153,66 @@ namespace GxMcp.Gateway.Tests
                 string.Join("\n", startupFailures));
         }
 
+        public System.Threading.Tasks.Task DisposeAsync()
+        {
+            StopGateway();
+            try { Directory.Delete(_workDir, recursive: true); } catch { /* best-effort cleanup */ }
+            return System.Threading.Tasks.Task.CompletedTask;
+        }
+
+        private void StopGateway()
+        {
+            if (_gateway == null) return;
+            try
+            {
+                if (!_gateway.HasExited) _gateway.Kill(entireProcessTree: true);
+            }
+            catch { /* best-effort cleanup */ }
+            _gateway.Dispose();
+            _gateway = null;
+        }
+
+        [Fact]
+        public void McpSmokeScript_Succeeds_AgainstLiveGateway()
+        {
+            if (_gateway == null) return; // Not Windows, or repo root not found from test assembly.
+
+            string repoRoot = FindRepoRoot();
+            string script = Path.Combine(repoRoot, "scripts", "mcp_smoke.ps1");
+            Assert.True(File.Exists(script), $"mcp_smoke.ps1 not found at {script}");
+
+            // THE CONTRACT: run the actual smoke script unmodified. If anyone
+            // tightens gateway header validation without updating the script —
+            // or loosens the script below the gateway's requirements — this fails.
+            var psi = new ProcessStartInfo
+            {
+                FileName = McpSmokeDiagnostics.PowerShellExecutable,
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -BaseUrl \"http://127.0.0.1:{_port}/mcp\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                WorkingDirectory = repoRoot,
+            };
+            using var smoke = Process.Start(psi)!;
+            bool smokeExited = smoke.WaitForExit(120_000);
+            if (!smokeExited)
+            {
+                try { smoke.Kill(entireProcessTree: true); } catch { /* best effort */ }
+                smoke.WaitForExit(5_000);
+            }
+            string stdout = smoke.StandardOutput.ReadToEnd();
+            string stderr = smoke.StandardError.ReadToEnd();
+
+            Assert.True(smokeExited && smoke.ExitCode == 0,
+                "mcp_smoke.ps1 FAILED against a healthy gateway — first-party diagnostic " +
+                "script has drifted from the gateway's protocol contract.\n" +
+                $"smokeExited={smokeExited}, smokeExitCode={(smokeExited ? smoke.ExitCode.ToString() : "unknown")}\n" +
+                "--- smoke host ---\n" + McpSmokeDiagnostics.GetPowerShellDiagnostics() + "\n" +
+                "--- stdout ---\n" + stdout + "\n--- stderr ---\n" + stderr + "\n" +
+                McpSmokeDiagnostics.BuildGatewayDiagnostics(_gateway, _gatewayOutput, _gatewayError));
+            Assert.Contains("[SMOKE] PASS", stdout);
+        }
 
         private static int GetFreePort()
         {

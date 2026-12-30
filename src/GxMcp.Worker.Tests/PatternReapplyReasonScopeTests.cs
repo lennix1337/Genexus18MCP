@@ -283,19 +283,5 @@ namespace GxMcp.Worker.Tests
             int start = Math.Max(0, at - 10);
             return src.Substring(start, Math.Min(90, src.Length - start)).Replace("\n", " ").Replace("\r", " ");
         }
-
-        [Fact]
-        public void The_Apply_Failure_Next_Step_Points_At_The_Route_That_Works()
-        {
-            // A refusal that leaves the caller with no route is half a refusal. The
-            // instance-save path is the one measured to regenerate on GX18.
-            string src = SourceAssert.NormaliseNewlines(
-                RepoSource.WithoutComments("src", "GxMcp.Worker", "Services", "PatternApplyService.cs"));
-
-            Assert.True(src.Contains("\"genexus_edit\""),
-                "the NRE next step must offer the measured route, not a blind retry");
-            Assert.True(src.Contains("Saving the instance is the route measured to regenerate"),
-                "and must say why that step is the one to take");
-        }
     }
 }

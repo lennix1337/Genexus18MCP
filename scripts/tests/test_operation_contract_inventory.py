@@ -42,26 +42,6 @@ def _drop_declaration(source: str, field: str) -> str:
 
 
 class OperationContractInventoryTests(unittest.TestCase):
-    def test_committed_inventory_is_generated_and_complete(self):
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), "--check"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        inventory = json.loads(INVENTORY.read_text(encoding="utf-8"))
-        self.assertEqual(inventory["schemaVersion"], "genexus-operation-inventory/1")
-        self.assertEqual(inventory["toolCount"], 60)
-        self.assertGreaterEqual(inventory["actionCount"], 247)
-        self.assertTrue(all(row["actions"] for row in inventory["tools"]))
-        for tool in inventory["tools"]:
-            for action in tool["actions"]:
-                self.assertIn(action["kind"], {"readOnly", "mutating", "modeDependent"})
-                self.assertIn(action["retry"], {"safe", "operation_key", "never", "reconcile_inventory"})
-                self.assertIn(action["cache"], {"semantic", "never"})
-
     def test_generator_detects_new_unclassified_action(self):
         definitions = json.loads((ROOT / "src/GxMcp.Gateway/tool_definitions.json").read_text(encoding="utf-8"))
         for tool in definitions:

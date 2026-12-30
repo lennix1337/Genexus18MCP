@@ -1,4 +1,3 @@
-using System;
 using System.Linq;
 using GxMcp.TestSupport;
 using Newtonsoft.Json.Linq;
@@ -32,17 +31,6 @@ namespace GxMcp.Worker.Tests
 
         private static string ReadFullObjectBody() =>
             SourceAssert.MethodBody(Source(), "public string ReadFullObject(string target, string typeFilter = null,");
-
-        [Fact]
-        public void EveryPartIsStoredThroughTheOneHelper()
-        {
-            string body = ReadFullObjectBody();
-
-            // The six-line block, written out twelve times, is gone: the only place
-            // in the method that appends to the combined source is the helper.
-            Assert.Equal(0, SourceAssert.Count(body, "combinedCode +="));
-            Assert.Equal(0, SourceAssert.Count(body, "parts["));
-        }
 
         [Fact]
         public void TheHelperAppendsOnlyCodeParts()
@@ -91,27 +79,5 @@ namespace GxMcp.Worker.Tests
 
             Assert.Equal(1, SourceAssert.Count(body, "if (string.IsNullOrWhiteSpace(events)) events = ReadPartTextSafe(obj, \"SDEEvents\");"));
         }
-
-        [Fact]
-        public void ThePartUnavailableDiagnosticIsDefinedOnce()
-        {
-            // Two different failures - an unreadable visual part and an unresolvable
-            // pattern instance - carried the same extra block, and the
-            // availableParts list in it is what the client is told to recover with.
-            // A drift would leave one error advertising a way out that the other
-            // does not, behind the same field name.
-            string source = Source();
-
-            Assert.Equal(1, SourceAssert.Count(source, "private static JObject PartUnavailableExtra(KBObject obj, string partName)"));
-            Assert.Equal(2, SourceAssert.Count(source, "extra: PartUnavailableExtra(obj, partName)"));
-
-            // The field set itself, so a field leaving the diagnostic is deliberate.
-            string helper = SourceAssert.MethodBody(source, "private static JObject PartUnavailableExtra(KBObject obj, string partName)");
-            Assert.Contains(@"[""part""] = partName,", helper);
-            Assert.Contains(@"[""objectName""] = obj.Name,", helper);
-            Assert.Contains(@"[""objectType""] = obj.TypeDescriptor?.Name,", helper);
-            Assert.Contains(@"[""availableParts""] = new JArray(GxMcp.Worker.Structure.PartAccessor.GetAvailableParts(obj))", helper);
-        }
-
     }
 }

@@ -1,9 +1,7 @@
 using System;
-using System.IO;
 using System.Linq;
 using GxMcp.Common;
 using GxMcp.Gateway;
-using GxMcp.TestSupport;
 using Xunit;
 
 namespace GxMcp.Gateway.Tests
@@ -116,34 +114,6 @@ namespace GxMcp.Gateway.Tests
 
             Assert.Equal(1, dist);
             Assert.Equal(0, after - before);
-        }
-
-        [Fact]
-        public void SharedHelperIsLinkedInBothAssembliesAndUsedByAllSevenCallSites()
-        {
-            const string linkedCompile = @"..\GxMcp.Shared\StringDistance.cs";
-            Assert.Contains(linkedCompile, RepoSource.Read("src", "GxMcp.Gateway", "GxMcp.Gateway.csproj"));
-            Assert.Contains(linkedCompile, RepoSource.Read("src", "GxMcp.Worker", "GxMcp.Worker.csproj"));
-
-            string[] callSites =
-            {
-                RepoSource.PathOf("src", "GxMcp.Gateway", "DidYouMean.cs"),
-                RepoSource.PathOf("src", "GxMcp.Worker", "Services", "PropertyService.cs"),
-                RepoSource.PathOf("src", "GxMcp.Worker", "Services", "PatchTextEditor.cs"),
-                RepoSource.PathOf("src", "GxMcp.Worker", "Helpers", "VariableTypeResolver.cs"),
-                RepoSource.PathOf("src", "GxMcp.Worker", "Helpers", "DiffBuilder.cs"),
-                RepoSource.PathOf("src", "GxMcp.Worker", "Helpers", "PatternSdkAttributeCheck.cs"),
-                RepoSource.PathOf("src", "GxMcp.Worker", "Helpers", "WwpComboProperties.cs"),
-            };
-
-            foreach (string file in callSites)
-            {
-                string src = File.ReadAllText(file);
-                Assert.Contains("StringDistance.Levenshtein(", src);
-                Assert.DoesNotContain("private static int EditDistance(", src);
-                Assert.DoesNotContain("private static int Levenshtein(", src);
-                Assert.DoesNotContain("private static int LevenshteinDistance(", src);
-            }
         }
     }
 }

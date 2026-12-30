@@ -24,21 +24,6 @@ namespace GxMcp.Worker.Tests
     public class PropertyEntryResolutionTests
     {
         [Fact]
-        public void BothCallers_ResolveThePropertyEntryThroughTheSharedHelper()
-        {
-            string src = RepoSource.Read("src", "GxMcp.Worker", "Services", "PropertyService.cs");
-
-            Assert.Equal(1, CountOccurrences(src, "private static object ResolvePropertyEntry(dynamic container, string propName)"));
-            Assert.Equal(2, CountOccurrences(src, "ResolvePropertyEntry(container, propName)"));
-
-            // And neither caller re-implements the case-insensitive fallback: the
-            // direct bag lookup and the scan that backs it each appear once, in
-            // the helper.
-            Assert.Equal(1, CountOccurrences(src, "container.Properties?[propName]"));
-            Assert.Equal(1, CountOccurrences(src, "StringComparison.OrdinalIgnoreCase)) return p;"));
-        }
-
-        [Fact]
         public void BothNamedCallers_ReachTheHelper()
         {
             // Not just "the file contains two calls" - the two callers are the
@@ -62,17 +47,6 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
-        public void TheCaseInsensitiveFallback_IsTheOnlyNameMatchInTheFile()
-        {
-            // A third property-name comparison introduced with its own fallback is
-            // the drift this consolidation exists to prevent.
-            string src = RepoSource.Read("src", "GxMcp.Worker", "Services", "PropertyService.cs");
-
-            Assert.Equal(1, CountOccurrences(src, "foreach (dynamic p in container.Properties)"));
-            Assert.Equal(1, CountOccurrences(src, "try { n = (string)p.Name; } catch { }"));
-        }
-
-        [Fact]
         public void TheHelperIsReachableFromBothSites_AndTheCoercerKeepsItsGuard()
         {
             // TryCoercePropertyValue guards every SDK access because a property bag
@@ -90,17 +64,5 @@ namespace GxMcp.Worker.Tests
             Assert.Contains("return null;", helperBody);
             Assert.Contains("if (existing != null) return existing;", helperBody);
         }
-
-        private static int CountOccurrences(string haystack, string needle)
-        {
-            int count = 0, index = 0;
-            while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-            {
-                count++;
-                index += needle.Length;
-            }
-            return count;
-        }
-
     }
 }

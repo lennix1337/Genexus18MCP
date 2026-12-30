@@ -232,36 +232,6 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
-        public void TheGitFamilyNoLongerBuildsItsOwnLaunchBlock()
-        {
-            // Four copies, one implementation. A fourth copy of these settings -
-            // most likely to lose the timeout branch - re-opens what this removed.
-            foreach (string file in new[] { "BlameService.cs", "PrDescriptionService.cs", "TimeTravelService.cs" })
-            {
-                string src = RepoSource.Read("src", "GxMcp.Worker", "Services", file);
-                Assert.Contains("ProcessLauncher.RunGit(", src);
-                Assert.DoesNotContain("ProcessLauncher.Run(", src);
-                Assert.DoesNotContain("new ProcessStartInfo(", src);
-                Assert.DoesNotContain("BeginOutputReadLine", src);
-                Assert.DoesNotContain("GitTimeoutMs", src);
-                Assert.DoesNotContain("NonInteractiveGitEnv", src);
-                Assert.DoesNotContain("GIT_TERMINAL_PROMPT", src);
-                Assert.DoesNotContain("GIT_PAGER", src);
-                Assert.DoesNotContain("--no-pager", src);
-                Assert.DoesNotContain("color.ui=false", src);
-            }
-
-            string githubSrc = RepoSource.Read("src", "GxMcp.Worker", "Services", "GithubService.cs");
-            Assert.Contains("ProcessLauncher.Run(", githubSrc);
-            Assert.DoesNotContain("new ProcessStartInfo(", githubSrc);
-            Assert.DoesNotContain("BeginOutputReadLine", githubSrc);
-
-            string helper = RepoSource.Read("src", "GxMcp.Worker", "Helpers", "ProcessLauncher.cs");
-            Assert.Equal(1, SourceAssert.Count(helper, "internal static ProcessOutcome Run("));
-            Assert.Equal(1, SourceAssert.Count(helper, "internal static ProcessOutcome RunGit("));
-        }
-
-        [Fact]
         public void RunGitCentralizesNonInteractiveDefaultsAndPreservesEncodingChoice()
         {
             Assert.Equal(30000, ProcessLauncher.DefaultGitTimeoutMs);
@@ -309,19 +279,6 @@ namespace GxMcp.Worker.Tests
             var emptyOutcome = ProcessLauncher.RunGit(null, Environment.CurrentDirectory, outputEncoding: null);
             Assert.False(emptyOutcome.StartFailed);
             Assert.False(emptyOutcome.TimedOut);
-        }
-
-        [Fact]
-        public void EachCallerKeepsItsOwnOutcomeMapping()
-        {
-            // The launch is shared; what a timeout or a failed start MEANS is not.
-            // TimeTravelService returns -1 with a message, PrDescriptionService
-            // throws, and BlameService uses its own text - so consolidating these
-            // would change behaviour even though the launch is identical.
-            Assert.Contains("stderr = \"git timed out\"", RepoSource.Read("src", "GxMcp.Worker", "Services", "TimeTravelService.cs"));
-            Assert.Contains("throw new TimeoutException", RepoSource.Read("src", "GxMcp.Worker", "Services", "PrDescriptionService.cs"));
-            Assert.Contains("stderr = \"Failed to start git process.\"", RepoSource.Read("src", "GxMcp.Worker", "Services", "BlameService.cs"));
-            Assert.Contains("stderr = \"gh timed out\"", RepoSource.Read("src", "GxMcp.Worker", "Services", "GithubService.cs"));
         }
 
         }

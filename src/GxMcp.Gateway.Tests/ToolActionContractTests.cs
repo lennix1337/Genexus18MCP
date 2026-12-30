@@ -128,6 +128,37 @@ namespace GxMcp.Gateway.Tests
             }
         }
 
+        // A client branches on the error codes the help names, so each one must exist in the product.
+        [Fact]
+        public void HelpNamesOnlyErrorCodesTheProductHas()
+        {
+            var errorCode = new Regex(
+                @"\b[A-Z][a-z]+[A-Za-z]*(?:Failed|Unsupported|NotFound|NotPersisted|NotSupported|NotObserved|Conflict|Mismatch|Unavailable|Unverified|Ambiguous|Duplicate|Required|Refused|Unsafe|Disabled|Invalid|Busy|Interrupted|TimedOut)\b",
+                RegexOptions.CultureInvariant);
+            var named = ToolHelpCatalog.KnownTools
+                .SelectMany(tool => errorCode.Matches(ToolHelpCatalog.Get(tool, null)!).Select(match => match.Value))
+                .ToHashSet(StringComparer.Ordinal);
+            Assert.True(named.Count > 80, "only " + named.Count + " error codes were found in the help");
+
+            string source = Path.Combine(Path.GetDirectoryName(FindUp("Genexus18MCP.sln"))!, "src");
+            var unknown = new HashSet<string>(named, StringComparer.Ordinal);
+            foreach (string file in new[] { "GxMcp.Gateway", "GxMcp.Worker", "GxMcp.Shared", "gxwire" }
+                .SelectMany(project => Directory.EnumerateFiles(Path.Combine(source, project), "*.*", SearchOption.AllDirectories))
+                .Where(file => (file.EndsWith(".cs", StringComparison.Ordinal) || file.EndsWith(".rs", StringComparison.Ordinal))
+                    && Path.GetFileName(file) != "ToolHelpCatalog.cs"
+                    && !file.Split(Path.DirectorySeparatorChar).Any(part => part is "obj" or "bin" or "target")))
+            {
+                if (unknown.Count == 0) break;
+                string text = File.ReadAllText(file);
+                // The code itself is a string literal or an enum member; a message that mentions it does not count.
+                unknown.RemoveWhere(code => text.Contains("\"" + code + "\"", StringComparison.Ordinal)
+                    || (text.Contains(code, StringComparison.Ordinal)
+                        && Regex.IsMatch(text, @"(?m)^\s*" + code + @"\s*,?\s*$", RegexOptions.CultureInvariant)));
+            }
+            Assert.True(unknown.Count == 0, "the help names error codes no product source has: "
+                + string.Join(", ", unknown.OrderBy(code => code, StringComparer.Ordinal)));
+        }
+
         [Fact]
         public void HelpDoesNotDocumentActionsMissingFromSchema()
         {

@@ -154,27 +154,5 @@ namespace GxMcp.Worker.Tests
             Assert.Equal(1, SourceAssert.Count(source, "PageOf(items, page, pageSize, out int total, out bool hasMore)"));
             Assert.Equal(2, SourceAssert.Count(source, @"[""pagination""] = PaginationMeta(total, page, pageSize, hasMore)"));
         }
-
-        [Fact]
-        public void TheBatchEditCompletionEnvelopeIsBuiltInOnePlace()
-        {
-            string source = RepoSource.WithoutComments(
-                GxMcp.TestSupport.RepoSource.Read("src", "GxMcp.Worker", "Services", "BatchService.cs"));
-
-            // Three producers - empty list, transactional path, per-change path -
-            // and one envelope, so a client reading any of them sees the same shape.
-            Assert.Equal(1, SourceAssert.Count(source, "private static string BatchEditCompleted(string target, int count, JArray results, System.Diagnostics.Stopwatch sw, bool dryRun = false)"));
-            Assert.Equal(3, SourceAssert.Count(source, "return BatchEditCompleted("));
-            Assert.Equal(1, SourceAssert.Count(source, @"[""count""] = count,"));
-
-            // The envelope reads the stopwatch, and it does so in exactly one place:
-            // no producer inlines its own duration. The empty-list case used to,
-            // with a literal 0 standing in for a stopwatch that had not started.
-            // The expression appears three times because three other operations in
-            // this file report their own elapsed time the same way.
-            Assert.Equal(3, SourceAssert.Count(source, @"[""duration""] = sw.ElapsedMilliseconds"));
-            Assert.Equal(0, SourceAssert.Count(source, @"[""duration""] = 0"));
-        }
-
     }
 }

@@ -138,6 +138,8 @@ public sealed class MutationJournalRepairTests : IDisposable
     public void LockTimeoutIsRetryableAndRefreshClearsOnlyBusy()
     {
         var registry = new MutationRecoveryRegistry(Journal);
+        Assert.Equal(2000, registry.LeaseBudgetMs);
+        registry.LeaseBudgetMs = 50;
         registry.RequireRead("kb", "Object", "Source", "op");
         using (var blocker = new FileStream(Journal + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {

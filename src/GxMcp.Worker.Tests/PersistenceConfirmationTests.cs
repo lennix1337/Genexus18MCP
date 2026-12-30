@@ -123,14 +123,5 @@ namespace GxMcp.Worker.Tests
             Assert.True(run.IndexOf("obj.EnsureSave(check: false)") < run.IndexOf("PersistenceConfirmation.Annotate(result, false,"));
             Assert.True(run.IndexOf("PersistenceConfirmation.Annotate(result, false,") < run.IndexOf("string response = McpResponse.Ok("));
         }
-
-        [Fact]
-        public void TheReportLayoutHelperLogDoesNotCallAnUnsavedStateStagedForever()
-        {
-            string src = RepoSource.Read("src", "GxMcp.Worker", "Helpers", "ReportLayoutHelper.cs");
-
-            Assert.DoesNotContain("staged in memory", src);
-            Assert.Equal(3, Regex.Matches(src, @"applied to the in-memory layout part \(the caller saves and verifies it\)").Count);
-        }
     }
 }

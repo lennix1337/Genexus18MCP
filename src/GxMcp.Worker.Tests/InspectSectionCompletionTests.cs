@@ -146,7 +146,7 @@ namespace GxMcp.Worker.Tests
             string source = GxMcp.TestSupport.RepoSource.WithoutComments(
                 "src", "GxMcp.Worker", "Services", "AnalyzeService.cs");
 
-            int captures = source.Split(new[] { "capture.Capture(\"" }, StringSplitOptions.None).Length - 1;
+            int captures = source.Split(new[] { "capture.Capture(" }, StringSplitOptions.None).Length - 1;
             int named = source.Split(new[] { "capture.Capture(\"" }, StringSplitOptions.None).Length - 1;
             Assert.Equal(captures, named);
 

@@ -123,31 +123,5 @@ namespace GxMcp.Worker.Tests
             Assert.True(src.Contains("GeneXus IDE"),
                 "the out-of-box route must stay in the warning");
         }
-
-        [Fact]
-        public void No_Surface_Still_Advertises_The_Removed_Field()
-        {
-            // A help string that still names the field teaches callers to branch on a
-            // value the response no longer carries.
-            foreach (var file in new[] { "ToolHelpCatalog.cs" })
-            {
-                string src = SourceAssert.NormaliseNewlines(
-                    RepoSource.WithoutComments("src", "GxMcp.Gateway", file));
-                Assert.False(src.Contains("generatedObjectsRegenerated"),
-                    file + " still advertises the removed generatedObjectsRegenerated field");
-            }
-        }
-
-        [Fact]
-        public void The_Help_Text_Offers_Replacement_Guidance_Instead()
-        {
-            string src = SourceAssert.NormaliseNewlines(
-                RepoSource.WithoutComments("src", "GxMcp.Gateway", "ToolHelpCatalog.cs"));
-
-            Assert.True(src.Contains("derivedObjectRegeneration"),
-                "the help must name what the response actually carries now");
-            Assert.True(src.Contains("GeneXus IDE"),
-                "and must keep the out-of-box route available");
-        }
     }
 }

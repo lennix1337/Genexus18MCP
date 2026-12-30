@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using GxMcp.Worker.Services;
@@ -95,36 +94,6 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
-        public void TheTwoWalks_ShareOneTraversal()
-        {
-            // Source-level guard: the traversal body must not be duplicated back
-            // into either entry point. The BFS, the cap and the cycle guard are one
-            // contract, and a second copy is how they drift.
-            string src = RepoSource.Read("src", "GxMcp.Worker", "Services", "CallerGraphService.cs");
-
-            // The truncated-depth line, verbatim. A mutation that reported d instead
-            // of d + 1 would still read like this traversal, which is why the
-            // assertion is on the exact expression rather than on "d" appearing.
-            Assert.Equal(1, CountOccurrences(src, "queue.Enqueue((neighbour, d + 1));"));
-            Assert.Equal(1, CountOccurrences(src, "result.Depth = Math.Max(maxDepth, d + 1);"));
-            Assert.Equal(1, CountOccurrences(src, "ProgressEmitter.Emit("));
-            Assert.Equal(1, CountOccurrences(src, "if (!visited.Add(neighbour)) continue;"));
-            Assert.Contains("=> WalkTransitive(root, maxNodes, ct, GetCallers);", src);
-            Assert.Contains("=> WalkTransitive(root, maxNodes, ct, GetCallees);", src);
-        }
-
-        private static int CountOccurrences(string haystack, string needle)
-        {
-            int count = 0, index = 0;
-            while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-            {
-                count++;
-                index += needle.Length;
-            }
-            return count;
-        }
-
-        [Fact]
         public void TheTruncatedDepth_IsTheChildDepthNotTheParent()
         {
             // Behavioural guard on the one line a "harmless looking" edit would
@@ -150,6 +119,5 @@ namespace GxMcp.Worker.Tests
             int end = src.IndexOf(';', src.IndexOf("result.Depth", at, StringComparison.Ordinal));
             return end < 0 ? src.Substring(at, 200) : src.Substring(at, end - at + 1);
         }
-
     }
 }

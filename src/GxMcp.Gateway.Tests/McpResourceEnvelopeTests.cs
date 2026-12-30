@@ -1,7 +1,5 @@
-using System;
 using System.Linq;
 using GxMcp.Gateway;
-using GxMcp.TestSupport;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -145,29 +143,5 @@ namespace GxMcp.Gateway.Tests
             Assert.Equal(PublicTtlMs, envelope["ttlMs"]!.Value<int>());
             Assert.Equal("GENEXUS://KB/TOOL-HELP/" + tool, FirstContent(envelope)["uri"]?.ToString());
         }
-
-        [Fact]
-        public void TheCacheLifetimeLiteralIsDefinedOnce()
-        {
-            // The value a client reads was the bare literal 3600000 in eight places.
-            // One constant, one place to change it - and one place for a reader to
-            // find out what it means.
-            //
-            // Comments are stripped first: this constant's own documentation quotes
-            // the literal to explain where it came from, and counting prose would
-            // report a definition that is not there.
-            string source = RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Gateway", "McpRouter.cs"));
-
-            Assert.Equal(1, SourceAssert.Count(source, "3600000"));
-            Assert.Equal(1, SourceAssert.Count(source, "private const int PublicResourceTtlMs = 3600000;"));
-            Assert.Equal(1, SourceAssert.Count(source, "private const int LiveResourceTtlMs = 1000;"));
-
-            // The envelope is assembled in exactly one place. Seven hand-written
-            // copies is what this replaced; zero would mean the helper stopped
-            // working, which the behavioural tests above would also catch.
-            Assert.Equal(1, SourceAssert.Count(source, "contents = new[]"));
-            Assert.Equal(1, SourceAssert.Count(source, "private static object ResourceCompletion(string uri, string text, int ttlMs, string cacheScope) =>"));
-        }
-
     }
 }

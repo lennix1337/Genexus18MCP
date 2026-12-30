@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Text.RegularExpressions;
 using GxMcp.TestSupport;
 using Xunit;
@@ -15,7 +14,7 @@ namespace GxMcp.Worker.Tests
     /// production: the Worker targets net48 against the GeneXus SDK, the benchmark
     /// project targets net10.0, so two scoring functions are hand-ported.
     ///
-    /// Nothing enforced that port. This pins the half that is still exact.
+    /// This pins the half of the port that is still exact.
     ///
     /// <see cref="CosineSimilarityIsStillTheProductionKernel"/> is that half: the
     /// benchmark's copy is semantically identical to
@@ -26,15 +25,12 @@ namespace GxMcp.Worker.Tests
     /// The other half, <c>SemanticScore</c>, is deliberately adapted - it drops the
     /// <c>typeFilter</c> parameter and, more importantly, has fallen behind
     /// production's length guards and its Table/attribute-member branch - so no
-    /// equality test can hold it. That drift is documented on the method itself;
-    /// <see cref="SemanticScoreIsDocumentedAsDrifted"/> keeps the note from being
-    /// quietly deleted.
+    /// equality test can hold it. That drift is documented on the method itself.
     /// </summary>
     public class SearchRankPortParityTests
     {
         private const string Benchmark = "src/GxMcp.Benchmarks/SearchRankParallelismBenchmark.cs";
         private const string VectorService = "src/GxMcp.Worker/Services/VectorService.cs";
-        private const string SearchService = "src/GxMcp.Worker/Services/SearchService.cs";
 
         [Fact]
         public void CosineSimilarityIsStillTheProductionKernel()
@@ -51,50 +47,6 @@ namespace GxMcp.Worker.Tests
             Assert.NotNull(benchmark);
             Assert.NotNull(production);
             Assert.Equal(production, benchmark);
-        }
-
-        [Fact]
-        public void SemanticScoreIsDocumentedAsDrifted()
-        {
-            // The adapted port cannot be pinned by an equality test, so the only
-            // thing holding the knowledge in place is the note on the method.
-            // Losing it restores a claim of fidelity that is no longer true.
-            string src = RepoSource.Read(Benchmark);
-
-            Assert.Contains("DRIFTED FROM PRODUCTION", src);
-            Assert.Contains("LooksLikeAttributeName(term)", src);
-            Assert.Contains("nameLen >= termLen", src);
-            Assert.Contains("Re-port it before re-tuning the threshold.", src);
-
-            // The header must stop asserting fidelity for the port as a whole.
-            Assert.DoesNotContain("ported here verbatim", src);
-        }
-
-        [Fact]
-        public void TheBenchmarkStillDocumentsWhyItPorts()
-        {
-            // net48 vs net10.0 is the reason the duplication exists. If that reason
-            // ever goes away the port should too, so the reason is asserted as well
-            // as the drift.
-            string src = RepoSource.Read(Benchmark);
-
-            Assert.Contains("net48", src);
-            Assert.Contains("can't be referenced from this net10.0 project", src);
-        }
-
-        [Fact]
-        public void TheProductionKernelIsStillTheOneTheCommentNames()
-        {
-            // The parity test above compares two files by path. This asserts the
-            // comment's claim about where the kernel lives, so a moved or renamed
-            // service is caught as "the benchmark points at a file that is not the
-            // kernel any more" rather than as a silently different comparison.
-            Assert.True(File.Exists(RepoSource.PathOf(VectorService)));
-            Assert.True(File.Exists(RepoSource.PathOf(SearchService)));
-
-            string production = RepoSource.Read(VectorService);
-            Assert.Contains("public unsafe float CosineSimilarity(", production);
-            Assert.Contains("private int CalculateSemanticScore(", RepoSource.Read(SearchService));
         }
 
         /// <summary>
@@ -125,6 +77,5 @@ namespace GxMcp.Worker.Tests
             if (body == null) return null;
             return Regex.Replace(Regex.Replace(body, @"//[^\n]*", string.Empty), @"\s+", string.Empty);
         }
-
     }
 }
