@@ -64,7 +64,7 @@ jobs:
       run_toolchain: ${{ steps.lanes.outputs.run_toolchain }}
       run_rust: ${{ steps.lanes.outputs.run_rust }}
       run_rust_engine: ${{ steps.lanes.outputs.run_rust_engine }}
-      run_rust_engine_tds: ${{ steps.lanes.outputs.run_rust_engine_tds }}
+      run_rust_engine_tests: ${{ steps.lanes.outputs.run_rust_engine_tests }}
       lanes_reason: ${{ steps.lanes.outputs.lanes_reason }}
     steps:
       - name: Checkout
@@ -371,25 +371,15 @@ jobs:
         shell: pwsh
         run: cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked -- -D warnings
 
+      - name: Lint gx-engine (tds)
+        shell: pwsh
+        run: cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings
+
       - name: Check gx-engine formatting
         shell: pwsh
         run: cargo fmt --manifest-path src/gx-engine/Cargo.toml --check
 
-      # cargo test runs the ~90 test binaries one after another (~230s, two of them
-      # 61s and 47s); nextest runs every test in parallel across binaries. Its `ci`
-      # profile (src/gx-engine/.config/nextest.toml) also fails any test that exceeds
-      # the per-test time budget. No release build: the staged exe was never uploaded,
-      # and the release workflow and build.ps1 build the shipped binary (~130s here).
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: cargo-nextest@0.9.146
-
-      - name: Test gx-engine
-        shell: pwsh
-        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --profile ci
-
-      # nextest does not run doctests (gx-engine has compile_fail ones).
+      # The rust-engine-tests lane runs nextest, which skips doctests (gx-engine has compile_fail ones).
       - name: Test gx-engine doctests
         shell: pwsh
         run: cargo test --doc --manifest-path src/gx-engine/Cargo.toml --locked
@@ -406,38 +396,48 @@ jobs:
         shell: pwsh
         run: cargo audit --file src/gx-engine/Cargo.lock
 
-  # The same crate with its `tds` feature. No build artifact of the lane above serves this
-  # one, because the feature changes the crate every test binary links, so the two run at the same
-  # time instead of one after the other.
-  rust-engine-tds:
-    name: rust (gx-engine tds)
+  # The whole suite with and without the `tds` feature, each split in two slices. The slices of one
+  # feature set are disjoint and complete: nextest deals every listed test to exactly one of them.
+  # The run is CPU-bound on a 4-core runner, so more runners are what shortens it.
+  rust-engine-tests:
+    name: rust (gx-engine tests${{ matrix.features && ', tds' }}, ${{ matrix.slice }}/2)
     needs: [changes]
-    if: ${{ needs.changes.outputs.run_rust_engine_tds != 'false' }}
+    if: ${{ needs.changes.outputs.run_rust_engine_tests != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ['', 'tds']
+        slice: [1, 2]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
 
-      - name: Cache gx-engine tds Rust dependencies
+      - name: Cache gx-engine test Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src/gx-engine -> target
           cache-bin: false
+          key: ${{ matrix.features && 'tds' || 'default' }}
+          save-if: ${{ matrix.slice == 1 }}
 
-      # One native command per step: see the gxwire job.
-      - name: Lint gx-engine (tds)
-        shell: pwsh
-        run: cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings
-
+      # cargo test runs the ~90 test binaries one after another (~230s, two of them
+      # 61s and 47s); nextest runs every test in parallel across binaries. Its `ci`
+      # profile (src/gx-engine/.config/nextest.toml) also fails any test that exceeds
+      # the per-test time budget. No release build: the staged exe was never uploaded,
+      # and the release workflow and build.ps1 build the shipped binary (~130s here).
       - name: Install cargo-nextest
         uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest@0.9.146
 
-      - name: Test gx-engine (tds)
+      - name: Test gx-engine
         shell: pwsh
-        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --features tds --profile ci
+        env:
+          FEATURES: ${{ matrix.features }}
+          SLICE: ${{ matrix.slice }}/2
+        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --features "$env:FEATURES" --profile ci --partition "slice:$env:SLICE"
 
   contracts:
     name: contracts (python + docs)
@@ -577,7 +577,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: ${{ !cancelled() }}
-    needs: [changes, dotnet, dotnet-release, toolchain, rust, rust-engine, rust-engine-tds, contracts, sdk-validation]
+    needs: [changes, dotnet, dotnet-release, toolchain, rust, rust-engine, rust-engine-tests, contracts, sdk-validation]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5

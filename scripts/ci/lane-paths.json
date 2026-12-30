@@ -7,7 +7,7 @@
     "toolchain": "run_toolchain",
     "rust": "run_rust",
     "rust-engine": "run_rust_engine",
-    "rust-engine-tds": "run_rust_engine_tds"
+    "rust-engine-tests": "run_rust_engine_tests"
   },
   "rules": [
     {
@@ -27,17 +27,17 @@
     },
     {
       "reason": "the gx-engine README is read by the Gateway engine tests",
-      "lanes": ["rust-engine", "rust-engine-tds", "dotnet", "dotnet-release"],
+      "lanes": ["rust-engine", "rust-engine-tests", "dotnet", "dotnet-release"],
       "patterns": ["src/gx-engine/README.md"]
     },
     {
       "reason": "the artifact diff script is in gx-engine",
-      "lanes": ["rust-engine", "rust-engine-tds", "dotnet", "dotnet-release"],
+      "lanes": ["rust-engine", "rust-engine-tests", "dotnet", "dotnet-release"],
       "patterns": ["src/gx-engine/scripts/artifact_diff.py"]
     },
     {
       "reason": "gx-engine crate; EngineBackendTests also scans its *.rs and VALIDATION.md, and the Gateway environment variable guard scans src/**/*.cs",
-      "lanes": ["rust-engine", "rust-engine-tds", "dotnet", "dotnet-release"],
+      "lanes": ["rust-engine", "rust-engine-tests", "dotnet", "dotnet-release"],
       "patterns": ["src/gx-engine/*"]
     },
     {
@@ -234,6 +234,6 @@
     ] },
     "rust": { "scan": false, "sources": ["src/gxwire/*"] },
     "rust-engine": { "scan": false, "sources": ["src/gx-engine/*"] },
-    "rust-engine-tds": { "scan": false, "sources": ["src/gx-engine/*"] }
+    "rust-engine-tests": { "scan": false, "sources": ["src/gx-engine/*"] }
   }
 }

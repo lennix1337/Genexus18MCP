@@ -54,7 +54,7 @@ function Test-GateDependencies([string]$Workflow) {
 }
 
 Assert-Policy (@(Test-GateDependencies $ci).Count -eq 0) ("gate dependencies: " + (@(Test-GateDependencies $ci) -join '; '))
-foreach ($required in @('changes', 'dotnet', 'dotnet-release', 'toolchain', 'rust', 'rust-engine', 'rust-engine-tds', 'contracts', 'sdk-validation')) {
+foreach ($required in @('changes', 'dotnet', 'dotnet-release', 'toolchain', 'rust', 'rust-engine', 'rust-engine-tests', 'contracts', 'sdk-validation')) {
     Assert-Policy ((Get-JobNeeds $ci 'test') -contains $required) "test must depend on $required."
 }
 
@@ -108,12 +108,11 @@ function Get-WorkflowSteps([string]$JobBlock) {
 
 function Test-RustLanesFailClosed([string]$Workflow) {
     $errors = @()
-    # fmt and doctests do not depend on the tds feature, so only the two crate lanes run them.
     $crateCommands = @('^cargo fmt .*--check\b', '^cargo clippy .*--all-targets .*-- -D warnings\s*$', '^cargo test ')
     $requiredCommands = [ordered]@{
         'rust'            = $crateCommands
         'rust-engine'     = $crateCommands
-        'rust-engine-tds' = @('^cargo clippy .*--all-targets .*--features tds -- -D warnings\s*$', '^cargo nextest run .*--features tds ')
+        'rust-engine-tests' = @('^cargo nextest run .*--locked .*--profile ci ')
     }
     foreach ($job in $requiredCommands.Keys) {
         $block = Get-JobBlock $Workflow $job
@@ -203,7 +202,7 @@ Assert-Policy (@($legacyErrors -like "*rust-engine step 'Lint and format gx-engi
 Assert-Policy (@($legacyErrors -like "*rust-engine step 'Build and test gx-engine' runs 2 cargo commands*").Count -eq 1) 'the pre-fix chained test/build step was not detected.'
 $chainedWithChecks = $legacyWorkflow -replace '(?m)^(          cargo .*)$', "`$1`n          if (`$LASTEXITCODE -ne 0) { throw 'cargo failed' }"
 Assert-Policy (-not @(Test-RustLanesFailClosed $chainedWithChecks | Where-Object { $_ -like '*cargo commands without*' })) 'a chained step that checks $LASTEXITCODE after each command must be accepted.'
-$chainedTestAndDoc = $ci -replace '(?ms)^        run: (cargo nextest run --manifest-path src/gx-engine/Cargo.toml [^\r\n]*)\r?\n.*?^      - name: Test gx-engine doctests\r?\n        shell: pwsh\r?\n        run: (cargo test --doc [^\r\n]*)', "        run: |`n          `$1`n          `$2"
+$chainedTestAndDoc = $ci -replace '(?m)^        run: (cargo test --doc [^\r\n]*)', "        run: |`n          cargo test --manifest-path src/gx-engine/Cargo.toml --locked`n          `$1"
 Assert-Policy ($chainedTestAndDoc -ne $ci) 'mutation setup: the test and doctest commands were not chained.'
 Assert-Policy (@(Test-RustLanesFailClosed $chainedTestAndDoc | Where-Object { $_ -like '*cargo commands without*' }).Count -gt 0) 'chaining the current test and doctest commands was not detected.'
 $gxwireWithoutClippy = $ci -replace '(?m)^        run: cargo clippy --manifest-path src/gxwire/Cargo.toml[^\r\n]*', '        run: Write-Host skipped'
@@ -434,7 +433,7 @@ function Test-LaneSelection([string]$Workflow) {
 }
 
 Assert-Policy (@(Test-LaneSelection $ci).Count -eq 0) ('lane selection: ' + (@(Test-LaneSelection $ci) -join '; '))
-Assert-Policy (@($laneOutputs.Keys) -join ',' -eq 'dotnet,dotnet-release,toolchain,rust,rust-engine,rust-engine-tds') "lane-paths.json must classify exactly the skippable lanes, got $(@($laneOutputs.Keys) -join ',')."
+Assert-Policy (@($laneOutputs.Keys) -join ',' -eq 'dotnet,dotnet-release,toolchain,rust,rust-engine,rust-engine-tests') "lane-paths.json must classify exactly the skippable lanes, got $(@($laneOutputs.Keys) -join ',')."
 foreach ($rule in @($lanePolicy.rules)) {
     foreach ($lane in @($rule.lanes)) {
         Assert-Policy ($lane -eq 'all' -or $laneOutputs.Contains([string]$lane)) "lane rule '$($rule.reason)' names unknown lane '$lane'."
@@ -658,7 +657,41 @@ Assert-Policy (@(Test-NativeCommandExitCodes $ci).Count -eq 0) ("native command 
 Assert-Policy ($ci -match "(?m)^        run: cargo test --manifest-path src/gxwire/Cargo.toml( --locked)?\s*$") 'the gxwire lane must run cargo test as a step of its own.'
 # gx-engine runs its tests through nextest (parallel across test binaries, per-test time
 # limit) and its doctests, which nextest skips, through cargo test --doc.
-Assert-Policy ($ci -match '(?m)^        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --profile ci\s*$') 'the gx-engine lane must run cargo nextest with the ci profile as a step of its own.'
+# The rust-engine-tests matrix must run the whole suite: both feature sets, and every slice of the
+# partition its command names.
+function Test-GxEngineTestMatrix([string]$Workflow) {
+    $block = Get-JobBlock $Workflow 'rust-engine-tests'
+    if ($null -eq $block) { return $false }
+    # `steps:` right after the axes leaves no room for an include or exclude.
+    $matrix = [regex]::Match($block, "(?m)^      matrix:\r?\n        features: \['', 'tds'\]\r?\n        slice: \[(?<slices>[^\]]*)\]\r?\n    steps:")
+    if (-not $matrix.Success) { return $false }
+    $slices = @($matrix.Groups['slices'].Value -split ',' | ForEach-Object { $_.Trim() })
+    if (($slices -join ',') -ne ((1..$slices.Count) -join ',')) { return $false }
+    $inputs = "        env:`n          FEATURES: `${{ matrix.features }}`n          SLICE: `${{ matrix.slice }}/$($slices.Count)`n        run:"
+    $command = 'cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --features "$env:FEATURES" --profile ci --partition "slice:$env:SLICE"'
+    $matching = @(Get-WorkflowSteps $block | Where-Object {
+        if ($_ -match '(?m)^        (if|continue-on-error):') { return $false }
+        $lines = @(Get-StepRunLines $_)
+        $lines.Count -eq 1 -and $lines[0] -eq $command -and ($_ -replace '\r', '').Contains($inputs)
+    })
+    return $matching.Count -eq 1
+}
+
+Assert-Policy (Test-GxEngineTestMatrix $ci) 'the rust-engine-tests lane must run cargo nextest with the ci profile over both feature sets and every slice, as an unconditional step of its own.'
+$nextestStep = '(?m)^        run: (cargo nextest run --manifest-path src/gx-engine/Cargo\.toml [^\r\n]*)'
+foreach ($mutation in @(
+        @{ Name = 'a removed gx-engine nextest step'; Pattern = $nextestStep; Replacement = '        run: Write-Host skipped' },
+        @{ Name = 'a gated gx-engine nextest step'; Pattern = '(?m)^(      - name: Test gx-engine\r?\n)(        shell: pwsh)'; Replacement = "`${1}        if: false`n`${2}" },
+        @{ Name = 'a chained gx-engine nextest step'; Pattern = $nextestStep; Replacement = "        run: |`n          `$1`n          Write-Host done" },
+        @{ Name = 'a gx-engine test matrix without tds'; Pattern = "features: \['', 'tds'\]"; Replacement = "features: ['']" },
+        @{ Name = 'a gx-engine test matrix without the default features'; Pattern = "features: \['', 'tds'\]"; Replacement = "features: ['tds']" },
+        @{ Name = 'a gx-engine test matrix without a slice'; Pattern = 'slice: \[1, 2\]'; Replacement = 'slice: [1]' },
+        @{ Name = 'a gx-engine partition with more slices than the matrix'; Pattern = '(SLICE: \$\{\{ matrix\.slice \}\})/2'; Replacement = '$1/3' },
+        @{ Name = 'a gx-engine test matrix with an exclusion'; Pattern = '(?m)^(        slice: \[1, 2\]\r?\n)'; Replacement = "`$1        exclude:`n          - slice: 2`n" })) {
+    $mutated = $ci -replace $mutation.Pattern, $mutation.Replacement
+    Assert-Policy ($mutated -ne $ci) "mutation setup: $($mutation.Name) was not produced."
+    Assert-Policy (-not (Test-GxEngineTestMatrix $mutated)) "$($mutation.Name) escaped the CI policy guard."
+}
 Assert-Policy ($ci -match '(?m)^        run: cargo test --doc --manifest-path src/gx-engine/Cargo.toml --locked\s*$') 'the gx-engine lane must run its doctests as a step of its own.'
 
 function Test-GxEnginePythonTests([string]$Workflow) {
@@ -684,11 +717,10 @@ Assert-Policy ($chainedGxEnginePython -ne $ci) 'mutation setup: gx-engine Python
 Assert-Policy (-not (Test-GxEnginePythonTests $chainedGxEnginePython)) 'chaining another command into the gx-engine Python unit test step escaped the CI policy guard.'
 
 function Test-GxEngineTdsSteps([string]$Workflow) {
-    $block = Get-JobBlock $Workflow 'rust-engine-tds'
+    $block = Get-JobBlock $Workflow 'rust-engine'
     if ($null -eq $block) { return $false }
     $requiredCommands = @(
-        'cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings',
-        'cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --features tds --profile ci'
+        'cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings'
     )
     $steps = @(Get-WorkflowSteps $block)
     foreach ($command in $requiredCommands) {
@@ -702,7 +734,7 @@ function Test-GxEngineTdsSteps([string]$Workflow) {
     return $true
 }
 
-Assert-Policy (Test-GxEngineTdsSteps $ci) 'the rust-engine-tds lane must run locked gx-engine tds clippy and nextest steps as unconditional standalone steps.'
+Assert-Policy (Test-GxEngineTdsSteps $ci) 'the rust-engine lane must run the locked gx-engine tds clippy as an unconditional standalone step.'
 $withoutGxEngineTdsClippy = $ci -replace '(?m)^        run: cargo clippy --manifest-path src/gx-engine/Cargo\.toml --all-targets --locked --features tds -- -D warnings\s*$', '        run: Write-Host skipped'
 Assert-Policy ($withoutGxEngineTdsClippy -ne $ci) 'mutation setup: gx-engine tds clippy was not removed.'
 Assert-Policy (-not (Test-GxEngineTdsSteps $withoutGxEngineTdsClippy)) 'removing the gx-engine tds clippy step escaped the CI policy guard.'
@@ -712,15 +744,6 @@ Assert-Policy (-not (Test-GxEngineTdsSteps $gatedGxEngineTdsClippy)) 'gating the
 $chainedGxEngineTdsClippy = $ci -replace '(?m)^        run: (cargo clippy --manifest-path src/gx-engine/Cargo\.toml --all-targets --locked --features tds -- -D warnings)\s*$', "        run: |`n          `$1`n          Write-Host done"
 Assert-Policy ($chainedGxEngineTdsClippy -ne $ci) 'mutation setup: gx-engine tds clippy was not chained.'
 Assert-Policy (-not (Test-GxEngineTdsSteps $chainedGxEngineTdsClippy)) 'chaining another command into the gx-engine tds clippy step escaped the CI policy guard.'
-$withoutGxEngineTdsTest = $ci -replace '(?m)^        run: cargo nextest run --manifest-path src/gx-engine/Cargo\.toml --locked --features tds --profile ci\s*$', '        run: Write-Host skipped'
-Assert-Policy ($withoutGxEngineTdsTest -ne $ci) 'mutation setup: gx-engine tds nextest was not removed.'
-Assert-Policy (-not (Test-GxEngineTdsSteps $withoutGxEngineTdsTest)) 'removing the gx-engine tds nextest step escaped the CI policy guard.'
-$gatedGxEngineTdsTest = $ci -replace '(?m)^(      - name: Test gx-engine \(tds\)\r?\n)(        shell: pwsh)', "`${1}        if: false`n`${2}"
-Assert-Policy ($gatedGxEngineTdsTest -ne $ci) 'mutation setup: gx-engine tds nextest was not gated.'
-Assert-Policy (-not (Test-GxEngineTdsSteps $gatedGxEngineTdsTest)) 'gating the gx-engine tds nextest step escaped the CI policy guard.'
-$chainedGxEngineTdsTest = $ci -replace '(?m)^        run: (cargo nextest run --manifest-path src/gx-engine/Cargo\.toml --locked --features tds --profile ci)\s*$', "        run: |`n          `$1`n          Write-Host done"
-Assert-Policy ($chainedGxEngineTdsTest -ne $ci) 'mutation setup: gx-engine tds nextest was not chained.'
-Assert-Policy (-not (Test-GxEngineTdsSteps $chainedGxEngineTdsTest)) 'chaining another command into the gx-engine tds nextest step escaped the CI policy guard.'
 
 function Test-NexusVsixContentVerification([string]$Workflow) {
     $block = Get-JobBlock $Workflow 'toolchain'
@@ -804,7 +827,7 @@ function Test-RustCachePolicy([string]$Workflow) {
     $expectedWorkspaces = [ordered]@{
         'rust'            = 'src/gxwire -> target'
         'rust-engine'     = 'src/gx-engine -> target'
-        'rust-engine-tds' = 'src/gx-engine -> target'
+        'rust-engine-tests' = 'src/gx-engine -> target'
     }
     foreach ($job in $expectedWorkspaces.Keys) {
         $block = Get-JobBlock $Workflow $job
@@ -1262,9 +1285,9 @@ try {
     Assert-LaneClassification 'nexus-ide-only' (With-Files 'src/nexus-ide/src/extension.ts') @('toolchain')
     Assert-LaneClassification 'nexus-ide-csharp' (With-Files 'src/nexus-ide/src/Interop.cs') @('dotnet', 'dotnet-release', 'toolchain')
     Assert-LaneClassification 'gxwire-only' (With-Files 'src/gxwire/src/main.rs,src/gxwire/Cargo.lock') @('rust', 'dotnet', 'dotnet-release')
-    Assert-LaneClassification 'gx-engine-only' (With-Files 'src/gx-engine/src/lib.rs') @('rust-engine', 'rust-engine-tds', 'dotnet', 'dotnet-release')
-    Assert-LaneClassification 'gx-engine-readme' (With-Files 'src/gx-engine/README.md') @('rust-engine', 'rust-engine-tds', 'dotnet', 'dotnet-release')
-    Assert-LaneClassification 'gx-engine-python-scripts' (With-Files 'src/gx-engine/scripts/test_artifact_diff.py') @('rust-engine', 'rust-engine-tds', 'dotnet', 'dotnet-release')
+    Assert-LaneClassification 'gx-engine-only' (With-Files 'src/gx-engine/src/lib.rs') @('rust-engine', 'rust-engine-tests', 'dotnet', 'dotnet-release')
+    Assert-LaneClassification 'gx-engine-readme' (With-Files 'src/gx-engine/README.md') @('rust-engine', 'rust-engine-tests', 'dotnet', 'dotnet-release')
+    Assert-LaneClassification 'gx-engine-python-scripts' (With-Files 'src/gx-engine/scripts/test_artifact_diff.py') @('rust-engine', 'rust-engine-tests', 'dotnet', 'dotnet-release')
     Assert-LaneClassification 'csharp-only' (With-Files 'src/GxMcp.Worker/Services/PropertyService.cs,src/GxMcp.Gateway.Tests/EngineBackendTests.cs') @('dotnet', 'dotnet-release')
     Assert-LaneClassification 'benchmarks-only' (With-Files 'src/GxMcp.Benchmarks/Program.cs') @('dotnet', 'dotnet-release')
     Assert-LaneClassification 'tool-definitions' (With-Files 'src/GxMcp.Gateway/tool_definitions.json') @('dotnet', 'dotnet-release', 'toolchain')
@@ -1304,7 +1327,7 @@ try {
     $commit = 'a' * 40
     function New-NeedsJson([hashtable]$Overrides = @{}, [string]$SdkResult = 'skipped', [string]$SdkState = '', [string]$SdkCommit = '', [hashtable]$Decisions = @{}) {
         $needs = [ordered]@{}
-        foreach ($lane in @('changes', 'dotnet', 'dotnet-release', 'toolchain', 'rust', 'rust-engine', 'rust-engine-tds', 'contracts')) {
+        foreach ($lane in @('changes', 'dotnet', 'dotnet-release', 'toolchain', 'rust', 'rust-engine', 'rust-engine-tests', 'contracts')) {
             $needs[$lane] = @{ result = $(if ($Overrides.ContainsKey($lane)) { $Overrides[$lane] } else { 'success' }); outputs = @{} }
         }
         foreach ($lane in $laneOutputs.Keys) {
@@ -1328,7 +1351,7 @@ try {
     Assert-Gate 'unrelated-optional-lane-skipped' (New-NeedsJson) @{ SdkEvidenceRequired = 'false'; SdkEnabled = '' } 0 'not required'
     Assert-Gate 'unrelated-optional-lane-failed' (New-NeedsJson -SdkResult 'failure' -SdkState 'fail') @{ SdkEvidenceRequired = 'false'; SdkEnabled = 'true' } 0
     Assert-Gate 'rust-engine-failed' (New-NeedsJson @{ 'rust-engine' = 'failure' }) @{ SdkEvidenceRequired = 'false' } 1 'rust-engine=failure'
-    Assert-Gate 'rust-engine-tds-failed' (New-NeedsJson @{ 'rust-engine-tds' = 'failure' }) @{ SdkEvidenceRequired = 'false' } 1 'rust-engine-tds=failure'
+    Assert-Gate 'rust-engine-tests-failed' (New-NeedsJson @{ 'rust-engine-tests' = 'failure' }) @{ SdkEvidenceRequired = 'false' } 1 'rust-engine-tests=failure'
     Assert-Gate 'lane-skipped-is-not-success' (New-NeedsJson @{ contracts = 'skipped' }) @{ SdkEvidenceRequired = 'false' } 1 'contracts=skipped'
     Assert-Gate 'contracts-skipped-even-if-classified' (New-NeedsJson @{ contracts = 'skipped' } -Decisions @{ run_contracts = 'false' }) @{ SdkEvidenceRequired = 'false' } 1 'contracts=skipped'
     Assert-Gate 'lane-skipped-by-classifier' (New-NeedsJson @{ 'rust-engine' = 'skipped' } -Decisions @{ run_rust_engine = 'false' }) @{ SdkEvidenceRequired = 'false' } 0 'Lanes skipped because this diff cannot affect them: rust-engine'
