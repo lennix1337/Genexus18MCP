@@ -178,7 +178,7 @@ In strict mode, a stateful KB-bound call without that lease returns
 `KB_NOT_OWNED`, even if `kb` names the target; `kb` identifies a target but does
 not transfer ownership. `KB_LEASE_INVALID` means an invalid or mismatched
 token/context, and `KB_LEASE_EXPIRED` means the lease TTL elapsed. A duplicate
-worker lock is reported as `KB_LOCKED`; do not blindly retry or expect proxy
+worker lock is reported as `KB_WORKER_OWNED_ELSEWHERE`; do not blindly retry or expect proxy
 fallback. Sessionless HTTP cannot use `select` and returns
 `KB_SESSION_UNAVAILABLE`.
 

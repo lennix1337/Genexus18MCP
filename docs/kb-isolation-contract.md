@@ -108,7 +108,7 @@ registration.
   without a lease; callers must not use that exception to infer a KB.
 - An invalid, stale, expired, or mismatched lease is rejected with
   `KB_LEASE_INVALID` or `KB_LEASE_EXPIRED`; a token belonging to another owner
-  is `KB_NOT_OWNED`. A worker-instance collision is surfaced as `KB_LOCKED`
+  is `KB_NOT_OWNED`. A worker-instance collision is surfaced as `KB_WORKER_OWNED_ELSEWHERE`
   (the internal worker marker is `WORKER_HANDSHAKE_REJECT_BUSY`); it is not a
   request to retry blindly or proxy through another gateway.
 
