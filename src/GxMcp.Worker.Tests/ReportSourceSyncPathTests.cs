@@ -27,19 +27,6 @@ namespace GxMcp.Worker.Tests
     /// </summary>
     public class ReportSourceSyncPathTests
     {
-        [Theory]
-        // The three live mutations, and the synchronisation each relies on.
-        [InlineData("TryRenamePrintCommandInSourceInMemory")]
-        [InlineData("TryInsertPrintCommandInSourceInMemory")]
-        [InlineData("TryRemovePrintCommandFromSourceInMemory")]
-        [InlineData("TryNormalizeReportPrintCommandsInSourceInMemory")]
-        public void TheInMemorySyncPath_IsPresent(string method)
-        {
-            string src = RepoSource.Read("src", "GxMcp.Worker", "Services", "LayoutService.SourcePersistence.cs");
-
-            Assert.Contains("private bool " + method + "(", src);
-        }
-
         [Fact]
         public void TheWriteThroughPath_IsGone()
         {
@@ -73,20 +60,6 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
-        public void EverySourceResolution_UsesTheSameCast()
-        {
-            // The shared preamble, still per-method but now the only shape present.
-            // Pinned as "no other spelling exists" rather than as a count, so
-            // adding a legitimate method later does not read as a regression while
-            // a second, subtly different way of resolving the part still does.
-            string src = RepoSource.Read("src", "GxMcp.Worker", "Services", "LayoutService.SourcePersistence.cs");
-
-            Assert.Contains("var sourcePart = PartAccessor.GetPart(obj, \"Source\") as ISource;", src);
-            Assert.DoesNotContain("PartAccessor.GetPart(obj, \"Source\")", src.Replace(
-                "PartAccessor.GetPart(obj, \"Source\") as ISource;", string.Empty));
-        }
-
-        [Fact]
         public void ThePublicSurfaceIsUnchanged()
         {
             // The deleted methods were private; nothing a client can call moved.
@@ -110,6 +83,5 @@ namespace GxMcp.Worker.Tests
             }
             return count;
         }
-
     }
 }

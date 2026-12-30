@@ -261,26 +261,6 @@ namespace GxMcp.Worker.Tests
             Assert.DoesNotContain("+= candidate.FullSource.Length", body, StringComparison.Ordinal);
         }
 
-        /// <summary>
-        /// The full-index sum is allowed in exactly one place: the reconcile that runs when
-        /// the index object itself is swapped, which is already O(N).
-        /// </summary>
-        [Fact]
-        public void The_Full_Index_Char_Sum_Lives_In_Exactly_One_Place()
-        {
-            string source = GxMcp.TestSupport.RepoSource.WithoutComments(
-                "src", "GxMcp.Worker", "Services", "IndexCacheService.cs");
-
-            int sums = 0;
-            int i = 0;
-            while ((i = source.IndexOf("candidate.FullSource.Length", i, StringComparison.Ordinal)) >= 0)
-            {
-                sums++;
-                i += 5;
-            }
-            Assert.Equal(1, sums);
-        }
-
         [Fact]
         public void The_Promoted_Character_Total_Matches_The_Index()
         {

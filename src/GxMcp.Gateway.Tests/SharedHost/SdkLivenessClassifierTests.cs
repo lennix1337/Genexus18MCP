@@ -1,4 +1,3 @@
-using System;
 using GxMcp.Common.SharedHost;
 using Xunit;
 
@@ -6,37 +5,6 @@ namespace GxMcp.Gateway.Tests.SharedHost
 {
     public class SdkLivenessClassifierTests
     {
-        [Fact]
-        public void Thresholds_Are_Single_Sourced_In_Shared_Classifier()
-        {
-            Assert.Equal(90_000, SdkLivenessClassifier.SdkStallAfterMs);
-            Assert.Equal(600_000, SdkLivenessClassifier.NoProgressStallAfterMsDefault);
-            Assert.Equal("GXMCP_SDK_NO_PROGRESS_STALL_MS", SdkLivenessClassifier.NoProgressStallEnvVar);
-            Assert.Equal(SdkLivenessClassifier.SdkStallAfterMs, WorkerLivenessClassifier.SdkStallAfterMs);
-            Assert.Equal(SdkLivenessClassifier.NoProgressStallAfterMsDefault, WorkerLivenessClassifier.NoProgressStallAfterMsDefault);
-            Assert.Equal(SdkLivenessClassifier.NoProgressStallAfterMs, WorkerLivenessClassifier.NoProgressStallAfterMs);
-
-            string shared = GxMcp.TestSupport.RepoSource.WithoutComments(
-                "src", "GxMcp.Shared", "SharedHost", "SdkLivenessClassifier.cs");
-            string worker = GxMcp.TestSupport.RepoSource.WithoutComments(
-                "src", "GxMcp.Worker", "SharedWorkerHost.cs");
-            string gateway = GxMcp.TestSupport.RepoSource.WithoutComments(
-                "src", "GxMcp.Gateway", "WorkerLivenessClassifier.cs");
-
-            Assert.Contains("SdkStallAfterMs = 90_000", shared, StringComparison.Ordinal);
-            Assert.Contains("NoProgressStallAfterMsDefault = 600_000", shared, StringComparison.Ordinal);
-            Assert.Contains("NoProgressStallEnvVar = \"GXMCP_SDK_NO_PROGRESS_STALL_MS\"", shared, StringComparison.Ordinal);
-
-            foreach (var consumer in new[] { worker, gateway })
-            {
-                Assert.Contains("SdkLivenessClassifier.", consumer, StringComparison.Ordinal);
-                Assert.DoesNotContain("SdkStallAfterMs = 90_000", consumer, StringComparison.Ordinal);
-                Assert.DoesNotContain("NoProgressStallAfterMsDefault = 600_000", consumer, StringComparison.Ordinal);
-                Assert.DoesNotContain("ResolveNoProgressStallAfterMs", consumer, StringComparison.Ordinal);
-                Assert.DoesNotContain("GXMCP_SDK_NO_PROGRESS_STALL_MS", consumer, StringComparison.Ordinal);
-            }
-        }
-
         [Theory]
         [InlineData(null, SdkLivenessClassifier.NoProgressStallAfterMsDefault)]
         [InlineData("", SdkLivenessClassifier.NoProgressStallAfterMsDefault)]

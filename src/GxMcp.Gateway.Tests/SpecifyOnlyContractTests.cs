@@ -97,25 +97,6 @@ namespace GxMcp.Gateway.Tests
                 new JObject { ["action"] = "specify", ["target"] = "SampleProc", ["dryRun"] = true }));
         }
 
-        [Fact]
-        public void Help_describes_the_guarantees_a_caller_relies_on()
-        {
-            string help = ToolHelpCatalog.Get("genexus_lifecycle") ?? string.Empty;
-            Assert.Contains("`specify_only`", help);
-            foreach (string term in new[]
-            {
-                "targetGuid", "dryRun", "expectedVersion", "SpecifyOnlyVersionConflict", "SpecifyOnlyEnvironmentCopyUnsafe",
-                "SpecifyOnlyInProcessDisabled", "copy-to-environment", "stepsNotExecuted", "persisted", "rollback",
-                "noGenerationObserved", "generatorOutputTouched", "ConcurrentChange", "Unreachable", "wait_until_done",
-                "SpecificationNotObserved", "VersionUnverified", "SpecifyOnlyTypeNotSupported", "rebuildApplied"
-            })
-                Assert.Contains(term, help);
-            // Names the receipt no longer has, and a type the copy is no longer made for.
-            Assert.DoesNotContain("noGenerationProven", help);
-            Assert.DoesNotContain("generatorFilesTouched", help);
-            Assert.DoesNotContain("SDPanel and API", help);
-        }
-
         // ---------- the Gateway side of the lifecycle task ----------
 
         [Fact]

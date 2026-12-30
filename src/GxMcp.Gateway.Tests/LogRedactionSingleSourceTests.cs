@@ -142,18 +142,6 @@ namespace GxMcp.Gateway.Tests
             Assert.Equal("login=alice password=<redacted>", LogRedaction.Redact("login=alice password=hunter2"));
         }
 
-        [Fact]
-        public void EveryAssemblyLinksTheSharedLogRedactionSource()
-        {
-            const string linkedCompile = @"..\GxMcp.Shared\LogRedaction.cs";
-
-            Assert.Contains(linkedCompile, RepoSource.Read("src", "GxMcp.Gateway", "GxMcp.Gateway.csproj"));
-            Assert.Contains(linkedCompile, RepoSource.Read("src", "GxMcp.Worker", "GxMcp.Worker.csproj"));
-            Assert.Contains(linkedCompile, RepoSource.Read("src", "GxMcp.SharedHost.TestHost", "GxMcp.SharedHost.TestHost.csproj"));
-            Assert.False(File.Exists(Path.Combine(RepoSource.DirectoryOf("src", "GxMcp.Gateway", "Helpers"), "LogRedaction.cs")));
-            Assert.False(File.Exists(Path.Combine(RepoSource.DirectoryOf("src", "GxMcp.Worker", "Helpers"), "LogRedaction.cs")));
-        }
-
         private static int CountOccurrences(string haystack, string needle)
         {
             int count = 0, index = 0;

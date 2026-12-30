@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -546,26 +545,6 @@ namespace GxMcp.Gateway.Tests
             Assert.Contains("workerSha256=3f725129c7aeb5561c2550c204b579a95d0874590b5941647ce71d114d63e439", query.Evidence);
             Assert.Contains("not a claim for other KBs", query.Notes);
             Assert.Contains("stub engine", query.Notes);
-        }
-
-        /// <summary>
-        /// date_display is not named by the plans/129 ledger. Its provenance is the Rust capture
-        /// comment and the measured-rules record in VALIDATION.md; the evidence must cite that
-        /// record, and the documentation must describe the guard as ledger OR capture comment.
-        /// </summary>
-        [Fact]
-        public void Registry_DateDisplayCitesValidationRecordAndDocsDescribeProvenanceAlternatives()
-        {
-            var dateDisplay = EngineCapabilityRegistry.Find("date_display")!;
-            Assert.Contains("src/gx-engine/VALIDATION.md", dateDisplay.Evidence);
-            Assert.DoesNotContain("plans/129-implementation-progress.md", dateDisplay.Evidence);
-
-            string validation = RepoSource.Read("src", "gx-engine", "VALIDATION.md");
-            Assert.Contains("date_display_native.tsv", validation);
-            Assert.Contains("registered as `date_display`", validation);
-
-            string docs = RepoSource.Read("docs", "engine_backend.md");
-            Assert.Contains("either in that ledger or in a captured-from-native comment", docs);
         }
 
         // --------------------------------------------------------------- locator

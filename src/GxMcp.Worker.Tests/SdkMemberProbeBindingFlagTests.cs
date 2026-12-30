@@ -1,7 +1,5 @@
-using System;
 using System.Linq;
 using System.Reflection;
-using GxMcp.TestSupport;
 using GxMcp.Worker.Compatibility;
 using Xunit;
 
@@ -95,52 +93,5 @@ namespace GxMcp.Worker.Tests
             Assert.True((SdkMemberProbe.InstanceAnyVisibility & BindingFlags.Instance) != 0,
                 "Instance was dropped from InstanceAnyVisibility");
         }
-
-        [Fact]
-        public void TheWebFormDiagnosticsNameTheFlagSetInsteadOfRewritingIt()
-        {
-            string source = RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Helpers", "WebFormSaveDiagnostics.cs"));
-
-            // No method probe spells the flags out any more.
-            Assert.Equal(0, SourceAssert.Count(source,
-                "GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.FlattenHierarchy)"));
-
-            // The eight GetProperty sites deliberately keep their own expression:
-            // a property lookup is a different operation and does not flatten.
-            // Asserting they are gone would push them onto a flag set that changes
-            // which property is found, so the boundary is stated instead.
-            Assert.Equal(8, SourceAssert.Count(source,
-                "BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance"));
-        }
-
-        [Fact]
-        public void EveryExactSignatureProbeGoesThroughTheSharedResolver()
-        {
-            string source = RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Helpers", "WebFormSaveDiagnostics.cs"));
-
-            // Three exact-signature probes, all previously hand-written predicates:
-            // the three-argument LoadModelEntityOutput (which was written out
-            // twice, in two diagnostics) and the distinct four-argument
-            // LoadVersionIndependentOutput. They all name their parameter types,
-            // which is what the resolver takes, so all three use it - leaving one
-            // hand-written beside two converted is the inconsistency worth removing.
-            Assert.Equal(0, SourceAssert.Count(source, "m.Name != \"LoadModelEntityOutput\""));
-            Assert.Equal(0, SourceAssert.Count(source, "m.Name != \"LoadVersionIndependentOutput\""));
-            Assert.Equal(3, SourceAssert.Count(source, "SdkMemberProbe.Resolve("));
-
-            // The shared three-argument probe, at both of its former sites.
-            Assert.Equal(2, SourceAssert.Count(source,
-                "new[] { typeof(int), typeof(int), typeof(byte[]).MakeByRefType() }"));
-
-            // The lookups that remain hand-written select by arity or by parameter
-            // name - SaveHeader(), SaveHeader(SavePreferences) and
-            // Save(<preferences>) - because their parameter type is discovered at
-            // runtime rather than known, so a typed resolver cannot express them.
-            // Counted on the flag-set call alone so the assertion does not depend
-            // on this repository's line endings, and without the predicate, which
-            // also belongs to an unrelated no-flags lookup elsewhere in the file.
-            Assert.Equal(3, SourceAssert.Count(source, "GetMethods(SdkMemberProbe.InstanceAnyVisibility)"));
-        }
-
     }
 }

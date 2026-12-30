@@ -1,128 +1,152 @@
 using System;
-using GxMcp.TestSupport;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace GxMcp.Gateway.Tests
 {
     /// <summary>
-    /// A lifecycle job's stored result is refreshed from the worker before the
-    /// Gateway reports on it, and that rule existed twice - once in the
-    /// <c>action=result</c> intercept, once in the <c>action=status</c> long-poll -
-    /// as the same eighteen lines each. It is now
-    /// <c>RefreshLifecycleResultFromWorkerAsync</c>.
-    ///
-    /// This is pinned structurally, and the reason belongs in the record rather
-    /// than being glossed: the rule needs a worker to reconcile against, so it
-    /// cannot be exercised without the process-level fixtures that are
-    /// permanently unavailable in this repository. The existing lifecycle tests
-    /// cover <c>BuildJobResultEnvelope</c> and the <c>newWarnings</c> shaping, not
-    /// this. So what is asserted here is the clause set, which is the substance
-    /// of the rule: each condition below decides whether a stored result is
-    /// considered stale, and dropping any one of them changes what gets reported.
-    ///
-    /// A drift between two copies of this condition would mean one action reports
-    /// a stale result while the other refreshes - the exact failure Issue #27 item
-    /// 1 describes, and one no single-action test would notice.
+    /// A finished build stores the status snapshot the poller saw, which lists only new
+    /// warnings. <c>action=result</c> and <c>action=status</c> replace that snapshot with
+    /// the Worker's full result, and leave every other job as it is stored.
     /// </summary>
-    public class LifecycleResultRefreshRuleTests
+    [Collection("Gateway route state")]
+    public sealed class LifecycleResultRefreshRuleTests : IDisposable
     {
-        private static string Source() =>
-            RepoSource.Read("src", "GxMcp.Gateway", "Program.LifecycleGateway.cs");
+        private const string SdkReady = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/worker/sdk_ready\"}";
+        private const string WorkerTask = "refresh-rule-task";
 
-        /// <summary>
-        /// The body of the shared rule. Comments are stripped: they explain the
-        /// conditions by name, and counting prose would report a condition that is
-        /// only being talked about.
-        /// </summary>
-        private static string RuleBody()
+        private readonly string _directory = Path.Combine(Path.GetTempPath(), "gxmcp-refresh-rule-" + Guid.NewGuid().ToString("N"));
+        private readonly string _session = "refresh-rule-" + Guid.NewGuid().ToString("N");
+        private readonly List<IDisposable> _disposables = new();
+        private readonly List<string> _buildActions = new();
+        private bool _workerForgotTheTask;
+
+        public LifecycleResultRefreshRuleTests()
         {
-            string body = SourceAssert.MethodBody(Source(),
-                "private static async Task RefreshLifecycleResultFromWorkerAsync(");
+            string kbPath = Path.Combine(_directory, "CustomerKB");
+            Directory.CreateDirectory(kbPath);
+            File.WriteAllText(Path.Combine(kbPath, "CustomerKB.gxw"), "");
+            string configPath = Path.Combine(_directory, "config.json");
+            File.WriteAllText(configPath, "{}");
 
-            return RepoSource.WithoutComments(body);
+            Program.ResetIndexStateMirrorForTest();
+            Program.IndexBootstrapTriggerForTest = () => { };
+            var config = new Configuration
+            {
+                Server = new ServerConfig(),
+                Environment = new EnvironmentConfig { ResolutionPolicy = "strict" }
+            };
+            config.Environment.KBs.Add(new KbEntry { Alias = "customer", Path = kbPath });
+            _disposables.Add(Program.ConfigureRouteStateForTest(config, configPath, handle =>
+            {
+                var worker = new WorkerProcess(config, handle);
+                worker.SetProcessStateForTest(alive: true, exitConfirmed: false);
+                worker.FakeWorkerForTest = AnswerWorker;
+                worker.HandleWorkerRpcResponseForTest(SdkReady);
+                return worker;
+            }));
+            _disposables.Add(Program.AttachWorkerResponseRoutingForTest());
+        }
+
+        public void Dispose()
+        {
+            Program.ClearSessionSelectedKb(_session);
+            Program.IndexBootstrapTriggerForTest = null;
+            for (int i = _disposables.Count - 1; i >= 0; i--) _disposables[i].Dispose();
+            try { Directory.Delete(_directory, true); } catch { }
+        }
+
+        private JObject AnswerWorker(JObject rpc)
+        {
+            string action = rpc["action"]?.ToString() ?? string.Empty;
+            JObject result = new JObject { ["status"] = "Success", ["indexStatus"] = "Ready", ["freshness"] = "fresh", ["totalObjects"] = 1 };
+            if (string.Equals(rpc["method"]?.ToString(), "build", StringComparison.OrdinalIgnoreCase))
+            {
+                lock (_buildActions) _buildActions.Add(action);
+                if (action == "Status")
+                    result = new JObject { ["TaskId"] = WorkerTask, ["Status"] = "Running" };
+                else if (_workerForgotTheTask)
+                    result = new JObject { ["status"] = "Error", ["message"] = "Task ID not found" };
+                else
+                    result = new JObject { ["TaskId"] = WorkerTask, ["Status"] = "Succeeded", ["Warnings"] = new JArray("first", "second") };
+            }
+            return new JObject { ["jsonrpc"] = "2.0", ["id"] = rpc["id"], ["result"] = result };
+        }
+
+        private async Task CallAsync(string tool, JObject arguments)
+        {
+            var response = await Program.ProcessMcpRequest(new JObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = Guid.NewGuid().ToString("N"),
+                ["method"] = "tools/call",
+                ["params"] = new JObject { ["name"] = tool, ["arguments"] = arguments }
+            }, _session);
+            Assert.False(response?["result"]?["isError"]?.Value<bool>() ?? true, response?.ToString());
+        }
+
+        private static JObject Snapshot() => new JObject { ["Status"] = "Succeeded", ["newWarnings"] = new JArray("second") };
+
+        private async Task<JobEntry> ReadJobAsync(string action, Action<JobEntry>? change = null)
+        {
+            await CallAsync("genexus_kb", new JObject { ["action"] = "open", ["alias"] = "customer" });
+            await CallAsync("genexus_kb", new JObject { ["action"] = "select", ["alias"] = "customer" });
+            JobEntry job = Program.JobRegistry.Start(_session, "lifecycle/build", 1);
+            job.WorkerTaskId = WorkerTask;
+            job.Status = "succeeded";
+            job.Result = Snapshot();
+            change?.Invoke(job);
+            await CallAsync("genexus_lifecycle", new JObject { ["action"] = action, ["target"] = "op:" + job.Id });
+            return job;
+        }
+
+        [Theory]
+        [InlineData("result")]
+        [InlineData("status")]
+        public async Task AFinishedBuildTakesTheFullResultFromTheWorker(string action)
+        {
+            JobEntry job = await ReadJobAsync(action);
+
+            Assert.Equal(new[] { "first", "second" }, job.Result?["Warnings"]?.Values<string>());
         }
 
         [Fact]
-        public void BothLifecycleActionsGoThroughTheSharedRule()
+        public async Task TheSnapshotStaysWhenTheWorkerNoLongerHasTheTask()
         {
-            string source = RepoSource.WithoutComments(Source());
+            _workerForgotTheTask = true;
 
-            // Exactly two: the result intercept and the status long-poll. A third
-            // is a copy coming back; one is a path that stopped refreshing.
-            Assert.Equal(2, SourceAssert.Count(source, "RefreshLifecycleResultFromWorkerAsync(probe, args, transportCancellation)"));
-            Assert.Equal(1, SourceAssert.Count(source, "private static async Task RefreshLifecycleResultFromWorkerAsync("));
+            JobEntry job = await ReadJobAsync("result");
 
-            // And neither action re-implements the rule inline any more. Counting
-            // the stale-result clause file-wide at exactly one is what proves it:
-            // the single occurrence is the helper's, and a second copy anywhere
-            // would show up here.
-            Assert.Equal(0, SourceAssert.Count(source, @"await ReconcileJobWithWorkerAsync(probe, ""genexus_lifecycle"", args)"));
-            Assert.Equal(1, SourceAssert.Count(source, "storedStatus[\"newWarnings\"] != null"));
-            Assert.Equal(1, SourceAssert.Count(source, "lock (job.SyncRoot) job.Result = fullResult;"));
+            Assert.True(JToken.DeepEquals(Snapshot(), job.Result), job.Result?.ToString());
         }
 
-        [Fact]
-        public void TheRuleStillReconcileTheJobBeforeReportingOnIt()
+        [Theory]
+        [InlineData("running")]
+        [InlineData("queued")]
+        [InlineData("not a lifecycle job")]
+        [InlineData("no worker task")]
+        [InlineData("not a snapshot")]
+        public async Task AnyOtherJobKeepsItsStoredResult(string job)
         {
-            // First, because it is unconditional: the background poller may have
-            // wedged, and a wedged poller is what leaves a finished build stuck at
-            // "running" regardless of what is stored.
-            string body = RuleBody();
+            JObject? stored = null;
+            JobEntry read = await ReadJobAsync("result", entry =>
+            {
+                switch (job)
+                {
+                    case "running": case "queued": entry.Status = job; break;
+                    case "not a lifecycle job": entry.Kind = "edit"; break;
+                    case "no worker task": entry.WorkerTaskId = null; break;
+                    default: ((JObject)entry.Result!).Remove("newWarnings"); break;
+                }
+                stored = entry.Result;
+            });
 
-            Assert.Equal(1, SourceAssert.Count(body, "await ReconcileJobWithWorkerAsync(job, \"genexus_lifecycle\", args);"));
-
-            int reconcile = body.IndexOf("ReconcileJobWithWorkerAsync", StringComparison.Ordinal);
-            int condition = body.IndexOf("job.Kind?.StartsWith", StringComparison.Ordinal);
-            Assert.True(reconcile >= 0, "the reconciliation call is gone");
-            Assert.True(condition > reconcile, "the staleness check must follow the reconciliation it depends on");
+            lock (_buildActions) Assert.DoesNotContain("Result", _buildActions);
+            Assert.Same(stored, read.Result);
         }
-
-        [Fact]
-        public void OnlyAWarningBearingResultIsConsideredStale()
-        {
-            // `newWarnings` is what marks a stored result as a warning-bearing
-            // snapshot that can be stale. Without this clause a still-forming
-            // result would be re-read on every request, and the warning list the
-            // client already holds would be replaced mid-flight.
-            string body = RuleBody();
-
-            Assert.Equal(1, SourceAssert.Count(body, "job.Result is JObject storedStatus"));
-            Assert.Equal(1, SourceAssert.Count(body, "storedStatus[\"newWarnings\"] != null"));
-        }
-
-        [Fact]
-        public void ALiveOrQueuedJobIsNeverRefreshed()
-        {
-            // A running or queued job has nothing final to refresh from; reading
-            // its result back would replace live progress with a terminal answer.
-            string body = RuleBody();
-
-            Assert.Equal(1, SourceAssert.Count(body, "!string.Equals(job.Status, \"running\", StringComparison.OrdinalIgnoreCase)"));
-            Assert.Equal(1, SourceAssert.Count(body, "!string.Equals(job.Status, \"queued\", StringComparison.OrdinalIgnoreCase)"));
-        }
-
-        [Fact]
-        public void OnlyLifecycleJobsWithAWorkerTaskAreRefreshed()
-        {
-            string body = RuleBody();
-
-            Assert.Equal(1, SourceAssert.Count(body, "job.Kind?.StartsWith(\"lifecycle/\", StringComparison.OrdinalIgnoreCase) == true"));
-            Assert.Equal(1, SourceAssert.Count(body, "!string.IsNullOrWhiteSpace(job.WorkerTaskId)"));
-        }
-
-        [Fact]
-        public void TheRefreshedResultIsWrittenUnderTheJobsOwnLock()
-        {
-            // The background poller writes the same field. An unsynchronised write
-            // here would be a torn read rather than a visible failure, which is the
-            // worst shape a bug can have.
-            string body = RuleBody();
-
-            Assert.Equal(1, SourceAssert.Count(body, "lock (job.SyncRoot) job.Result = fullResult;"));
-
-            // And a null read leaves the stored result alone rather than clearing it.
-            Assert.Equal(1, SourceAssert.Count(body, "if (fullResult != null)"));
-        }
-
     }
 }

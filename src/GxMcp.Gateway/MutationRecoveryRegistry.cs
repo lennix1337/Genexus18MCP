@@ -26,6 +26,9 @@ namespace GxMcp.Gateway
         // caller can simply retry.
         internal const int JournalLeaseBudgetMs = 2000;
 
+        // The wait of this instance; only tests set it.
+        internal int LeaseBudgetMs { get; set; } = JournalLeaseBudgetMs;
+
         // The read path's share of that wait. A read is a cache-freshness check on
         // the hottest path in the product, and paying seconds for it under writer
         // contention is worse than paying for it a moment later. Losing this race
@@ -238,7 +241,7 @@ namespace GxMcp.Gateway
                 _undurable[key] = requirement;
                 try
                 {
-                    using var lease = await AcquireJournalLockAsync(JournalLeaseBudgetMs, cancellationToken).ConfigureAwait(false);
+                    using var lease = await AcquireJournalLockAsync(LeaseBudgetMs, cancellationToken).ConfigureAwait(false);
                     await ReloadTrustedJournalAsync(cancellationToken).ConfigureAwait(false);
                     _pending[key] = requirement;
                     if (_journalHealthy) await PersistJournalAsync(cancellationToken).ConfigureAwait(false);
@@ -395,7 +398,7 @@ namespace GxMcp.Gateway
                 {
                     // A confirmation rewrites the journal, so it keeps the write
                     // gate's patience even when it was reached from a read.
-                    using var lease = await AcquireJournalLockAsync(JournalLeaseBudgetMs, cancellationToken).ConfigureAwait(false);
+                    using var lease = await AcquireJournalLockAsync(LeaseBudgetMs, cancellationToken).ConfigureAwait(false);
                     await ReloadTrustedJournalAsync(cancellationToken).ConfigureAwait(false);
                     if (!_pending.TryGetValue(key, out var current)
                         || current.RequiredAtUtc != observed.RequiredAtUtc
@@ -572,10 +575,10 @@ namespace GxMcp.Gateway
         // RefreshIfChanged() instead, which reaches the same reload through a cheap
         // change signal. The two call sites are deliberately different - do not
         // "simplify" the read path back to this one.
-        public void Refresh() => RefreshAsync(JournalLeaseBudgetMs, CancellationToken.None).GetAwaiter().GetResult();
+        public void Refresh() => RefreshAsync(LeaseBudgetMs, CancellationToken.None).GetAwaiter().GetResult();
 
         public Task RefreshAsync(CancellationToken cancellationToken = default)
-            => RefreshAsync(JournalLeaseBudgetMs, cancellationToken);
+            => RefreshAsync(LeaseBudgetMs, cancellationToken);
 
         private async Task RefreshAsync(int leaseBudgetMs, CancellationToken cancellationToken)
         {
@@ -695,7 +698,7 @@ namespace GxMcp.Gateway
             {
                 try
                 {
-                    using var lease = await AcquireJournalLockAsync(JournalLeaseBudgetMs, cancellationToken).ConfigureAwait(false);
+                    using var lease = await AcquireJournalLockAsync(LeaseBudgetMs, cancellationToken).ConfigureAwait(false);
                     if (_journalObserved && !string.IsNullOrWhiteSpace(_journalPath) && !File.Exists(_journalPath))
                         throw new InvalidDataException("previously observed journal is missing");
                     var candidates = new Dictionary<string, RecoveryRequirement>();

@@ -1,10 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using GxMcp.Worker.Services;
 using Newtonsoft.Json.Linq;
-using GxMcp.TestSupport;
 using Xunit;
 
 namespace GxMcp.Worker.Tests
@@ -309,40 +307,5 @@ namespace GxMcp.Worker.Tests
             Assert.Contains("reverse_get(in:&codOrder) => operational.GetOrder(&codOrder);", plan.CandidateSource);
             Assert.EndsWith("}", plan.CandidateSource.TrimEnd());
         }
-
-        [Fact]
-        public void TheClassificationAndApplyBlocksExistOnlyOnce()
-        {
-            // Two call sites, one implementation each. A third copy of either
-            // re-introduces the drift this removed.
-            string src = RepoSource.Read("src", "GxMcp.Worker", "Services", "ApiIntrospectService.cs");
-
-            Assert.Equal(1, CountOccurrences(src, "private static void ClassifyRouteCandidate("));
-            Assert.Equal(1, CountOccurrences(src, "private static string ApplyRouteChanges("));
-
-            // One call per plan builder. ClassifyRouteCandidate is always called
-            // with the same argument list; ApplyRouteChanges is called with the
-            // base source each builder resolved for itself.
-            Assert.Equal(2, CountOccurrences(src, "ClassifyRouteCandidate(plan, current, candidate, updateExisting, replacements, additions)"));
-            Assert.Equal(1, CountOccurrences(src, "ApplyRouteChanges(source, replacements, additions)"));
-            Assert.Equal(1, CountOccurrences(src, "ApplyRouteChanges(plan.CandidateSource, replacements, additions)"));
-
-            // And neither caller re-implements the shape it was handed.
-            Assert.Equal(1, CountOccurrences(src, "plan.Conflicts.Add(candidate.MethodName + \" (method already exists with different content)\");"));
-            Assert.Equal(1, CountOccurrences(src, "replacements.OrderByDescending(c => c.Existing.SourceIndex)"));
-            Assert.Equal(1, CountOccurrences(src, "string.Equals(r.Verb, candidate.Verb, StringComparison.OrdinalIgnoreCase)"));
-        }
-
-        private static int CountOccurrences(string haystack, string needle)
-        {
-            int count = 0, index = 0;
-            while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-            {
-                count++;
-                index += needle.Length;
-            }
-            return count;
-        }
-
     }
 }

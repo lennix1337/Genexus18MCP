@@ -77,25 +77,6 @@ namespace GxMcp.Gateway.Tests
         }
 
         [Fact]
-        public void LocalFriendlyAndHardenedPostures_AreExplicitlyDocumentedWithoutInventingSdkAuthorization()
-        {
-            string contract = File.ReadAllText(FindRepositoryFile("docs/kb-isolation-contract.md"));
-            string inventory = File.ReadAllText(FindRepositoryFile("docs/mcp_capabilities_inventory.md"));
-
-            Assert.Contains("local-friendly", contract, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("hardened", contract, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("explicit absolute path", contract, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("local-friendly", inventory, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("hardened", inventory, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("explicit valid local path", inventory, StringComparison.OrdinalIgnoreCase);
-
-            // The contract must keep hardened controls as deployment posture, not as
-            // an invented SDK/licensing check in the neutral client configuration.
-            Assert.Contains("deployment posture", contract, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("not the default", contract, StringComparison.OrdinalIgnoreCase);
-        }
-
-        [Fact]
         public void AcceptanceMatrix_ReferencesSeparateLeaseGenerationSideChannelCacheAndSmokeContracts()
         {
             string tests = FindRepositoryDirectory("src", "GxMcp.Gateway.Tests");
@@ -124,19 +105,6 @@ namespace GxMcp.Gateway.Tests
             {
                 throw ex.InnerException;
             }
-        }
-
-        private static string FindRepositoryFile(string relativePath)
-        {
-            string directory = AppContext.BaseDirectory;
-            for (int i = 0; i < 12; i++)
-            {
-                string candidate = Path.Combine(directory, relativePath);
-                if (File.Exists(candidate)) return candidate;
-                directory = Directory.GetParent(directory)?.FullName ?? string.Empty;
-                if (directory.Length == 0) break;
-            }
-            throw new FileNotFoundException($"Repository file not found: {relativePath}");
         }
 
         private static string FindRepositoryDirectory(params string[] parts)

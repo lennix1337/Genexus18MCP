@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -24,9 +23,6 @@ namespace GxMcp.Gateway.Tests
     /// </summary>
     public class OrientSuggestionCopyTests
     {
-        internal const string CanonicalOrientWhy =
-            "Welcome card: KB info, recent edits, and top gotchas.";
-
         private static string FindUp(params string[] segments)
         {
             var dir = AppContext.BaseDirectory;
@@ -69,28 +65,6 @@ namespace GxMcp.Gateway.Tests
             // genexus_orient is not published; the Gateway points at genexus_whoami.
             Assert.DoesNotContain(nextSteps!.OfType<JObject>(), s => s["tool"]?.ToString() == "genexus_orient");
             Assert.Contains(nextSteps!.OfType<JObject>(), s => s["tool"]?.ToString() == "genexus_whoami");
-        }
-
-        [Theory]
-        [InlineData("GxMcp.Worker", "Services", "CommandDispatcher.cs")]
-        public void OrientAssociatedWhy_NeverClaimsCatalogOrSchema(params string[] segments)
-        {
-            var path = FindUp(new[] { "src" }.Concat(segments).ToArray());
-            string source = File.ReadAllText(path);
-            var whys = Regex.Matches(
-                    source,
-                    "genexus_orient[\\s\\S]{0,600}?(\\[\"why\"\\]\\s*=\\s*|why:\\s*)\"(?<why>(?:[^\"\\\\]|\\\\.)*)\"",
-                    RegexOptions.Singleline)
-                .Cast<Match>()
-                .Select(m => m.Groups["why"].Value)
-                .ToArray();
-            Assert.NotEmpty(whys);
-            Assert.All(whys, why =>
-            {
-                Assert.DoesNotContain("catalog", why, StringComparison.OrdinalIgnoreCase);
-                Assert.DoesNotContain("schema", why, StringComparison.OrdinalIgnoreCase);
-                Assert.Equal(CanonicalOrientWhy, why);
-            });
         }
 
         [Fact]

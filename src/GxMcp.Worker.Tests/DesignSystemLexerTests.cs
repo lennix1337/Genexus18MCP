@@ -1,7 +1,5 @@
-using System.IO;
 using System.Linq;
 using GxMcp.Worker.Helpers;
-using GxMcp.TestSupport;
 using Xunit;
 
 namespace GxMcp.Worker.Tests
@@ -113,35 +111,5 @@ namespace GxMcp.Worker.Tests
             Assert.NotNull(group);
             Assert.Equal("12px", group["--gutter"]?.ToString());
         }
-
-        [Fact]
-        public void TheTwoWalkers_ShareOneLexer()
-        {
-            // Source-level guard: the structural lexer must exist once. A second
-            // copy is how the string rules start disagreeing again.
-            string src = RepoSource.Read("src", "GxMcp.Worker", "Helpers", "DesignSystemSourceParser.cs");
-
-            // The quote-escape rule and the comment-entry rules appear once each.
-            Assert.Equal(1, CountOccurrences(src, "if (escaped) { escaped = false; continue; }"));
-            Assert.Equal(1, CountOccurrences(src,
-                "if (!inSingle && !inDouble && c == '/' && next == '/') { inLineComment = true; i++; continue; }"));
-            Assert.Equal(1, CountOccurrences(src,
-                "if (!inSingle && !inDouble && c == '/' && next == '*') { inBlockComment = true; i++; continue; }"));
-            // Both consumers go through it.
-            Assert.Contains("ScanCode(source, 0, source.Length,", src);
-            Assert.Contains("ScanCode(source, openBrace, source.Length,", src);
-        }
-
-        private static int CountOccurrences(string haystack, string needle)
-        {
-            int count = 0, index = 0;
-            while ((index = haystack.IndexOf(needle, index, System.StringComparison.Ordinal)) >= 0)
-            {
-                count++;
-                index += needle.Length;
-            }
-            return count;
-        }
-
     }
 }

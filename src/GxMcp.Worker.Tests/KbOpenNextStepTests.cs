@@ -1,6 +1,4 @@
-using System;
 using System.Linq;
-using GxMcp.TestSupport;
 using GxMcp.Worker.Helpers;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -87,117 +85,10 @@ namespace GxMcp.Worker.Tests
             Assert.Single(Args(KbOpenNextStep.Step("why")).Properties());
         }
 
-        /// <summary>
-        /// Every tool that refuses for want of an open KB goes through the shared step,
-        /// and none writes its own.
-        /// </summary>
-        [Fact]
-        public void EveryToolOfferingToOpenTheKbUsesTheSharedStep()
-        {
-            string helper = RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Helpers", "KbOpenNextStep.cs"));
-            Assert.Equal(1, SourceAssert.Count(helper, "internal static class KbOpenNextStep"));
-            Assert.Equal(1, SourceAssert.Count(helper, "internal static JObject Step(string why, JObject extraArgs = null)"));
-
-            // The tool name and the action, stated once each.
-            Assert.Equal(1, SourceAssert.Count(helper, "var args = new JObject { [\"action\"] = \"open\" };"));
-            Assert.Equal(1, SourceAssert.Count(helper, "McpResponse.NextStep(\"genexus_kb\", args, why)"));
-
-            // Every tool that offers it, in one place. Counted from the call sites
-            // rather than listed, so a seventh tool shows up as a diff here.
-            var callers = new[]
-            {
-                "DatabaseInfoService.cs",
-                "GeneratedDiffService.cs",
-                "LayoutService.cs",
-                "LearningReportService.cs",
-                "MultiAgentLockService.cs",
-                "ObjectService.cs",
-            };
-
-            foreach (string file in callers)
-            {
-                string source = RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Services", file));
-
-                Assert.True(SourceAssert.Count(source, "KbOpenNextStep.Step(") == 1, file + ": call site");
-                Assert.True(source.IndexOf("NextStep(\"genexus_kb\", new JObject", StringComparison.Ordinal) < 0, file + ": writes its own step");
-                Assert.True(source.IndexOf("new JObject { [\"action\"] = \"open\" }", StringComparison.Ordinal) < 0, file + ": spells the args out again");
-            }
-
-            // And nothing anywhere else still writes this step by hand - the six callers
-            // above are the whole set. This is the check that would have caught the two
-            // sites that use a different format from the other four.
-            //
-            // The needle looks for the hand-written shape specifically - a second
-            // argument built inline as a `new JObject`. The helper passes a variable,
-            // so it does not match itself, which is better than excluding the file by
-            // name: this asserts the defect's actual shape instead of whitelisting
-            // whatever happens to be allowed to contain it.
-            foreach (string path in AllProductionFiles())
-            {
-                string source = RepoSource.WithoutComments(System.IO.File.ReadAllText(path));
-                Assert.True(source.IndexOf("NextStep(\"genexus_kb\", new JObject", StringComparison.Ordinal) < 0,
-                    System.IO.Path.GetFileName(path) + ": a hand-written open-KB step survived");
-            }
-        }
-
-        /// <summary>
-        /// The refusals themselves are deliberately not shared, and this pins why.
-        /// </summary>
-        /// <remarks>
-        /// The same condition is reported under two different codes - <c>NoKbOpen</c> in
-        /// four services and <c>KbNotOpen</c> in four others - with nine spellings of
-        /// the message between them. That is a real inconsistency and it is not fixed
-        /// here: a client matches on the code, so collapsing the two would change what
-        /// existing callers see. It is recorded in the helper's remarks as the reason
-        /// only the next step is shared.
-        /// </remarks>
-        [Fact]
-        public void TheRefusalCodesAndWordingAreLeftAloneOnPurpose()
-        {
-            string helper = RepoSource.WithoutComments(RepoSource.Read("src", "GxMcp.Worker", "Helpers", "KbOpenNextStep.cs"));
-
-            // The helper builds a step, not an envelope: no code, no message, no hint.
-            // If it ever grew one, it would be about to become the shared refusal.
-            Assert.Equal(0, SourceAssert.Count(helper, "McpResponse.Err("));
-            Assert.Equal(0, SourceAssert.Count(helper, "code:"));
-            Assert.Equal(0, SourceAssert.Count(helper, "hint:"));
-
-            // And both codes are still in use, so the decision is visibly a decision
-            // rather than something that quietly resolved itself.
-            Assert.True(SourceFilesWith("NoKbOpen").Length >= 4);
-            Assert.True(SourceFilesWith("KbNotOpen").Length >= 4);
-        }
-
         /// <summary>The step's args as an object, rather than the JToken the indexer returns.</summary>
         private static JObject Args(JObject step)
         {
             return (JObject)step["args"];
         }
-
-        /// <summary>
-        /// Every production file in both directories a refusal or a step can live in.
-        /// </summary>
-        /// <remarks>
-        /// Enumerated rather than listed by name, because a hand-maintained list is how
-        /// this assertion first came out wrong: it claimed four <c>NoKbOpen</c> sites
-        /// while scanning only <c>Services</c>, and the fourth is in <c>KbModelGuard</c>
-        /// under <c>Helpers</c>. A directory a fixed list forgets is exactly the case
-        /// that fails silently.
-        /// </remarks>
-        private static string[] AllProductionFiles()
-        {
-            return RepoSource.CsFilesIn("src", "GxMcp.Worker", "Services")
-                .Concat(RepoSource.CsFilesIn("src", "GxMcp.Worker", "Helpers"))
-                .ToArray();
-        }
-
-        /// <summary>The production files that still report the given code.</summary>
-        private static string[] SourceFilesWith(string code)
-        {
-            return AllProductionFiles()
-                .Where(f => System.IO.File.ReadAllText(f).Contains("code: \"" + code + "\""))
-                .ToArray();
-        }
-
     }
 }

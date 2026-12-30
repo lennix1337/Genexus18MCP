@@ -152,8 +152,13 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
         "utf8",
       );
 
+      // The debounce timer fires when the test says so, so a slow disk cannot end the burst early.
+      const debounceMs = 987654;
+      const debounceTimers = new Map<unknown, () => void>();
+      const origSetTimeout = global.setTimeout;
+      const origClearTimeout = global.clearTimeout;
       const shadowService = new GxShadowService("http://127.0.0.1:1", tempRoot, {
-        indexFlushDebounceMs: 60,
+        indexFlushDebounceMs: debounceMs,
       });
       await GxUriParser.loadMirrorIndexAsync(tempRoot);
 
@@ -172,6 +177,20 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
         loadMirrorIndexCalls++;
         return origLoadMirrorIndex.apply(this, args);
       };
+
+      global.setTimeout = ((callback: () => void, ms?: number, ...args: unknown[]) => {
+        if (ms !== debounceMs) {
+          return (origSetTimeout as (...a: unknown[]) => unknown)(callback, ms, ...args);
+        }
+        const timer = {};
+        debounceTimers.set(timer, callback);
+        return timer;
+      }) as typeof setTimeout;
+      global.clearTimeout = ((timer: NodeJS.Timeout) => {
+        if (!debounceTimers.delete(timer)) {
+          origClearTimeout(timer);
+        }
+      }) as typeof clearTimeout;
 
       try {
         // 1. Part switch via ensureMirrorPartFile (synchronous return, no .gx_index.json disk read/write)
@@ -217,9 +236,13 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
         assert.strictEqual(asyncWriteIndexCalls, 0);
         assert.strictEqual(loadMirrorIndexCalls, 0);
 
-        // Wait for debounce window + flush completion.
-        await new Promise((resolve) => setTimeout(resolve, 140));
-        await shadowService.flushMirrorIndex();
+        // The burst left one timer; when it fires, one write persists every entry.
+        assert.strictEqual(debounceTimers.size, 1, "each new entry must restart the same debounce");
+        for (const [timer, fire] of [...debounceTimers]) {
+          debounceTimers.delete(timer);
+          fire();
+        }
+        await svc._activeFlushPromise;
 
         assert.strictEqual(
           asyncWriteIndexCalls,
@@ -243,6 +266,8 @@ suite("GxShadowService in-memory mirror index & debounced async flush", () => {
         assert.strictEqual(svc._fileHashes.has(indexPath), false);
         assert.strictEqual(svc._fileContentCache.has(indexPath), false);
       } finally {
+        global.setTimeout = origSetTimeout;
+        global.clearTimeout = origClearTimeout;
         GxUriParser.loadMirrorIndex = origLoadMirrorIndex;
       }
     } finally {

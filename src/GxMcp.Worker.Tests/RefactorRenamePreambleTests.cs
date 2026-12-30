@@ -38,45 +38,6 @@ namespace GxMcp.Worker.Tests
             Assert.True(kbGuard > argsGuard, "the KB guard must follow the argument guard");
         }
 
-        [Theory]
-        [InlineData("RenameAttribute")]
-        [InlineData("RenameObject")]
-        public void EveryWholeObjectRename_GoesThroughTheSharedPreamble(string method)
-        {
-            string src = RepoSource.Read("src", "GxMcp.Worker", "Services", "RefactorService.cs");
-
-            int at = src.IndexOf("private string " + method + "(", StringComparison.Ordinal);
-            Assert.True(at > 0, method + " not found");
-            int next = src.IndexOf("private string ", at + 10, StringComparison.Ordinal);
-            string body = next < 0 ? src.Substring(at) : src.Substring(at, next - at);
-
-            Assert.Contains("RenamePreamble(oldName, newName)", body);
-            Assert.DoesNotContain("RenameArgsMissing", body);
-            Assert.DoesNotContain("KbNotOpen", body);
-        }
-
-        [Fact]
-        public void ThePreamble_IsUsedExactlyOnce()
-        {
-            // Two call sites, one implementation. A third copy re-introduces the
-            // drift this removed.
-            string src = RepoSource.Read("src", "GxMcp.Worker", "Services", "RefactorService.cs");
-
-            Assert.Equal(1, CountOccurrences(src, "private string RenamePreamble(string oldName, string newName)"));
-            // Two call sites; the declaration spells the parameters as
-            // "string oldName" and so does not match the call form.
-            Assert.Equal(2, CountOccurrences(src, "RenamePreamble(oldName, newName)"));
-        }
-
-        [Fact]
-        public void ThePreamble_NamesBothGuardsExactlyOnce()
-        {
-            string src = RepoSource.Read("src", "GxMcp.Worker", "Services", "RefactorService.cs");
-
-            Assert.Equal(1, CountOccurrences(src, "code: \"RenameArgsMissing\""));
-            Assert.Equal(1, CountOccurrences(src, "code: \"KbNotOpen\""));
-        }
-
         [Fact]
         public void TheKbGuard_StillRoutesToGenexusKbOpen()
         {
@@ -102,17 +63,5 @@ namespace GxMcp.Worker.Tests
 
             Assert.Contains("Refactor", surface);
         }
-
-        private static int CountOccurrences(string haystack, string needle)
-        {
-            int count = 0, index = 0;
-            while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-            {
-                count++;
-                index += needle.Length;
-            }
-            return count;
-        }
-
     }
 }

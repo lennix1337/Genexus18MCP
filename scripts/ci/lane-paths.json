@@ -121,7 +121,6 @@
         "docs/environment_variables.md",
         "docs/events-object-save-isolation.md",
         "docs/events-save-u16-candidate.md",
-        "docs/kb-isolation-contract.md",
         "docs/mcp-improvements-2026-05-22.md",
         "docs/mcp-roadmap-ide-parity.md",
         "docs/mcp_capabilities_inventory.md",

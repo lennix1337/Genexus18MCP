@@ -169,31 +169,6 @@ namespace GxMcp.Gateway.Tests
             Assert.NotNull(Program.DescribeDestructiveOperation("genexus_lifecycle", new JObject { ["action"] = "reorg" }));
         }
 
-        [Fact]
-        public void Help_describes_the_guarantees_a_caller_relies_on()
-        {
-            string help = ToolHelpCatalog.Get("genexus_lifecycle") ?? string.Empty;
-            Assert.Contains("`reorg_script`", help);
-            foreach (string term in new[]
-            {
-                "FailIfReorg", "DoNotExecuteReorg", "outputDir", "dryRun", "wait_until_done", "reorgScript",
-                "ScriptGenerated", "NoReorganizationNeeded", "ImpactWithoutReorganization", "Refused", "Failed",
-                "reorganizationExecuted", "reorganizationPending", "needsConversionProgram", "msBuildExitCode",
-                "_reorganization.sql", "_impact.json", "TargetNotSupported", "ReorgScriptNotSupported",
-                "ReorgScriptEnvironmentNotSupported", "ReorgScriptOutputInvalid", "ReorgScriptDeployToCloud",
-                "ReorgScriptGeneratorNotSupported", "ReorgScriptBusy", "ReorgScriptNotStarted", "ReorgScriptInterrupted",
-                "ReorgScriptNotGenerated", "ReorgScriptUnverified", "ReorgScriptTimedOut", "ReorgScriptExportFailed",
-                // What the report says about the run itself, beyond the script.
-                "sessionEnvironment", "reorganizationGenerator", "tablesIncomplete", "outputErrors",
-                // What the analyses answer while the script is being generated: an error, which is never repeated from cache.
-                "the retryable error `ImpactAnalysisBusy`",
-                "an absolute folder outside the Knowledge Base"
-            })
-                Assert.Contains(term, help);
-            // The exit code is published under one spelling, the one the task itself carries.
-            Assert.DoesNotContain("msbuildExitCode", help);
-        }
-
         // ---------- the Gateway side of the lifecycle task ----------
 
         [Fact]

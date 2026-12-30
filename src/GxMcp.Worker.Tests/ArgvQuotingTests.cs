@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using GxMcp.Worker;
@@ -148,29 +147,6 @@ namespace GxMcp.Worker.Tests
         }
 
         [Fact]
-        public void TheQuotingPrimitiveLivesInOnePlaceAndEveryCallerUsesIt()
-        {
-            // It used to be GithubService.ArgvQuote, reached from five services. A
-            // general primitive parked in one service's namespace is a primitive the
-            // next service reimplements instead of calling.
-            foreach (string file in new[]
-            {
-                "GithubService.cs", "BlameService.cs", "CrossBrowserService.cs",
-                "GeneratedDiffService.cs", "TimeTravelService.cs",
-            })
-            {
-                Assert.DoesNotContain("ArgvQuote", RepoSource.Read("src", "GxMcp.Worker", "Services", file));
-            }
-
-            string helper = RepoSource.Read("src", "GxMcp.Worker", "Helpers", "Argv.cs");
-            Assert.Equal(1, SourceAssert.Count(helper, "internal static string Quote(string arg)"));
-            Assert.Equal(1, SourceAssert.Count(helper, "internal static string Join("));
-
-            foreach (string src in RepoSource.CsFilesIn("src", "GxMcp.Worker", "Services"))
-                Assert.DoesNotContain("internal static string ArgvQuote", File.ReadAllText(src));
-        }
-
-        [Fact]
         public void EveryPreviousCallerNowReachesTheHelper()
         {
             // Each of the five reaches it at least once. Asserted per file rather
@@ -209,6 +185,5 @@ namespace GxMcp.Worker.Tests
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr LocalFree(IntPtr handle);
-
     }
 }

@@ -1684,14 +1684,25 @@ test('doctor honours GENEXUS_MCP_TOOL_DEFINITIONS override and reports it on mis
         `detail should mention the bogus override path; got: ${check.detail}`);
 });
 
-test('doctor --mcp-smoke adds explicit mcp_smoke check', () => {
-    const result = runCli(['doctor', '--mcp-smoke', '--format', 'json']);
-    assert.equal(result.status, 0);
+test('doctor --mcp-smoke reports a failing endpoint as a failed mcp_smoke check', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'genexus-mcp-smoke-'));
+    const server = spawn(process.execPath, ['-e', `
+        const server = require('node:http').createServer((request, response) => { response.statusCode = 503; response.end(); });
+        server.listen(0, '127.0.0.1', () => console.log(server.address().port));
+    `], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+    try {
+        const port = Number(await new Promise((resolve) => server.stdout.once('data', resolve)));
+        fs.writeFileSync(path.join(tempRoot, 'config.json'), JSON.stringify({ Server: { HttpPort: port, McpStdio: false } }));
 
-    const parsed = JSON.parse(result.stdout);
-    const smoke = parsed.ok.checks.find((c) => c.id === 'mcp_smoke');
-    assert.ok(smoke);
-    assert.ok(['pass', 'warn', 'fail', 'not_applicable'].includes(smoke.status));
+        const result = runCli(['doctor', '--mcp-smoke', '--format', 'json'], { cwd: tempRoot });
+        const smoke = JSON.parse(result.stdout).ok.checks.find((c) => c.id === 'mcp_smoke');
+
+        assert.equal(smoke?.status, 'fail');
+        assert.ok(smoke.detail.includes(`http://127.0.0.1:${port}/mcp`), smoke.detail);
+    } finally {
+        server.kill();
+        removeTempPath(tempRoot, { recursive: true, force: true });
+    }
 });
 
 test('doctor marks HTTP smoke not applicable for stdio-isolated runtime', () => {

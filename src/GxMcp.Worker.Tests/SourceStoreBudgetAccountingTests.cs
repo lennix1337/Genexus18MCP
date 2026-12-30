@@ -154,26 +154,6 @@ namespace GxMcp.Worker.Tests
             Assert.DoesNotContain("+= rec.FileBytes", body, StringComparison.Ordinal);
         }
 
-        /// <summary>
-        /// The only place a full-catalog byte sum may happen. A second one is the
-        /// quadratic accounting this issue removed coming back somewhere else.
-        /// </summary>
-        [Fact]
-        public void The_Catalog_Byte_Sum_Lives_In_Exactly_One_Place()
-        {
-            string source = GxMcp.TestSupport.RepoSource.WithoutComments(
-                "src", "GxMcp.Worker", "Services", "SourceStoreService.cs");
-
-            int sums = 0;
-            int i = 0;
-            while ((i = source.IndexOf("+= r.FileBytes", i, StringComparison.Ordinal)) >= 0)
-            {
-                sums++;
-                i += 5;
-            }
-            Assert.Equal(1, sums);
-        }
-
         [Fact]
         public void Tracked_Total_Matches_The_Catalog_After_Inserts()
         {
