@@ -60,9 +60,11 @@ jobs:
     outputs:
       sdk_evidence_required: ${{ steps.classify.outputs.sdk_evidence_required }}
       run_dotnet: ${{ steps.lanes.outputs.run_dotnet }}
+      run_dotnet_release: ${{ steps.lanes.outputs.run_dotnet_release }}
       run_toolchain: ${{ steps.lanes.outputs.run_toolchain }}
       run_rust: ${{ steps.lanes.outputs.run_rust }}
       run_rust_engine: ${{ steps.lanes.outputs.run_rust_engine }}
+      run_rust_engine_tests: ${{ steps.lanes.outputs.run_rust_engine_tests }}
       lanes_reason: ${{ steps.lanes.outputs.lanes_reason }}
     steps:
       - name: Checkout
@@ -145,8 +147,56 @@ jobs:
           GXMCP_LIVE_GATEWAY_EXE: ${{ github.workspace }}\.test-bin\gateway\Debug\net10.0-windows\GxMcp.Gateway.exe
         run: ./scripts/coverage/collect.ps1 -OutputRoot "$env:RUNNER_TEMP\gx-coverage-artifacts"
 
-      # collect.ps1 runs in Debug mode for coverage; TreatWarningsAsErrors is
-      # gated on Release, and GxMcp.Benchmarks consumes Gateway internals.
+      # CI time budget: scripts/ci/test-time-budget.json.
+      - name: Assert per-test time budget
+        shell: pwsh
+        run: ./scripts/ci/assert-test-durations.ps1 -TrxPath "$env:RUNNER_TEMP\gx-coverage-artifacts\gateway.trx"
+
+      - name: Upload coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-worker-coverage
+          path: ${{ runner.temp }}\gx-coverage-artifacts
+          # A rerun keeps the first attempt's artifact, and the download may pick that
+          # one, which has no coverage XML when its tests failed. Keep only the newest.
+          overwrite: true
+
+  # Nothing here uses the dotnet lane's Debug coverage build, so it runs beside that lane
+  # instead of after its tests. Both lanes follow the same paths.
+  dotnet-release:
+    name: dotnet (release + hub)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_dotnet_release != 'false' }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
+
+      - name: Detect preinstalled .NET 10 SDK
+        id: dotnet-sdk
+        shell: pwsh
+        run: |
+          $sdks = if (Get-Command dotnet -ErrorAction SilentlyContinue) { @(dotnet --list-sdks) } else { @() }
+          "present=$((@($sdks -match '^10\.0\.').Count -gt 0).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - name: Setup .NET
+        if: ${{ steps.dotnet-sdk.outputs.present != 'true' }}
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-release-${{ runner.os }}-${{ hashFiles('global.json', '**/*.csproj', '**/Directory.Build.*', '**/Directory.Packages.props', '**/NuGet.Config') }}
+          restore-keys: |
+            nuget-release-${{ runner.os }}-
+
+      # TreatWarningsAsErrors is gated on Release, and GxMcp.Benchmarks consumes
+      # Gateway internals.
       - name: Build Gateway tests (Release)
         shell: pwsh
         run: dotnet build src/GxMcp.Gateway.Tests/GxMcp.Gateway.Tests.csproj -c Release --nologo
@@ -171,21 +221,6 @@ jobs:
       - name: GxMcpHub manual call policy checks
         shell: pwsh
         run: ./src/GxMcpHub/scripts/call.policy.tests.ps1
-
-      # CI time budget: scripts/ci/test-time-budget.json.
-      - name: Assert per-test time budget
-        shell: pwsh
-        run: ./scripts/ci/assert-test-durations.ps1 -TrxPath "$env:RUNNER_TEMP\gx-coverage-artifacts\gateway.trx"
-
-      - name: Upload coverage artifacts
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gateway-worker-coverage
-          path: ${{ runner.temp }}\gx-coverage-artifacts
-          # A rerun keeps the first attempt's artifact, and the download may pick that
-          # one, which has no coverage XML when its tests failed. Keep only the newest.
-          overwrite: true
 
   toolchain:
     name: toolchain (cli + nexus-ide)
@@ -344,28 +379,10 @@ jobs:
         shell: pwsh
         run: cargo fmt --manifest-path src/gx-engine/Cargo.toml --check
 
-      # cargo test runs the ~90 test binaries one after another (~230s, two of them
-      # 61s and 47s); nextest runs every test in parallel across binaries. Its `ci`
-      # profile (src/gx-engine/.config/nextest.toml) also fails any test that exceeds
-      # the per-test time budget. No release build: the staged exe was never uploaded,
-      # and the release workflow and build.ps1 build the shipped binary (~130s here).
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: cargo-nextest@0.9.146
-
-      - name: Test gx-engine
-        shell: pwsh
-        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --profile ci
-
-      # nextest does not run doctests (gx-engine has compile_fail ones).
+      # The rust-engine-tests lane runs nextest, which skips doctests (gx-engine has compile_fail ones).
       - name: Test gx-engine doctests
         shell: pwsh
         run: cargo test --doc --manifest-path src/gx-engine/Cargo.toml --locked
-
-      - name: Test gx-engine (tds)
-        shell: pwsh
-        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --features tds --profile ci
 
       - name: Test gx-engine Python scripts
         shell: pwsh
@@ -378,6 +395,61 @@ jobs:
       - name: Audit gx-engine dependencies
         shell: pwsh
         run: cargo audit --file src/gx-engine/Cargo.lock
+
+  # The whole suite with and without the `tds` feature, each split in two slices. The slices of one
+  # feature set are disjoint and complete: nextest deals every listed test to exactly one of them.
+  # The run is CPU-bound on a 4-core runner, so more runners are what shortens it.
+  rust-engine-tests:
+    name: rust (gx-engine tests${{ matrix.features && ', tds' }}, ${{ matrix.slice }}/2)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_rust_engine_tests != 'false' }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ['', 'tds']
+        slice: [1, 2]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
+
+      - name: Cache gx-engine test Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src/gx-engine -> target
+          cache-bin: false
+          key: ${{ matrix.features && 'tds' || 'default' }}
+          save-if: ${{ matrix.slice == 1 }}
+
+      # cargo test runs the ~90 test binaries one after another (~230s, two of them
+      # 61s and 47s); nextest runs every test in parallel across binaries. Its `ci`
+      # profile (src/gx-engine/.config/nextest.toml) also fails any test that exceeds
+      # the per-test time budget. No release build: the staged exe was never uploaded,
+      # and the release workflow and build.ps1 build the shipped binary (~130s here).
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-nextest@0.9.146
+
+      # The tests that build generated C# wait for the first start of the .NET SDK and for a
+      # 550 MB NuGet restore, up to 98s each. Both are disk and network work, so they run in
+      # the background while cargo compiles. The step checks nothing: a failure here only leaves
+      # that wait to the tests.
+      - name: Start the .NET SDK and its NuGet restore in the background
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/dotnet-warm-up"
+          '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="GeneXus.Classes.Web.Core" Version="1.30.0" /></ItemGroup></Project>' | Set-Content "$dir/WarmUp.csproj"
+          'public class WarmUp { }' | Set-Content "$dir/WarmUp.cs"
+          Start-Process dotnet -WindowStyle Hidden -ArgumentList 'build', "$dir/WarmUp.csproj", '-c', 'Release'
+
+      - name: Test gx-engine
+        shell: pwsh
+        env:
+          FEATURES: ${{ matrix.features }}
+          SLICE: ${{ matrix.slice }}/2
+        run: cargo nextest run --manifest-path src/gx-engine/Cargo.toml --locked --features "$env:FEATURES" --profile ci --partition "slice:$env:SLICE"
 
   contracts:
     name: contracts (python + docs)
@@ -517,7 +589,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: ${{ !cancelled() }}
-    needs: [changes, dotnet, toolchain, rust, rust-engine, contracts, sdk-validation]
+    needs: [changes, dotnet, dotnet-release, toolchain, rust, rust-engine, rust-engine-tests, contracts, sdk-validation]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5

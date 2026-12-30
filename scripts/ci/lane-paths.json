@@ -3,9 +3,11 @@
   "description": "Which skippable CI lanes a changed path can affect. Rules are evaluated in order and the first rule whose pattern matches decides the path's lanes; patterns are PowerShell -like wildcards over repository-relative forward-slash paths ('*' also crosses '/'). A path no rule matches, or a rule whose lanes are ['all'], runs every lane. contracts (python + docs) is not listed: it checks line endings over every file, so it always runs. Map from what a lane reads, not from guesses: scripts/tests/test-ci-workflow-policy.ps1 re-derives every file each lane's evidence sources name and fails when a rule drops a lane that reads it.",
   "lanes": {
     "dotnet": "run_dotnet",
+    "dotnet-release": "run_dotnet_release",
     "toolchain": "run_toolchain",
     "rust": "run_rust",
-    "rust-engine": "run_rust_engine"
+    "rust-engine": "run_rust_engine",
+    "rust-engine-tests": "run_rust_engine_tests"
   },
   "rules": [
     {
@@ -25,27 +27,27 @@
     },
     {
       "reason": "the gx-engine README is read by the Gateway engine tests",
-      "lanes": ["rust-engine", "dotnet"],
+      "lanes": ["rust-engine", "rust-engine-tests", "dotnet", "dotnet-release"],
       "patterns": ["src/gx-engine/README.md"]
     },
     {
       "reason": "the artifact diff script is in gx-engine",
-      "lanes": ["rust-engine", "dotnet"],
+      "lanes": ["rust-engine", "rust-engine-tests", "dotnet", "dotnet-release"],
       "patterns": ["src/gx-engine/scripts/artifact_diff.py"]
     },
     {
       "reason": "gx-engine crate; EngineBackendTests also scans its *.rs and VALIDATION.md, and the Gateway environment variable guard scans src/**/*.cs",
-      "lanes": ["rust-engine", "dotnet"],
+      "lanes": ["rust-engine", "rust-engine-tests", "dotnet", "dotnet-release"],
       "patterns": ["src/gx-engine/*"]
     },
     {
       "reason": "gxwire crate; scripts/coverage/collect.ps1 builds it for the Gateway integration tests",
-      "lanes": ["rust", "dotnet"],
+      "lanes": ["rust", "dotnet", "dotnet-release"],
       "patterns": ["src/gxwire/*"]
     },
     {
       "reason": "C# under Nexus IDE is also scanned by the Gateway environment variable guard",
-      "lanes": ["dotnet", "toolchain"],
+      "lanes": ["dotnet", "dotnet-release", "toolchain"],
       "patterns": ["src/nexus-ide/*.cs"]
     },
     {
@@ -55,7 +57,7 @@
     },
     {
       "reason": ".NET files the CLI and live-harness contract tests (npm test) also read",
-      "lanes": ["dotnet", "toolchain"],
+      "lanes": ["dotnet", "dotnet-release", "toolchain"],
       "patterns": [
         "src/GxMcp.Gateway/tool_definitions.json",
         "src/GxMcp.Gateway/GxMcp.Gateway.csproj",
@@ -73,22 +75,22 @@
     },
     {
       "reason": ".NET sources, tests and build props",
-      "lanes": ["dotnet"],
+      "lanes": ["dotnet", "dotnet-release"],
       "patterns": ["src/*"]
     },
     {
       "reason": "Node CLI and packaging; Gateway tests read cli/lib/config.js and package metadata",
-      "lanes": ["toolchain", "dotnet"],
+      "lanes": ["toolchain", "dotnet", "dotnet-release"],
       "patterns": ["cli/*", "package.json", "package-lock.json", "eslint.config.js", ".npmignore"]
     },
     {
       "reason": "scripts are executed or source-asserted by both test lanes (and the always-on contracts lane)",
-      "lanes": ["dotnet", "toolchain"],
+      "lanes": ["dotnet", "dotnet-release", "toolchain"],
       "patterns": ["scripts/*"]
     },
     {
       "reason": "configuration, installers and release metadata read by the Gateway and CLI tests",
-      "lanes": ["dotnet", "toolchain"],
+      "lanes": ["dotnet", "dotnet-release", "toolchain"],
       "patterns": [
         "config/*",
         "config.sample.json",
@@ -104,14 +106,14 @@
     },
     {
       "reason": "CLI playbook read by the axi command and Gateway tool profile tests",
-      "lanes": ["dotnet", "toolchain"],
+      "lanes": ["dotnet", "dotnet-release", "toolchain"],
       "patterns": [
         "docs/llm_cli_mcp_playbook.md"
       ]
     },
     {
       "reason": "engine and worker implementation documents named by Gateway/Worker sources or tests",
-      "lanes": ["dotnet"],
+      "lanes": ["dotnet", "dotnet-release"],
       "patterns": [
         "docs/benchmarks/2026-09-20-live-rounds.md",
         "docs/engine_backend.md",
@@ -133,7 +135,7 @@
     },
     {
       "reason": "plans and skills the Gateway/Worker tests or sources name; GxMcp.Gateway.csproj embeds .gemini/skills/nexa/** as MCP resources",
-      "lanes": ["dotnet"],
+      "lanes": ["dotnet", "dotnet-release"],
       "patterns": [
         ".gemini/skills/nexa/*",
         ".gemini/skills/genexus18-guidelines/references/object-transaction.md",
@@ -205,6 +207,19 @@
       "build.ps1",
       "install.ps1"
     ] },
+    "dotnet-release": {
+      "scan": false,
+      "sources": [
+        "src/GxMcp.Gateway.Tests/*",
+        "src/TestSupport/*",
+        "src/GxMcp.Gateway/*",
+        "src/GxMcp.SharedHost.TestHost/*",
+        "src/GxMcpHub/*",
+        "src/GxMcp.Shared/*",
+        "src/GxMcp.Benchmarks/*",
+        "src/Directory.Build.props"
+      ]
+    },
     "toolchain": { "scan": true, "sources": [
       "cli/*",
       "scripts/*.js",
@@ -218,6 +233,7 @@
       "src/nexus-ide/*"
     ] },
     "rust": { "scan": false, "sources": ["src/gxwire/*"] },
-    "rust-engine": { "scan": false, "sources": ["src/gx-engine/*"] }
+    "rust-engine": { "scan": false, "sources": ["src/gx-engine/*"] },
+    "rust-engine-tests": { "scan": false, "sources": ["src/gx-engine/*"] }
   }
 }

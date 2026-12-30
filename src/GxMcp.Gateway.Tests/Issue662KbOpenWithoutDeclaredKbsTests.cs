@@ -55,8 +55,12 @@ namespace GxMcp.Gateway.Tests
             {
                 var worker = new WorkerProcess(config, handle);
                 worker.SetProcessStateForTest(alive: true, exitConfirmed: false);
+                // A Worker that never answers makes the open wait out its 2 s failure probe.
+                worker.FakeWorkerForTest = rpc => new JObject { ["jsonrpc"] = "2.0", ["id"] = rpc["id"], ["result"] = new JObject() };
+                worker.HandleWorkerRpcResponseForTest("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/worker/sdk_ready\"}");
                 return worker;
             });
+            using var routing = Program.AttachWorkerResponseRoutingForTest();
             string session = "issue662-" + Guid.NewGuid().ToString("N");
 
             try

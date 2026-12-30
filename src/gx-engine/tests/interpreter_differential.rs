@@ -66,7 +66,11 @@ fn run_interpreted(project: &Path) -> Outcome {
 /// Compares the two paths on one project file. Returns a description of every difference.
 fn compare(project: &Path) -> Vec<String> {
     let scratch = Scratch::new();
-    let compiled = run_compiled(project, &scratch.0);
+    differences(&run_compiled(project, &scratch.0), project)
+}
+
+/// Compares a finished compiled run with the interpreter on the same project file.
+fn differences(compiled: &Outcome, project: &Path) -> Vec<String> {
     let interpreted = run_interpreted(project);
     let mut differences = Vec::new();
     if compiled.stdout != interpreted.stdout {
@@ -120,7 +124,7 @@ fn case(name: &str, project: Value, compiled_succeeds: bool) {
             "{name}: failed before any output"
         );
     }
-    let differences = compare(&path);
+    let differences = differences(&compiled, &path);
     assert!(differences.is_empty(), "{name}: {}", differences.join("\n"));
 }
 

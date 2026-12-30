@@ -46,7 +46,8 @@ fn a_write_drops_the_composition_coverage() {
 }
 
 /// A connection that cannot answer: any query fails, so an `Ok` answer proves the lookup stayed
-/// in memory.
+/// in memory. The query fails in the hook: `sqlcmd` keeps retrying an instance that does not
+/// exist until its 60 second login timeout, and that wait proves nothing about the lookup.
 fn unreachable_live_client() -> UdmClient {
     use crate::udm::connection::AuthMode;
     UdmClient::from_connection_info(KbConnectionInfo {
@@ -60,6 +61,7 @@ fn unreachable_live_client() -> UdmClient {
         host_name: None,
         detach_on_close: None,
     })
+    .with_live_sql_hook(|_sql| Err("the database cannot answer".to_string()))
 }
 
 #[test]

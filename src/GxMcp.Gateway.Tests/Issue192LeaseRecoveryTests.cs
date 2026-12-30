@@ -96,7 +96,8 @@ namespace GxMcp.Gateway.Tests
         public async Task ExpiredSessionLease_OpenReportsAliasSelectionSeparatelyFromLease()
         {
             using var fixture = RouteFixture.Create();
-            fixture.UseFakeWorker();
+            fixture.UseFakeWorker(answers: true);
+            using var routing = Program.AttachWorkerResponseRoutingForTest();
             string session = "issue192-open-" + Guid.NewGuid().ToString("N");
             Program.SetSessionSelectedKb(session, "orders", "C:/KB/Orders");
 
@@ -417,7 +418,9 @@ namespace GxMcp.Gateway.Tests
                 return new RouteFixture(state, directory, config, GetCurrentWorkerPool());
             }
 
-            internal void UseFakeWorker(bool ready = false)
+            /// <param name="answers">Replies to every command. A Worker that never does makes
+            /// genexus_kb action=open wait out its 2 s failure probe.</param>
+            internal void UseFakeWorker(bool ready = false, bool answers = false)
             {
                 _pool.SpawnFactoryForTest = handle =>
                 {
@@ -425,6 +428,11 @@ namespace GxMcp.Gateway.Tests
                     worker.SetProcessStateForTest(alive: true, exitConfirmed: false);
                     if (ready)
                         worker.HandleWorkerRpcResponseForTest("{\"jsonrpc\":\"2.0\",\"id\":\"ready\",\"result\":{}}");
+                    if (answers)
+                    {
+                        worker.FakeWorkerForTest = rpc => new JObject { ["jsonrpc"] = "2.0", ["id"] = rpc["id"], ["result"] = new JObject() };
+                        worker.HandleWorkerRpcResponseForTest("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/worker/sdk_ready\"}");
+                    }
                     return worker;
                 };
             }
