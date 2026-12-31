@@ -14,14 +14,14 @@
 //! against the SDK's output for the one KBTeste instance (`Trn353`); no other instance has been
 //! compared.
 
-use crate::catalog::{Catalog, KbObject, ObjectKind, ReferenceKind};
+use crate::catalog::{Catalog, KbObject, ObjectKind};
 use crate::csharp::prompt::capitalized_lower;
 use crate::csharp::template::{Fields, Template, Value};
 use crate::csharp::transaction_form::{attribute_facts, is_numeric_4, single_level_structure};
 use crate::csharp::unanimo_master::canonical;
 use crate::csharp::webform::{
-    WebPanelEnvironment, configured, describe_name, is_identifier, literal_ok, master_class_of,
-    master_names, part_text, settings_of, three_digits,
+    WebPanelEnvironment, describe_name, is_identifier, part_text, settings_of, single_master_class,
+    three_digits, validate_web_env,
 };
 use crate::udm::reader::WEBFORM_DEFAULT_PART;
 
@@ -207,19 +207,7 @@ pub fn plan_work_with(
         }
     }
 
-    let theme = configured(env.theme.as_deref(), "--web-theme", literal_ok)?;
-    let generator = configured(env.generator.as_deref(), "--web-generator", literal_ok)?;
-    let build = configured(
-        env.build_number.as_deref(),
-        "the build number in NetModel/Web/GXCFG.WEB",
-        |value| value.chars().all(|c| c.is_ascii_digit()),
-    )?;
-    if env.support_class.is_none() {
-        return Err(
-            "its class calls the GxWebStd helper, which the KB does not provide (NetModel/Web/GxWebStd.cs is missing)"
-                .to_string(),
-        );
-    }
+    let web_env = validate_web_env(env)?;
     let oid = three_digits(settings.entity_id, 0)?[..2].to_string();
 
     let mut scope = Fields::new();
@@ -234,9 +222,9 @@ pub fn plan_work_with(
     text("k_p", key.clone());
     text("k_U", key.to_ascii_uppercase());
     text("k_cap", capitalized_lower(&key));
-    text("theme", theme);
-    text("generator", generator);
-    text("build", build);
+    text("theme", web_env.theme);
+    text("generator", web_env.generator);
+    text("build", web_env.build_number);
     if role == Role::Transaction {
         let table_key = *env
             .table_keys
@@ -250,16 +238,10 @@ pub fn plan_work_with(
         text("tpk", table_key.to_string());
     }
     if role.has_master() {
-        let masters = master_names(
-            object,
-            catalog,
-            &[ReferenceKind::Uses, ReferenceKind::Calls],
-        )?;
-        let master = match masters.as_slice() {
-            [only] => only.clone(),
-            _ => return Err("it does not use exactly one master page".to_string()),
-        };
-        text("master_class", master_class_of(&master, catalog, env)?);
+        text(
+            "master_class",
+            single_master_class(object, catalog, env, None)?,
+        );
     }
     Ok(WorkWithClass { name, role, scope })
 }
