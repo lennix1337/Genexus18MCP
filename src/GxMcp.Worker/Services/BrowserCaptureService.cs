@@ -69,7 +69,7 @@ namespace GxMcp.Worker.Services
             // 1) Open target (best-effort; the existing PreviewService handles full launcher flow,
             //    here we just `open target.aspx` so the driver attaches a tab. If this fails, the
             //    subsequent eval calls return empty buffers.
-            var openRes = _invoker.Invoke("open " + Quote(target + ".aspx"), DefaultTimeoutMs);
+            var openRes = _invoker.Invoke("open " + BrowserDriverProcess.QuoteLegacyArgument(target + ".aspx"), DefaultTimeoutMs);
             if (openRes.ExitCode != 0 && !openRes.TimedOut)
             {
                 // Stubbed sub-verb may not exist in older driver versions — surface as warning, continue.
@@ -79,37 +79,22 @@ namespace GxMcp.Worker.Services
             // 2) Collect each requested stream via deterministic JS eval, parse JSON when possible.
             if (kinds.Contains("console"))
             {
-                var r = _invoker.Invoke("eval " + Quote("JSON.stringify(window.__gxConsoleErrors||[])"), DefaultTimeoutMs);
-                result["console"] = ParseJsonArrayOrEmpty(r.StdOut);
+                var r = _invoker.Invoke("eval " + BrowserDriverProcess.QuoteLegacyArgument("JSON.stringify(window.__gxConsoleErrors||[])"), DefaultTimeoutMs);
+                result["console"] = BrowserDriverProcess.ParseJsonArrayOrEmpty(r.StdOut);
             }
             if (kinds.Contains("network"))
             {
-                var r = _invoker.Invoke("eval " + Quote("JSON.stringify((performance.getEntriesByType('resource')||[]).map(function(e){return{name:e.name,duration:e.duration,status:e.responseStatus||0};}))"), DefaultTimeoutMs);
-                result["network"] = ParseJsonArrayOrEmpty(r.StdOut);
+                var r = _invoker.Invoke("eval " + BrowserDriverProcess.QuoteLegacyArgument("JSON.stringify((performance.getEntriesByType('resource')||[]).map(function(e){return{name:e.name,duration:e.duration,status:e.responseStatus||0};}))"), DefaultTimeoutMs);
+                result["network"] = BrowserDriverProcess.ParseJsonArrayOrEmpty(r.StdOut);
             }
             if (kinds.Contains("exceptions"))
             {
-                var r = _invoker.Invoke("eval " + Quote("JSON.stringify(window.__gxUnhandledErrors||[])"), DefaultTimeoutMs);
-                result["exceptions"] = ParseJsonArrayOrEmpty(r.StdOut);
+                var r = _invoker.Invoke("eval " + BrowserDriverProcess.QuoteLegacyArgument("JSON.stringify(window.__gxUnhandledErrors||[])"), DefaultTimeoutMs);
+                result["exceptions"] = BrowserDriverProcess.ParseJsonArrayOrEmpty(r.StdOut);
             }
 
             result["ok"] = true;
             return result;
         }
-
-        internal static JArray ParseJsonArrayOrEmpty(string s)
-        {
-            if (string.IsNullOrWhiteSpace(s)) return new JArray();
-            try
-            {
-                var t = JToken.Parse(s.Trim());
-                if (t is JArray a) return a;
-                return new JArray();
-            }
-            catch { return new JArray(); }
-        }
-
-        private static string Quote(string s) =>
-            "\"" + (s ?? string.Empty).Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
     }
 }

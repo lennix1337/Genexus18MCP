@@ -932,7 +932,7 @@ namespace GxMcp.Worker.Services
                 // single stuck CLI call can't bypass the wall-clock budget.
                 int StepTimeout() => (int)Math.Max(2000, Math.Min(DefaultCliTimeoutMs, budgetMs - sw.ElapsedMilliseconds));
 
-                var openRes = _runner.Run(cli, "open " + Quote(launcherUrl) + emulateNetArgs, StepTimeout());
+                var openRes = _runner.Run(cli, "open " + BrowserDriverProcess.QuoteLegacyArgument(launcherUrl) + emulateNetArgs, StepTimeout());
                 if (openRes.TimedOut && BudgetExceeded()) return Timeout("open_launcher");
                 if (openRes.TimedOut || openRes.ExitCode != 0)
                 {
@@ -954,7 +954,7 @@ namespace GxMcp.Worker.Services
                 string finalUrl = launcherUrl;
                 try
                 {
-                    var urlRes = _runner.Run(cli, "eval " + Quote("location.href"), Math.Min(StepTimeout(), 10000));
+                    var urlRes = _runner.Run(cli, "eval " + BrowserDriverProcess.QuoteLegacyArgument("location.href"), Math.Min(StepTimeout(), 10000));
                     var u = (urlRes.StdOut ?? "").Trim().Trim('"');
                     if (!string.IsNullOrEmpty(u)) finalUrl = u;
                 }
@@ -990,7 +990,7 @@ namespace GxMcp.Worker.Services
                         }
                         string loginJs = driver.BuildFillScript(present, out _);
                         if (!string.IsNullOrEmpty(loginJs))
-                            _runner.Run(cli, "eval " + Quote(loginJs), DefaultCliTimeoutMs);
+                            _runner.Run(cli, "eval " + BrowserDriverProcess.QuoteLegacyArgument(loginJs), DefaultCliTimeoutMs);
 
                         // Standard GAM submit button id is "GXSUBMIT" / class gxsubmit /
                         // sometimes a regular form submit. Try a couple of selectors.
@@ -1000,7 +1000,7 @@ namespace GxMcp.Worker.Services
                             "if(b){b.click();return 'clicked';}" +
                             "var f=document.forms[0];if(f){f.submit();return 'form.submit';}" +
                             "return 'no-submit';})()";
-                        _runner.Run(cli, "eval " + Quote(submitJs), DefaultCliTimeoutMs);
+                        _runner.Run(cli, "eval " + BrowserDriverProcess.QuoteLegacyArgument(submitJs), DefaultCliTimeoutMs);
 
                         // Allow the redirect to settle, then re-snapshot.
                         try { await Task.Delay(1500).ConfigureAwait(false); } catch { }
@@ -1034,14 +1034,14 @@ namespace GxMcp.Worker.Services
                         "var el=document.getElementsByName('{0}')[0]; if(el){{el.value={1};el.dispatchEvent(new Event('change'));}}",
                         EscapeJs(p.Name),
                         JsonConvert.SerializeObject(p.Value?.ToString() ?? ""));
-                    _runner.Run(cli, "eval " + Quote(js), DefaultCliTimeoutMs);
+                    _runner.Run(cli, "eval " + BrowserDriverProcess.QuoteLegacyArgument(js), DefaultCliTimeoutMs);
                 }
 
                 // 8) Click the link matching name OR href contains <name>.aspx
                 string clickJs = string.Format(
                     "var links=document.querySelectorAll('a'); for(var i=0;i<links.length;i++){{var l=links[i]; if((l.textContent||'').trim().toLowerCase()==='{0}'.toLowerCase() || (l.getAttribute('href')||'').toLowerCase().indexOf('{0}.aspx'.toLowerCase())>=0){{l.click(); break;}}}}",
                     EscapeJs(name));
-                _runner.Run(cli, "eval " + Quote(clickJs), DefaultCliTimeoutMs);
+                _runner.Run(cli, "eval " + BrowserDriverProcess.QuoteLegacyArgument(clickJs), DefaultCliTimeoutMs);
 
                 // 8a) FR#16 — GX-aware fill / click. After navigating to the
                 //     target panel, snapshot once and drive the GX form through
@@ -1067,7 +1067,7 @@ namespace GxMcp.Worker.Services
                             vals[p.Name] = p.Value?.ToString() ?? "";
                         string fillJs = driver.BuildFillScript(vals, out var fillErrors);
                         if (!string.IsNullOrEmpty(fillJs))
-                            _runner.Run(cli, "eval " + Quote(fillJs), DefaultCliTimeoutMs);
+                            _runner.Run(cli, "eval " + BrowserDriverProcess.QuoteLegacyArgument(fillJs), DefaultCliTimeoutMs);
                         var errArr = new JArray();
                         foreach (var e in fillErrors) errArr.Add(e);
                         fillReport["errors"] = errArr;
@@ -1079,7 +1079,7 @@ namespace GxMcp.Worker.Services
                     {
                         string evJs = driver.BuildClickScript(click);
                         if (!string.IsNullOrEmpty(evJs))
-                            _runner.Run(cli, "eval " + Quote(evJs), DefaultCliTimeoutMs);
+                            _runner.Run(cli, "eval " + BrowserDriverProcess.QuoteLegacyArgument(evJs), DefaultCliTimeoutMs);
                         fillReport["click"] = click;
                     }
 
@@ -1108,23 +1108,23 @@ namespace GxMcp.Worker.Services
                 }
                 if (captureSet.Contains("html"))
                 {
-                    var htmlRes = _runner.Run(cli, "eval " + Quote("document.documentElement.outerHTML"), DefaultCliTimeoutMs);
+                    var htmlRes = _runner.Run(cli, "eval " + BrowserDriverProcess.QuoteLegacyArgument("document.documentElement.outerHTML"), DefaultCliTimeoutMs);
                     captures["html"] = htmlRes.StdOut ?? "";
                 }
                 if (captureSet.Contains("console"))
                 {
-                    var conRes = _runner.Run(cli, "eval " + Quote("JSON.stringify(window.__gxConsoleErrors||[])"), DefaultCliTimeoutMs);
+                    var conRes = _runner.Run(cli, "eval " + BrowserDriverProcess.QuoteLegacyArgument("JSON.stringify(window.__gxConsoleErrors||[])"), DefaultCliTimeoutMs);
                     captures["console"] = conRes.StdOut ?? "";
                 }
                 if (captureSet.Contains("exceptions"))
                 {
-                    var exRes = _runner.Run(cli, "eval " + Quote("JSON.stringify(window.__gxUnhandledErrors||[])"), DefaultCliTimeoutMs);
-                    captures["exceptions"] = ParseJsonArrayOrEmpty(exRes.StdOut);
+                    var exRes = _runner.Run(cli, "eval " + BrowserDriverProcess.QuoteLegacyArgument("JSON.stringify(window.__gxUnhandledErrors||[])"), DefaultCliTimeoutMs);
+                    captures["exceptions"] = BrowserDriverProcess.ParseJsonArrayOrEmpty(exRes.StdOut);
                 }
                 if (captureSet.Contains("screenshot"))
                 {
                     try { Directory.CreateDirectory(baselineDir); } catch { }
-                    var shotRes = _runner.Run(cli, "screenshot " + Quote(screenshotPath), DefaultCliTimeoutMs);
+                    var shotRes = _runner.Run(cli, "screenshot " + BrowserDriverProcess.QuoteLegacyArgument(screenshotPath), DefaultCliTimeoutMs);
                     captures["screenshot"] = screenshotPath;
                     if (shotRes.ExitCode != 0) captures["screenshotError"] = shotRes.StdErr;
                 }
@@ -1329,20 +1329,6 @@ namespace GxMcp.Worker.Services
             if (string.IsNullOrWhiteSpace(s)) return null;
             try { return JObject.Parse(s); } catch { return null; }
         }
-
-        internal static JArray ParseJsonArrayOrEmpty(string s)
-        {
-            if (string.IsNullOrWhiteSpace(s)) return new JArray();
-            try
-            {
-                var token = JToken.Parse(s.Trim());
-                return token as JArray ?? new JArray();
-            }
-            catch { return new JArray(); }
-        }
-
-        private static string Quote(string s) =>
-            "\"" + (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
         private static string EscapeJs(string s) =>
             (s ?? "")
