@@ -3,7 +3,11 @@ import * as vscode from "vscode";
 import { GxFileSystemProvider, TYPE_SUFFIX } from "../gxFileSystem";
 import { GxShadowService } from "../gxShadowService";
 import { GxTreeProvider, GxTreeItem } from "../gxTreeProvider";
-import { GxDiagnosticProvider } from "../diagnosticProvider";
+import {
+  GxBuildDiagnosticProvider,
+  GxDiagnosticProvider,
+} from "../diagnosticProvider";
+import { GX_TASK_TYPE, GxTaskProvider } from "../gxTaskProvider";
 import {
   GxTestController,
   GxTestDiscoveryResult,
@@ -38,7 +42,6 @@ import { unwrapMcpResponsePayload } from "../utils/McpResponseEnvelope";
 import { isMcpSuccessResponse } from "../utils/McpResponseStatus";
 import {
   getGatewayFailureMessage,
-  runLifecycleCommand,
   runMcpCommand,
   stringifyGatewayResult,
 } from "./CommandRunner";
@@ -170,6 +173,7 @@ export class CommandManager {
   private readonly autoFixService: AiAutoFixService;
   private readonly autoFixPreviewProvider: AiAutoFixPreviewProvider;
   private readonly referenceProvider: GxReferenceProvider;
+  private readonly taskProvider: GxTaskProvider;
   private readonly outputChannels = new Map<string, vscode.OutputChannel>();
 
   constructor(
@@ -193,11 +197,19 @@ export class CommandManager {
     ) => Promise<boolean>,
     private readonly indexingStatusReporter?: IndexingStatusReporter,
     private readonly codeLensProvider?: GxCodeLensProvider,
+    taskProvider?: GxTaskProvider,
   ) {
     this.autoFixPreviewProvider =
       autoFixPreviewProvider ?? new AiAutoFixPreviewProvider();
     this.referenceProvider =
       referenceProvider ?? new GxReferenceProvider(this.provider);
+    if (taskProvider) {
+      this.taskProvider = taskProvider;
+    } else {
+      const buildDiagnostics = new GxBuildDiagnosticProvider();
+      this.context.subscriptions.push(buildDiagnostics);
+      this.taskProvider = new GxTaskProvider(this.provider, buildDiagnostics);
+    }
     this.autoFixService = new AiAutoFixService({
       callMcpTool: (name, args, customTimeout, signal) =>
         this.provider.callMcpTool(name, args, customTimeout, signal),
@@ -321,57 +333,24 @@ export class CommandManager {
     );
   }
 
-  /**
-   * The Gateway answers build, rebuild and reorg at once with a running job, and holds
-   * each poll for at most 50 s, so the outcome is only known by polling until it ends.
-   */
-  private async runLifecycleJob(args: Record<string, unknown>): Promise<any> {
-    let result = await this.provider.callMcpTool("genexus_lifecycle", args, 600000);
-    while (result?.job_id && /^(running|queued)$/i.test(result.status)) {
-      result = await this.provider.callMcpTool(
-        "genexus_lifecycle",
-        { action: "status", job_id: result.job_id, wait_until_done: true },
-        120000,
-      );
-    }
-    // Only a finished, successful job is a success: a reply still marked as
-    // running (or with no status) must not be announced as completed.
-    if (
-      !getGatewayFailureMessage("", result) &&
-      !/^(succeeded|success)$/i.test(result?.status ?? "")
-    ) {
-      return {
-        status: "error",
-        error: `The Gateway did not confirm completion (status: ${result?.status ?? "none"}). Check the job before retrying.`,
-      };
-    }
-    return result;
-  }
-
   private registerBuildCommands() {
     this.context.subscriptions.push(
       vscode.commands.registerCommand("nexus-ide.runReorg", async () => {
-        await runLifecycleCommand({
-          title: "Checking and Installing Database (Reorg)...",
-          failurePrefix: "Reorganization failed",
-          successMessage: "Reorganization successful.",
-          startLogLine: "[Reorg] Starting database reorganization...",
-          defaultSuccessLogLine: "Reorganization completed successfully.",
-          outputChannel: this.getOutputChannel("GeneXus Build"),
-          execute: () => this.runLifecycleJob({ action: "reorg" }),
-        });
+        const task = this.taskProvider.createTask(
+          { type: GX_TASK_TYPE, action: "reorg" },
+          "Reorg",
+          vscode.TaskGroup.Build,
+        );
+        await vscode.tasks.executeTask(task);
       }),
 
       vscode.commands.registerCommand("nexus-ide.buildKb", async () => {
-        await runLifecycleCommand({
-          title: "GeneXus: Building KB...",
-          failurePrefix: "Build KB failed",
-          successMessage: "Build KB completed!",
-          startLogLine: "[Build] Starting incremental Build KB...",
-          defaultSuccessLogLine: "Build KB completed successfully.",
-          outputChannel: this.getOutputChannel("GeneXus Build"),
-          execute: () => this.runLifecycleJob({ action: "build_all" }),
-        });
+        const task = this.taskProvider.createTask(
+          { type: GX_TASK_TYPE, action: "build_all" },
+          "Build KB",
+          vscode.TaskGroup.Build,
+        );
+        await vscode.tasks.executeTask(task);
       }),
 
       vscode.commands.registerCommand(
@@ -391,83 +370,22 @@ export class CommandManager {
             return;
           }
 
-          const outputChannel = this.getOutputChannel("GeneXus Build");
-          outputChannel.show();
-          outputChannel.appendLine(
-            `[Build] Starting 'Build with this only' for: ${objName}...`,
+          const task = this.taskProvider.createTask(
+            { type: GX_TASK_TYPE, action: "build", target: objName },
+            `Build ${objName}`,
+            vscode.TaskGroup.Build,
           );
-
-          await vscode.window.withProgress(
-            {
-              location: vscode.ProgressLocation.Notification,
-              title: `GeneXus: Building ${objName}...`,
-              cancellable: false,
-            },
-            async (_progress) => {
-              try {
-                const result = await this.runLifecycleJob({
-                  action: "build",
-                  target: objName,
-                });
-
-                if (/^succe(ss|eded)$/i.test(result?.status)) {
-                  outputChannel.appendLine(
-                    this.stringifyGatewayResult(result.output || result.message || result.summary) ||
-                      "Build completed successfully.",
-                  );
-                  vscode.window.showInformationMessage(
-                    `Build for ${objName} completed!`,
-                  );
-                } else {
-                  const errorMsg = result
-                    ? this.stringifyGatewayResult(
-                        result.error || result.output || result,
-                      )
-                    : "Empty response from Gateway.";
-                  outputChannel.appendLine(`BUILD ERROR:\n${errorMsg}`);
-                  vscode.window.showErrorMessage(
-                    `Build failed for ${objName}. Check the output log.`,
-                  );
-                }
-              } catch (e) {
-                outputChannel.appendLine(`CRITICAL ERROR: ${e}`);
-                vscode.window.showErrorMessage(
-                  `Error calling Gateway for Build: ${e}`,
-                );
-              }
-            },
-          );
+          await vscode.tasks.executeTask(task);
         },
       ),
 
       vscode.commands.registerCommand("nexus-ide.rebuildAll", async () => {
-        await vscode.window.withProgress(
-          {
-            location: vscode.ProgressLocation.Notification,
-            title: "Rebuilding All objects...",
-            cancellable: false,
-          },
-          async () => {
-            try {
-              const result = await this.runLifecycleJob({ action: "rebuild" });
-              const failureMessage = this.getGatewayFailureMessage(
-                "Rebuild All failed",
-                result,
-              );
-              if (failureMessage) {
-                Logger.error(`[Nexus IDE] ${failureMessage}`);
-                vscode.window.showErrorMessage(failureMessage);
-                return;
-              }
-              vscode.window.showInformationMessage("Rebuild All completed!");
-            } catch (e) {
-              Logger.error(`[Nexus IDE] Rebuild All failed: ${e}`);
-              vscode.window.showErrorMessage(
-                formatMcpErrorMessage("Rebuild All failed", e),
-              );
-            }
-          },
+        const task = this.taskProvider.createTask(
+          { type: GX_TASK_TYPE, action: "rebuild" },
+          "Rebuild All",
+          vscode.TaskGroup.Rebuild,
         );
+        await vscode.tasks.executeTask(task);
       }),
 
       vscode.commands.registerCommand(

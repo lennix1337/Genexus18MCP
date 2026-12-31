@@ -203,6 +203,8 @@ namespace GxMcp.Worker.Services
                 try { kb = _kb?.GetKB(); } catch { }
                 if (kb == null) return new List<string>();
 
+                var index = _indexCache?.GetIndex();
+
                 IEnumerable<object> EnumerateFromKeys()
                 {
                     foreach (var r in obj.GetReferencesTo())
@@ -211,11 +213,7 @@ namespace GxMcp.Worker.Services
 
                 return CollectSdkCallers(
                     EnumerateFromKeys(),
-                    fromKey =>
-                    {
-                        var s = kb.DesignModel.Objects.Get((dynamic)fromKey);
-                        return s != null ? (string)s.Name : null;
-                    },
+                    fromKey => ReferenceEdgeResolver.ResolveName(index, kb, fromKey),
                     SdkReferenceCap);
             }
             catch

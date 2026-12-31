@@ -4,7 +4,10 @@ import * as path from "path";
 import { GxFileSystemProvider } from "./gxFileSystem";
 import { GxTreeItem, GxTreeProvider } from "./gxTreeProvider";
 import { GxActionsProvider } from "./gxActionsProvider";
-import { GxDiagnosticProvider } from "./diagnosticProvider";
+import {
+  GxBuildDiagnosticProvider,
+  GxDiagnosticProvider,
+} from "./diagnosticProvider";
 import { GxShadowService } from "./gxShadowService";
 import { GxTestController } from "./gxTestController";
 import { GxCodeLensProvider } from "./codeLensProvider";
@@ -771,6 +774,9 @@ function initializeExtension(
   const diagnosticProvider = new GxDiagnosticProvider(provider);
   provider.setDiagnosticProvider(diagnosticProvider);
 
+  const buildDiagnosticProvider = new GxBuildDiagnosticProvider();
+  context.subscriptions.push(buildDiagnosticProvider);
+
   const treeProvider = new GxTreeProvider(
     shadowService.shadowRoot,
     context.extensionUri,
@@ -808,7 +814,13 @@ function initializeExtension(
     showCollapseAll: false,
   });
 
-  const providerManager = new ProviderManager(context, provider, shadowService);
+  const providerManager = new ProviderManager(
+    context,
+    provider,
+    shadowService,
+    undefined,
+    buildDiagnosticProvider,
+  );
   providerManager.register();
   activeCodeLensProvider = providerManager.codeLensProvider;
 
@@ -861,6 +873,7 @@ function initializeExtension(
     revealInExplorer,
     languageStatusManager,
     providerManager.codeLensProvider,
+    providerManager.taskProvider,
   );
   commandManager.register();
 
