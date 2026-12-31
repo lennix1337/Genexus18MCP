@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Worker.Services
 {
@@ -79,6 +80,23 @@ namespace GxMcp.Worker.Services
             }
             b.Append('\\', slashes * 2).Append('"');
             return b.ToString();
+        }
+
+        internal static string QuoteLegacyArgument(string value) =>
+            "\"" + (value ?? string.Empty).Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+        internal static JArray ParseJsonArrayOrEmpty(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return new JArray();
+            try
+            {
+                var token = JToken.Parse(raw.Trim());
+                return token as JArray ?? new JArray();
+            }
+            catch
+            {
+                return new JArray();
+            }
         }
     }
 
