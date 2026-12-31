@@ -34,6 +34,13 @@ namespace GxMcp.Worker.Models
         [JsonIgnore]
         public ConcurrentDictionary<string, string> GuidToKey { get; set; }
 
+        // Native EntityKey (TypeGuid-Id) → storage-key reverse map. Built alongside GuidToKey
+        // in IndexCacheService.BuildParentIndex and maintained on every incremental mutation
+        // so FindByEntityKey and reference-edge resolvers run in O(1) without SDK round-trips.
+        // Rebuilt from Objects on load/replace; not serialized (derivable).
+        [JsonIgnore]
+        public ConcurrentDictionary<string, string> EntityKeyToKey { get; set; }
+
         // Plan 002: derived secondary indexes so SearchService/ListService can intersect a
         // candidate set instead of scanning Objects.Values when a type and/or businessDomain
         // filter is present. Normalized (case-insensitive) key -> set of storage keys. Built
@@ -458,14 +465,20 @@ namespace GxMcp.Worker.Models
         }
 
         /// <summary>
-        /// Finds a cached object by its native EntityKey. The watcher uses this
-        /// read-only fallback when the SDK no longer returns an object for a key,
-        /// so a deletion can be mirrored without guessing from a bare name.
+        /// Finds a cached object by its native EntityKey.
+        /// Uses EntityKeyToKey (O(1)) when available, otherwise falls back to scanning Objects.
         /// </summary>
         public IndexEntry FindByEntityKey(string entityKey)
         {
             if (string.IsNullOrWhiteSpace(entityKey) || Objects == null) return null;
             string trimmed = entityKey.Trim();
+            if (EntityKeyToKey != null)
+            {
+                return EntityKeyToKey.TryGetValue(trimmed, out var key) && key != null
+                    && Objects.TryGetValue(key, out var entry)
+                    ? entry
+                    : null;
+            }
             foreach (var e in EnumerateObjects())
             {
                 if (string.Equals(e.EntityKey, trimmed, StringComparison.OrdinalIgnoreCase))

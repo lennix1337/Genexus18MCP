@@ -88,6 +88,7 @@ Run `dotnet build src/GxMcp.Gateway.Tests/GxMcp.Gateway.Tests.csproj -c Release 
 Run `pwsh -NoProfile -File scripts/tests/run-release-script-tests.ps1` for local PowerShell release, CI, and offline KB-guard script tests.
 Run `npm --prefix src/nexus-ide run lint` for local Nexus IDE ESLint validation (zero warnings enforced).
 Run `npm --prefix src/nexus-ide run package` followed by `NEXUS_VSIX=src/nexus-ide/nexus-ide-<version>.vsix node --test scripts/nexus-package.test.js` (in `pwsh`: `$env:NEXUS_VSIX = 'src/nexus-ide/nexus-ide-<version>.vsix'; node --test scripts/nexus-package.test.js`) for local Nexus IDE VSIX content verification.
+Run `node --test scripts/npm-audit-gate.test.js` and `node scripts/npm-audit-gate.js <root|nexus> <report.json> <package-lock.json> scripts/npm-audit-allowlist.json <audit-exit-code>` (using JSON output and exit code from `npm audit --audit-level=high --json`) to validate the npm dependency audit gate locally before pushing.
 Run `python -m unittest discover -s src/gx-engine/scripts -v` for local `gx-engine` Python script tests.
 Run `cargo clippy --manifest-path src/gx-engine/Cargo.toml --all-targets --locked --features tds -- -D warnings` and `cargo test --manifest-path src/gx-engine/Cargo.toml --lib --bins --locked --features tds` for local `gx-engine` `tds` feature validation.
 Named checks, `ripwire` gating and SDK-compatibility evidence: [`docs/agent-operations.md`](docs/agent-operations.md#build-checks-ripwire-and-sdk-compatibility).

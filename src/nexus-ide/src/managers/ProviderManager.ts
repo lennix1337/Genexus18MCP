@@ -28,6 +28,8 @@ import {
   AUTO_FIX_PREVIEW_SCHEME,
   AiAutoFixPreviewProvider,
 } from "../aiAutoFixService";
+import { GxBuildDiagnosticProvider } from "../diagnosticProvider";
+import { GX_TASK_TYPE, GxTaskProvider } from "../gxTaskProvider";
 
 export class ProviderManager {
   public historyProvider: any;
@@ -40,12 +42,16 @@ export class ProviderManager {
   public typeDefinitionProvider: GxTypeDefinitionProvider;
   public hoverProvider: GxHoverProvider;
   public completionProvider: GxCompletionItemProvider;
+  public buildDiagnosticProvider: GxBuildDiagnosticProvider;
+  public taskProvider: GxTaskProvider;
+  private readonly ownsBuildDiagnosticProvider: boolean;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly provider: GxFileSystemProvider,
     private readonly shadowService?: GxShadowService,
     private readonly navigationErrorNotifier: NavigationErrorNotifier = new NavigationErrorNotifier(),
+    buildDiagnosticProvider?: GxBuildDiagnosticProvider,
   ) {
     this.autoFixPreviewProvider = new AiAutoFixPreviewProvider();
     this.referenceProvider = new GxReferenceProvider(
@@ -65,6 +71,13 @@ export class ProviderManager {
     this.completionProvider = new GxCompletionItemProvider(
       this.provider,
       (uri) => this.provider.getPart(uri),
+    );
+    this.ownsBuildDiagnosticProvider = !buildDiagnosticProvider;
+    this.buildDiagnosticProvider =
+      buildDiagnosticProvider ?? new GxBuildDiagnosticProvider();
+    this.taskProvider = new GxTaskProvider(
+      this.provider,
+      this.buildDiagnosticProvider,
     );
   }
 
@@ -187,7 +200,11 @@ export class ProviderManager {
           this.autoFixPreviewProvider.delete(doc.uri);
         }
       }),
+      vscode.tasks.registerTaskProvider(GX_TASK_TYPE, this.taskProvider),
     );
+    if (this.ownsBuildDiagnosticProvider) {
+      this.context.subscriptions.push(this.buildDiagnosticProvider);
+    }
   }
 
   private registerHistoryProvider() {

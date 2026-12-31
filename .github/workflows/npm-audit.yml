@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       enforce:
-        description: 'Run the phase 2 audit gate (phase 1 is report-only)'
+        description: 'Run the audit gate (enabled by default; set false for a manual report-only run)'
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -54,7 +54,7 @@ jobs:
       - name: Summarize reports
         if: always()
         run: |
-          echo '## npm audit (phase 1: report-only)' >> "$GITHUB_STEP_SUMMARY"
+          echo '## npm audit (gate enforced by default)' >> "$GITHUB_STEP_SUMMARY"
           for tree in root nexus root-runtime nexus-runtime; do
             echo "### $tree (exit $(cat audit-reports/$tree.exit 2>/dev/null || echo unavailable))" >> "$GITHUB_STEP_SUMMARY"
             node -e 'try { const a=require(process.argv[1]); console.log("```json\n"+JSON.stringify(a.metadata?.vulnerabilities || a.error || {}, null, 2)+"\n```"); } catch(e) { console.log("Report unavailable: "+e.message); }' "$(pwd)/audit-reports/$tree.json" >> "$GITHUB_STEP_SUMMARY"
@@ -67,12 +67,12 @@ jobs:
           path: audit-reports/
           if-no-files-found: warn
       - name: Phase 2 gate (root)
-        if: ${{ inputs.enforce }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enforce }}
         env:
           AUDIT_EXIT_CODE: ${{ steps.root.outputs.code }}
         run: node scripts/npm-audit-gate.js root audit-reports/root.json package-lock.json scripts/npm-audit-allowlist.json "$AUDIT_EXIT_CODE"
       - name: Phase 2 gate (Nexus)
-        if: ${{ inputs.enforce && always() }}
+        if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.enforce) }}
         env:
           AUDIT_EXIT_CODE: ${{ steps.nexus.outputs.code }}
         run: node scripts/npm-audit-gate.js nexus audit-reports/nexus.json src/nexus-ide/package-lock.json scripts/npm-audit-allowlist.json "$AUDIT_EXIT_CODE"

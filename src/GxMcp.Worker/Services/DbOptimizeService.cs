@@ -338,7 +338,9 @@ namespace GxMcp.Worker.Services
             try { var t = _scopeObjects.FindObject(transactionName); if (t != null) targets.Add(t); } catch { }
             try { var tbl = _scopeObjects.FindObject(transactionName, "Table"); if (tbl != null) targets.Add(tbl); } catch { }
 
+            var index = _indexCache?.GetIndex();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenRefKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var obj in targets)
             {
                 try
@@ -348,12 +350,11 @@ namespace GxMcp.Worker.Services
                         if (names.Count >= 500) break;
                         try
                         {
-                            var s = kb?.DesignModel.Objects.Get(r.From);
-                            if (s != null)
-                            {
-                                string nm = (string)s.Name;
-                                if (!string.IsNullOrEmpty(nm) && seen.Add(nm)) names.Add(nm);
-                            }
+                            string refKey = ReferenceEdgeResolver.SafeKeyText(r.From);
+                            if (!string.IsNullOrEmpty(refKey) && !seenRefKeys.Add(refKey)) continue;
+
+                            string nm = ReferenceEdgeResolver.ResolveName(index, kb, r.From, refKey);
+                            if (!string.IsNullOrEmpty(nm) && seen.Add(nm)) names.Add(nm);
                         }
                         catch { }
                     }

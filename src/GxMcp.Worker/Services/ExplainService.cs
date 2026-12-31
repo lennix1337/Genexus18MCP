@@ -180,26 +180,36 @@ namespace GxMcp.Worker.Services
             {
                 var kb = _kbService?.GetKB();
                 if (kb == null) return (procs, trns);
+                var index = _kbService?.GetIndexCache()?.GetIndex();
 
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var reference in obj.GetReferences())
                 {
-                    string refKey = null;
-                    try { refKey = reference.To?.ToString(); } catch { }
+                    string refKey = ReferenceEdgeResolver.SafeKeyText(reference.To);
                     if (string.IsNullOrEmpty(refKey) || !seen.Add(refKey)) continue;
 
-                    KBObject targetObj = null;
-                    try { targetObj = kb.DesignModel.Objects.Get(reference.To); } catch { }
-                    if (targetObj == null) continue;
+                    var targetEdge = ReferenceEdgeResolver.ResolveMetadata(index, kb, reference.To, refKey);
+                    if (targetEdge == null) continue;
 
-                    string targetType = SdkReflection.Safe(() => targetObj.TypeDescriptor?.Name) ?? "";
-                    string targetName = targetObj.Name ?? "";
+                    string targetType = targetEdge.Type ?? "";
+                    string targetName = targetEdge.Name ?? "";
                     if (string.IsNullOrEmpty(targetName)) continue;
+
+                    bool isProcOrDp = string.Equals(targetType, "Procedure", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(targetType, "DataProvider", StringComparison.OrdinalIgnoreCase);
+                    bool isTrn = !isProcOrDp && string.Equals(targetType, "Transaction", StringComparison.OrdinalIgnoreCase);
+
+                    if (!isProcOrDp && !isTrn) continue;
+                    if ((isProcOrDp && procs.Count >= 5) || (isTrn && trns.Count >= 5))
+                    {
+                        if (procs.Count >= 5 && trns.Count >= 5) break;
+                        continue;
+                    }
 
                     var entry = new JObject
                     {
                         ["name"] = targetName,
-                        ["description"] = SdkReflection.Safe(() => targetObj.Description) ?? string.Empty
+                        ["description"] = targetEdge.Description ?? string.Empty
                     };
 
                     if (deep)
@@ -207,26 +217,32 @@ namespace GxMcp.Worker.Services
                         // one-level recurse: just include the called object's calls list (names only).
                         try
                         {
-                            var nested = new JArray();
-                            int cap = 0;
-                            foreach (var sub in targetObj.GetReferences())
+                            KBObject targetObj = targetEdge.SdkObject;
+                            if (targetObj == null)
                             {
-                                if (cap++ >= 5) break;
-                                KBObject subObj = null;
-                                try { subObj = kb.DesignModel.Objects.Get(sub.To); } catch { }
-                                if (subObj?.Name != null) nested.Add(subObj.Name);
+                                try { targetObj = kb.DesignModel.Objects.Get(reference.To); } catch { }
                             }
-                            if (nested.Count > 0) entry["calls"] = nested;
+                            if (targetObj != null)
+                            {
+                                var nested = new JArray();
+                                int cap = 0;
+                                foreach (var sub in targetObj.GetReferences())
+                                {
+                                    if (cap++ >= 5) break;
+                                    string subName = ReferenceEdgeResolver.ResolveName(index, kb, sub.To);
+                                    if (subName != null) nested.Add(subName);
+                                }
+                                if (nested.Count > 0) entry["calls"] = nested;
+                            }
                         }
                         catch { }
                     }
 
-                    if (string.Equals(targetType, "Procedure", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(targetType, "DataProvider", StringComparison.OrdinalIgnoreCase))
+                    if (isProcOrDp)
                     {
                         if (procs.Count < 5) procs.Add(entry);
                     }
-                    else if (string.Equals(targetType, "Transaction", StringComparison.OrdinalIgnoreCase))
+                    else if (isTrn)
                     {
                         if (trns.Count < 5) trns.Add(entry);
                     }
