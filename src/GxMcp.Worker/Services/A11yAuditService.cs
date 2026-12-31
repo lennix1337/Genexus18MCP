@@ -47,7 +47,7 @@ namespace GxMcp.Worker.Services
 
             if (!string.IsNullOrEmpty(driverPath))
             {
-                run = _invoker.Invoke("a11y " + Quote(target + ".aspx"), DefaultTimeoutMs);
+                run = _invoker.Invoke("a11y " + BrowserDriverProcess.QuoteLegacyArgument(target + ".aspx"), DefaultTimeoutMs);
                 if (run.ExitCode == 0 && !string.IsNullOrWhiteSpace(run.StdOut))
                     driverUsed = "chrome-devtools-axi";
             }
@@ -111,8 +111,5 @@ namespace GxMcp.Worker.Services
             score = Math.Max(0.0, 1.0 - 0.1 * violations.Count);
             return (violations, score);
         }
-
-        private static string Quote(string s) =>
-            "\"" + (s ?? string.Empty).Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
     }
 }
