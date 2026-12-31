@@ -1,6 +1,15 @@
 [
   {
-    "ghsa": "GHSA-3g3m-2fjr-6pw4",
+    "ghsa": "GHSA-qxr8-q827-836c",
+    "package": "glob",
+    "tree": "nexus",
+    "version": "13.0.7",
+    "reason": "Development-only Mocha dependency; npm suggests a major downgrade.",
+    "owner": "maintainers",
+    "expiresOn": "2027-02-20"
+  },
+  {
+    "ghsa": "GHSA-ph72-6qx5-m2gq",
     "package": "glob",
     "tree": "nexus",
     "version": "13.0.7",
@@ -10,6 +19,15 @@
   },
   {
     "ghsa": "GHSA-g3hv-75wg-m249",
+    "package": "minimatch",
+    "tree": "nexus",
+    "version": "10.2.6",
+    "reason": "Development-only dependency; npm suggests a major downgrade.",
+    "owner": "maintainers",
+    "expiresOn": "2027-02-20"
+  },
+  {
+    "ghsa": "GHSA-c859-jr93-m5j4",
     "package": "minimatch",
     "tree": "nexus",
     "version": "10.2.6",

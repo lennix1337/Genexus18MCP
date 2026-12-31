@@ -76,7 +76,7 @@ also read [`AGENTS.md`](../AGENTS.md).
 
 ## Architecture and debugging
 
-- [npm dependency audit](dependency-audit.md) — weekly reports, accepted advisories and the optional enforcement gate.
+- [npm dependency audit](dependency-audit.md) — weekly reports, accepted advisories and the default enforcement gate.
 
 - [Technical architecture](technical_architecture.md) — the Gateway/Worker runtime.
 - [Optional GxMcpHub](../src/GxMcpHub/README.md) — isolated per-KB profile, write policy, shared Gateway lifecycle, and Windows process supervision ([#1093](https://github.com/lennix1337/Genexus18MCP/issues/1093)).
