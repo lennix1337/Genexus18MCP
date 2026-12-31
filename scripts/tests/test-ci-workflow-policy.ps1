@@ -1216,6 +1216,52 @@ $npmAuditInlineExpr = $npmAuditWorkflow.Replace('scripts/npm-audit-allowlist.jso
 Assert-Policy ($npmAuditInlineExpr -ne $npmAuditWorkflow) 'mutation setup: step output expression was not reintroduced in npm-audit.yml.'
 Assert-Policy (@(Test-WorkflowRunExpressions $npmAuditInlineExpr 'npm-audit.yml' | Where-Object { $_ -like '*interpolates a GitHub expression inside run*' }).Count -ge 1) 'inline step output expression inside npm-audit.yml run: was not detected.'
 
+function Test-NpmAuditGatePolicy([string]$Workflow) {
+    $errors = @()
+    if ($Workflow -notmatch '(?ms)^on:\s*\r?\n.*?^  schedule:\s*\r?\n    - cron:') {
+        $errors += 'npm-audit.yml must trigger on schedule'
+    }
+    $enforceMatch = [regex]::Match($Workflow, '(?ms)^  workflow_dispatch:\s*\r?\n    inputs:\s*\r?\n      enforce:\s*\r?\n(?<body>(?:        [^\r\n]+\r?\n?)*)')
+    if (-not $enforceMatch.Success) {
+        $errors += 'npm-audit.yml must define workflow_dispatch.inputs.enforce'
+    } elseif ($enforceMatch.Groups['body'].Value -notmatch '(?m)^        default:\s*true\s*$') {
+        $errors += 'npm-audit.yml workflow_dispatch.inputs.enforce must default to true'
+    }
+    $auditJob = Get-JobBlock $Workflow 'audit'
+    if ($null -eq $auditJob) {
+        $errors += 'npm-audit.yml job audit is missing'
+        return $errors
+    }
+    $rootGate = [regex]::Match($auditJob, '(?ms)^      - name: Phase 2 gate \(root\)\s*\r?\n(?<body>(?:        [^\r\n]+\r?\n?)*)')
+    if (-not $rootGate.Success) {
+        $errors += 'npm-audit.yml must define Phase 2 gate (root)'
+    } elseif ($rootGate.Groups['body'].Value -notmatch '(?m)^        if:\s*\$\{\{\s*github\.event_name != ''workflow_dispatch'' \|\| inputs\.enforce\s*\}\}\s*$') {
+        $errors += 'Phase 2 gate (root) must run on schedule and default manual runs'
+    }
+    $nexusGate = [regex]::Match($auditJob, '(?ms)^      - name: Phase 2 gate \(Nexus\)\s*\r?\n(?<body>(?:        [^\r\n]+\r?\n?)*)')
+    if (-not $nexusGate.Success) {
+        $errors += 'npm-audit.yml must define Phase 2 gate (Nexus)'
+    } elseif ($nexusGate.Groups['body'].Value -notmatch '(?m)^        if:\s*\$\{\{\s*!cancelled\(\) && \(github\.event_name != ''workflow_dispatch'' \|\| inputs\.enforce\)\s*\}\}\s*$') {
+        $errors += 'Phase 2 gate (Nexus) must run with !cancelled() on schedule and default manual runs'
+    }
+    return $errors
+}
+
+Assert-Policy (@(Test-NpmAuditGatePolicy $npmAuditWorkflow).Count -eq 0) ('npm-audit.yml gate policy: ' + (@(Test-NpmAuditGatePolicy $npmAuditWorkflow) -join '; '))
+
+$npmAuditDefaultFalse = $npmAuditWorkflow -replace '(?m)^        default:\s*true\s*$', '        default: false'
+Assert-Policy ($npmAuditDefaultFalse -ne $npmAuditWorkflow) 'mutation setup: enforce default was not changed to false.'
+Assert-Policy (@(Test-NpmAuditGatePolicy $npmAuditDefaultFalse) -contains 'npm-audit.yml workflow_dispatch.inputs.enforce must default to true') 'enforce default: false in npm-audit.yml was not detected.'
+
+$npmAuditInputsOnly = $npmAuditWorkflow.Replace("github.event_name != 'workflow_dispatch' || inputs.enforce", 'inputs.enforce')
+Assert-Policy ($npmAuditInputsOnly -ne $npmAuditWorkflow) 'mutation setup: schedule gate condition was not reverted to inputs.enforce.'
+Assert-Policy (@(Test-NpmAuditGatePolicy $npmAuditInputsOnly) -contains 'Phase 2 gate (root) must run on schedule and default manual runs') 'inputs.enforce-only root gate in npm-audit.yml was not detected.'
+Assert-Policy (@(Test-NpmAuditGatePolicy $npmAuditInputsOnly) -contains 'Phase 2 gate (Nexus) must run with !cancelled() on schedule and default manual runs') 'inputs.enforce-only Nexus gate in npm-audit.yml was not detected.'
+
+$npmAuditNexusNoNotCancelled = $npmAuditWorkflow.Replace("!cancelled() && (github.event_name != 'workflow_dispatch' || inputs.enforce)", "github.event_name != 'workflow_dispatch' || inputs.enforce")
+Assert-Policy ($npmAuditNexusNoNotCancelled -ne $npmAuditWorkflow) 'mutation setup: !cancelled() guard was not removed from Phase 2 gate (Nexus).'
+Assert-Policy (@(Test-NpmAuditGatePolicy $npmAuditNexusNoNotCancelled) -contains 'Phase 2 gate (Nexus) must run with !cancelled() on schedule and default manual runs') 'missing !cancelled() on Phase 2 gate (Nexus) was not detected.'
+
 # ---- Behavior ---------------------------------------------------------------
 
 # Runs a CI script in this process, with the exit code a `pwsh -File` child would report
