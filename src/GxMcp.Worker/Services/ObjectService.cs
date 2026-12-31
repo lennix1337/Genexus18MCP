@@ -5550,11 +5550,9 @@ namespace GxMcp.Worker.Services
         private static string ComputeFileSha256(string path, out long length)
         {
             using (var stream = File.OpenRead(path))
-            using (var hash = SHA256.Create())
             {
                 length = stream.Length;
-                byte[] digest = hash.ComputeHash(stream);
-                return BitConverter.ToString(digest).Replace("-", string.Empty).ToLowerInvariant();
+                return HashHelper.Sha256Hex(stream);
             }
         }
 

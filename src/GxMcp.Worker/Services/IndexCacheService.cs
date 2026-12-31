@@ -734,11 +734,7 @@ namespace GxMcp.Worker.Services
             string canonical = input ?? string.Empty;
             try { canonical = Path.GetFullPath(canonical); } catch { /* keep raw on malformed paths */ }
             canonical = canonical.TrimEnd('\\', '/').ToLowerInvariant();
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-            {
-                var bytes = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(canonical));
-                return BitConverter.ToString(bytes).Replace("-", "").Substring(0, 16);
-            }
+            return HashHelper.Sha256HexUpper(canonical, 16);
         }
 
         // Orphan snapshot sweep (cache disk weight). Every historical KB path leaves
@@ -1781,9 +1777,7 @@ namespace GxMcp.Worker.Services
         private SnapshotMutexLease AcquireSnapshotMutex()
         {
             string identity = Path.GetFullPath(_snapshotSlotsPath ?? _indexPath ?? string.Empty).ToLowerInvariant();
-            string hash;
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-                hash = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", "");
+            string hash = HashHelper.Sha256HexUpper(identity);
 
             var mutex = new System.Threading.Mutex(false, "Local\\GxMcp.IndexCache." + hash);
             bool acquired = false;
@@ -2139,9 +2133,8 @@ namespace GxMcp.Worker.Services
 
         private string GetShardFileSha256(string path)
         {
-            using (var sha = System.Security.Cryptography.SHA256.Create())
             using (var stream = OpenShardFileForRead(path))
-                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+                return HashHelper.Sha256HexUpper(stream);
         }
 
         private sealed class HashingReadStream : Stream
@@ -3122,12 +3115,7 @@ namespace GxMcp.Worker.Services
             }
         }
 
-        private string GetFileSha256(string path)
-        {
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-            using (var stream = File.OpenRead(path))
-                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
-        }
+        private string GetFileSha256(string path) => HashHelper.Sha256HexUpperFile(path);
 
         // v2.6.8: defensive reads for KBObject SDK accessors that can throw on
         // partially-loaded objects. Callers want a sentinel ("unknown") rather than

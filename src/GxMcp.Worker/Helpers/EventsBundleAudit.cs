@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
 using Artech.Architecture.Common.Objects;
 using Newtonsoft.Json;
@@ -112,10 +111,10 @@ namespace GxMcp.Worker.Helpers
             var distributed = Path.Combine(baseDirectory ?? AppDomain.CurrentDomain.BaseDirectory, ManifestName);
             // A missing or unreadable copy beside the Worker is a refusal of its own, not a preflight crash.
             string distributedHash;
-            try { distributedHash = FileHash(distributed); }
+            try { distributedHash = HashHelper.Sha256HexFile(distributed); }
             catch (IOException) { throw new InvalidOperationException("Unverified Events SDK bundle assembly: distributed audit manifest"); }
             catch (UnauthorizedAccessException) { throw new InvalidOperationException("Unverified Events SDK bundle assembly: distributed audit manifest"); }
-            RequireExactHash(Hash(_manifestBytes), distributedHash, "distributed audit manifest");
+            RequireExactHash(HashHelper.Sha256Hex(_manifestBytes), distributedHash, "distributed audit manifest");
             string root = sdkRoot ?? Path.GetDirectoryName(typeof(KBObject).Assembly.Location);
             string rootPrefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             var entries = ((JArray)_manifest["assemblies"]).ToDictionary(a => (string)a["relativePath"], StringComparer.OrdinalIgnoreCase);
@@ -124,7 +123,7 @@ namespace GxMcp.Worker.Helpers
                 string path = Path.GetFullPath(Path.Combine(root, (string)entry["relativePath"]));
                 if (!path.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Invalid relative Events SDK audit path.");
-                string hash = FileHash(path);
+                string hash = HashHelper.Sha256HexFile(path);
                 RequireExactHash((string)entry["sha256"], hash, (string)entry["name"]);
                 if (_criticalHashes.ContainsKey((string)entry["name"])) hashes[(string)entry["name"]] = hash;
             }
@@ -144,7 +143,7 @@ namespace GxMcp.Worker.Helpers
                     unknown.Add(name);
                     continue;
                 }
-                RequireExactHash((string)entry["sha256"], FileHash(assembly.Location), name);
+                RequireExactHash((string)entry["sha256"], HashHelper.Sha256HexFile(assembly.Location), name);
                 loaded++;
             }
             // Every unknown loaded assembly is named at once, so one run shows the whole gap; the save is still refused.
@@ -153,7 +152,7 @@ namespace GxMcp.Worker.Helpers
             int? patternInstances = scope == ScopeKbWithoutPatternInstances ? RequireNoPatternInstances(countPatternInstances) : (int?)null;
             var report = new JObject
             {
-                ["manifestSha256"] = Hash(_manifestBytes), ["installedAssembliesVerified"] = entries.Count,
+                ["manifestSha256"] = HashHelper.Sha256Hex(_manifestBytes), ["installedAssembliesVerified"] = entries.Count,
                 ["loadedAssembliesVerified"] = loaded, ["bundleId"] = BundleId,
                 ["nativeVerification"] = NativeVerification.DeepClone()
             };
@@ -176,19 +175,6 @@ namespace GxMcp.Worker.Helpers
         private EventsBundleScopeException Uncountable(Exception ex)
             => new EventsBundleScopeException("The " + BundleId + " bundle is verified only for Knowledge Bases without pattern instances,"
                 + " and the instances of this one could not be counted (" + ex.GetType().Name + ").");
-
-        private static string FileHash(string path)
-        {
-            using (var stream = File.OpenRead(path))
-            using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(stream));
-        }
-
-        private static string Hash(byte[] bytes)
-        {
-            using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(bytes));
-        }
-
-        private static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
     }
 
     // Every audited bundle the Worker knows. A new bundle is added here only together with its manifest, and the manifest

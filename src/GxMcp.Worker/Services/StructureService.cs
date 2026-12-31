@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Reflection;
 using System.Text;
 using System.Xml;
@@ -738,7 +737,7 @@ namespace GxMcp.Worker.Services
 
                 string removedIdentity = AttributeIdentity(targetAttribute);
                 string globalGuid = globalAttribute.Guid.ToString("D");
-                string globalHash = Hash(CaptureEntity(globalAttribute).Data);
+                string globalHash = HashHelper.Sha256HexUpper(CaptureEntity(globalAttribute).Data);
                 JArray groupsBefore = CaptureSubtypeGroups(globalAttribute);
                 var beforeNames = attributes.Select(a => a.Name).ToList();
                 var afterNames = beforeNames.Where((n, i) => i != oldPosition).ToList();
@@ -1459,8 +1458,8 @@ namespace GxMcp.Worker.Services
                         ["transactionAttributeId"] = attr.Id,
                         ["transactionAttributeGuid"] = attr.Guid.ToString("D"),
                         ["globalAttributeGuid"] = attr.Attribute?.Guid.ToString("D"),
-                        ["itemHash"] = Hash(SerializeItem(attr)),
-                        ["globalAttributeHash"] = attr.Attribute == null ? null : Hash(CaptureEntity(attr.Attribute).Data)
+                        ["itemHash"] = HashHelper.Sha256HexUpper(SerializeItem(attr)),
+                        ["globalAttributeHash"] = attr.Attribute == null ? null : HashHelper.Sha256HexUpper(CaptureEntity(attr.Attribute).Data)
                     };
                 if (!string.Equals(id, movedIdentity, StringComparison.OrdinalIgnoreCase)) attrOrder.Add(id);
             }
@@ -1483,12 +1482,6 @@ namespace GxMcp.Worker.Services
 
         private static string AttributeIdentity(TransactionAttribute attr) =>
             "attribute:" + (attr.Attribute?.Guid ?? attr.Guid).ToString("D");
-
-        private static string Hash(byte[] data)
-        {
-            using (var sha = SHA256.Create())
-                return BitConverter.ToString(sha.ComputeHash(data ?? new byte[0])).Replace("-", string.Empty);
-        }
 
         private string PersistStructureSnapshot(Transaction trn, TransactionSnapshot snapshot, string operation = "move-attribute")
         {
@@ -1583,7 +1576,7 @@ namespace GxMcp.Worker.Services
 
             var global = Artech.Genexus.Common.Objects.Attribute.Get(persisted.Model, attributeName);
             if (global == null || !string.Equals(global.Guid.ToString("D"), globalGuid, StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(Hash(CaptureEntity(global).Data), globalHash, StringComparison.OrdinalIgnoreCase))
+                || !string.Equals(HashHelper.Sha256HexUpper(CaptureEntity(global).Data), globalHash, StringComparison.OrdinalIgnoreCase))
             {
                 error = "The KB-global Attribute was removed or changed while detaching the Transaction reference.";
                 return false;

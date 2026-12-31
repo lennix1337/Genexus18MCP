@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 using Artech.Architecture.Common.Objects;
@@ -51,7 +50,7 @@ namespace GxMcp.Worker.Helpers
                 {
                     ["part"] = p.Name, ["format"] = p.VerificationFormat,
                     ["restoreFormat"] = p.Format, ["length"] = p.VerificationData.Length,
-                    ["hash"] = HashBytes(p.VerificationData)
+                    ["hash"] = HashHelper.Sha256Hex(p.VerificationData)
                 }));
         }
 
@@ -327,8 +326,8 @@ namespace GxMcp.Worker.Helpers
                     ["afterRestoreFormat"] = after?.Format,
                     ["beforeLength"] = before?.VerificationData?.Length ?? 0,
                     ["afterLength"] = after?.VerificationData?.Length ?? 0,
-                    ["beforeHash"] = before == null ? null : HashBytes(before.VerificationData),
-                    ["afterHash"] = after == null ? null : HashBytes(after.VerificationData)
+                    ["beforeHash"] = before == null ? null : HashHelper.Sha256Hex(before.VerificationData),
+                    ["afterHash"] = after == null ? null : HashHelper.Sha256Hex(after.VerificationData)
                 });
             }
             return result;
@@ -395,19 +394,16 @@ namespace GxMcp.Worker.Helpers
 
         internal static string ComputeAggregateHash(byte[] objectXml, IDictionary<string, PartSnapshot> parts)
         {
-            using (var sha = SHA256.Create())
+            var buffer = new List<byte>();
+            buffer.AddRange(objectXml ?? new byte[0]);
+            foreach (var part in parts.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
             {
-                var buffer = new List<byte>();
-                buffer.AddRange(objectXml ?? new byte[0]);
-                foreach (var part in parts.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
-                {
-                    buffer.AddRange(Utf8(part.Key));
-                    buffer.Add(0);
-                    buffer.AddRange(part.Value.VerificationData ?? new byte[0]);
-                    buffer.Add(0xff);
-                }
-                return ToHex(sha.ComputeHash(buffer.ToArray()));
+                buffer.AddRange(Utf8(part.Key));
+                buffer.Add(0);
+                buffer.AddRange(part.Value.VerificationData ?? new byte[0]);
+                buffer.Add(0xff);
             }
+            return HashHelper.Sha256Hex(buffer.ToArray());
         }
 
         internal static string[] FindChangedPartKeys(
@@ -692,18 +688,6 @@ namespace GxMcp.Worker.Helpers
             if (element.Parent == null) return element.Name.LocalName;
             int ordinal = element.Parent.Elements(element.Name).TakeWhile(x => x != element).Count() + 1;
             return element.Name.LocalName + "[" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture) + "]";
-        }
-
-        private static string ToHex(byte[] bytes)
-        {
-            var sb = new StringBuilder(bytes.Length * 2);
-            foreach (byte b in bytes) sb.Append(b.ToString("x2"));
-            return sb.ToString();
-        }
-
-        private static string HashBytes(byte[] bytes)
-        {
-            using (var sha = SHA256.Create()) return ToHex(sha.ComputeHash(bytes ?? new byte[0]));
         }
 
         private static byte[] SerializeEntityData(object entity)

@@ -4,7 +4,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
 using Artech.Architecture.Common.Objects;
 using Artech.Genexus.Common.Objects;
 using Artech.Genexus.Common.Parts;
@@ -115,7 +114,7 @@ namespace GxMcp.Worker.Helpers
                 OptionalAssembly = "DVelop.Patterns.WorkWithPlus",
                 LoadedLocations = name => AppDomain.CurrentDomain.GetAssemblies()
                     .Where(a => a.GetName().Name == name).Select(a => a.Location).ToArray(),
-                HashFile = path => Hash(File.ReadAllBytes(path)),
+                HashFile = HashHelper.Sha256HexFile,
                 FileVersion = FileVersion,
                 CompleteBundleTriggerHashes = EventsBundleAudits.TriggerHashes,
                 VerifyCompleteBundle = hashes => EventsBundleAudits.Verify(obj.Name, hashes, countInstances),
@@ -306,12 +305,6 @@ namespace GxMcp.Worker.Helpers
         internal static JArray ChangedOthers(Dictionary<Guid, string> before, Dictionary<Guid, string> after, Guid target)
             => new JArray(before.Keys.Concat(after.Keys).Distinct().Where(g => g != target
                 && (!before.ContainsKey(g) || !after.ContainsKey(g) || before[g] != after[g])).Select(g => g.ToString()));
-
-        private static string Hash(byte[] value)
-        {
-            using (var sha = SHA256.Create())
-                return BitConverter.ToString(sha.ComputeHash(value)).Replace("-", "").ToLowerInvariant();
-        }
 
         // Diagnostic only: the assembly file version printed beside a hash prefix, never used to decide.
         private static string FileVersion(string path)

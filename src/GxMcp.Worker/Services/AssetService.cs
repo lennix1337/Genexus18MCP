@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
+using GxMcp.Worker.Helpers;
 using GxMcp.Worker.Utils;
 using Newtonsoft.Json.Linq;
 
@@ -145,7 +145,7 @@ namespace GxMcp.Worker.Services
                 string fullPath = ResolvePath(kbRoot, path, true);
                 byte[] content = Convert.FromBase64String(contentBase64);
 
-                string existingHash = File.Exists(fullPath) ? ComputeSha256(File.ReadAllBytes(fullPath)) : string.Empty;
+                string existingHash = File.Exists(fullPath) ? HashHelper.Sha256HexFile(fullPath) : string.Empty;
 
                 string directory = Path.GetDirectoryName(fullPath);
                 if (!string.IsNullOrWhiteSpace(directory) && !Directory.Exists(directory))
@@ -156,8 +156,8 @@ namespace GxMcp.Worker.Services
                 File.WriteAllBytes(fullPath, content);
 
                 byte[] persistedBytes = File.ReadAllBytes(fullPath);
-                string persistedHash = ComputeSha256(persistedBytes);
-                string expectedHash = ComputeSha256(content);
+                string persistedHash = HashHelper.Sha256Hex(persistedBytes);
+                string expectedHash = HashHelper.Sha256Hex(content);
                 if (!string.Equals(persistedHash, expectedHash, StringComparison.OrdinalIgnoreCase))
                 {
                     return Models.McpResponse.Err(
@@ -252,9 +252,8 @@ namespace GxMcp.Worker.Services
             try
             {
                 using (var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var sha = SHA256.Create())
                 {
-                    sha256 = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                    sha256 = HashHelper.Sha256Hex(stream);
                 }
             }
             catch (IOException) { }
@@ -282,7 +281,7 @@ namespace GxMcp.Worker.Services
                 ["fileName"] = Path.GetFileName(fullPath),
                 ["size"] = bytes.LongLength,
                 ["mimeType"] = GuessMimeType(fullPath),
-                ["sha256"] = ComputeSha256(bytes)
+                ["sha256"] = HashHelper.Sha256Hex(bytes)
             };
 
             if (includeContent)
@@ -296,14 +295,6 @@ namespace GxMcp.Worker.Services
         private static string GetRelativePath(string kbRoot, string fullPath)
         {
             return PathSafety.MakeRelative(kbRoot, fullPath);
-        }
-
-        private static string ComputeSha256(byte[] bytes)
-        {
-            using (var sha = SHA256.Create())
-            {
-                return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
-            }
         }
 
         private static string GuessMimeType(string path)

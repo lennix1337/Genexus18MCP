@@ -795,11 +795,7 @@ namespace GxMcp.Worker.Services
             if (_writer == null) return null;
             string src = _writer.ReadObjectSource(target, part);
             if (src == null) return null;
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(src));
-                return BitConverter.ToString(hash).Replace("-", "").Substring(0, 16);
-            }
+            return HashHelper.Sha256HexUpper(src, 16);
         }
 
         private JObject BuildMutationPreview(string target, string part, string desiredContent, string expectedVersion = null)
@@ -886,13 +882,7 @@ namespace GxMcp.Worker.Services
         }
 
         private static string ComputeVersionToken(string content)
-        {
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(content ?? string.Empty));
-                return BitConverter.ToString(hash).Replace("-", string.Empty).Substring(0, 16);
-            }
-        }
+            => HashHelper.Sha256HexUpper(content ?? string.Empty, 16);
 
         private sealed class AppliedTargetRecord
         {

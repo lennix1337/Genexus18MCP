@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 
 namespace GxMcp.Worker.Helpers
 {
@@ -263,20 +261,10 @@ namespace GxMcp.Worker.Helpers
         /// "restored". Callers must therefore treat a null hash as "nothing to
         /// compare", never as a match.</para>
         /// </summary>
-        internal static string Sha256Hex(string value)
-        {
-            if (value == null) return null;
-            using (var sha = SHA256.Create())
-            {
-                var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(value));
-                var builder = new StringBuilder(bytes.Length * 2);
-                foreach (var b in bytes) builder.Append(b.ToString("x2"));
-                return builder.ToString();
-            }
-        }
+        internal static string Sha256Hex(string value) => HashHelper.Sha256Hex(value);
 
         /// <summary>SHA-256 with null folded into the empty string, for the cases that do mean the same.</summary>
-        internal static string Sha256OrEmpty(string value) => Sha256Hex(value ?? string.Empty);
+        internal static string Sha256OrEmpty(string value) => HashHelper.Sha256OrEmpty(value);
 
         // ------------------------------------------------------- property bag
 

@@ -3,10 +3,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using GxMcp.Worker.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -935,15 +935,7 @@ namespace GxMcp.Worker.Services
             return lines;
         }
 
-        internal static string Sha256(byte[] bytes)
-        {
-            using (var sha = SHA256.Create())
-            {
-                var hex = new StringBuilder(64);
-                foreach (byte b in sha.ComputeHash(bytes)) hex.Append(b.ToString("x2", CultureInfo.InvariantCulture));
-                return hex.ToString();
-            }
-        }
+        internal static string Sha256(byte[] bytes) => HashHelper.Sha256Hex(bytes);
 
         // GeneXus writes these files in UTF-8 or in the machine's ANSI code page, without saying which.
         internal static string Decode(byte[] bytes)

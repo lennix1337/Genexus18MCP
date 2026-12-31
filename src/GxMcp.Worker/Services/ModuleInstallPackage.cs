@@ -3,13 +3,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Packaging;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Xml;
 using System.Xml.Linq;
 using Artech.Architecture.Common;
 using Artech.Architecture.Common.Parts;
 using Artech.Architecture.Common.Services;
 using Artech.Genexus.Common;
+using GxMcp.Worker.Helpers;
 
 namespace GxMcp.Worker.Services
 {
@@ -43,8 +43,7 @@ namespace GxMcp.Worker.Services
             {
                 using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    string hash;
-                    using (var sha = SHA256.Create()) hash = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
+                    string hash = HashHelper.Sha256Hex(file);
                     file.Position = 0;
                     using (var package = Package.Open(file, FileMode.Open, FileAccess.Read))
                     {
