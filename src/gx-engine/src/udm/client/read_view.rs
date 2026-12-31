@@ -16,7 +16,7 @@ impl UdmClient {
         let mut view = match &self.connection_info {
             Some(info) => {
                 let mut view = Self::from_connection_info(info.clone());
-                #[cfg(test)]
+                #[cfg(any(test, debug_assertions))]
                 if let Some(hook) = &self.live_sql_hook {
                     view.live_sql_hook = Some(hook.clone());
                     view.read_session = Some(Arc::new(Mutex::new(None)));
@@ -24,7 +24,7 @@ impl UdmClient {
                     let session = live::ReadSession::start_consistent(info)?;
                     view.read_session = Some(Arc::new(Mutex::new(Some(session))));
                 }
-                #[cfg(not(test))]
+                #[cfg(not(any(test, debug_assertions)))]
                 {
                     let session = live::ReadSession::start_consistent(info)?;
                     view.read_session = Some(Arc::new(Mutex::new(Some(session))));

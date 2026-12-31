@@ -555,6 +555,168 @@ fn load_closure_catalog(
     ))
 }
 
+/// Which `WebPanelEnvironment` SQL queries a catalog needs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WebEnvNeeds {
+    need_theme: bool,
+    need_webpanel_facts: bool,
+    need_transaction_facts: bool,
+}
+
+impl WebEnvNeeds {
+    const ALL: Self = Self {
+        need_theme: true,
+        need_webpanel_facts: true,
+        need_transaction_facts: true,
+    };
+
+    fn from_catalog(catalog: &gx_engine::catalog::Catalog) -> Self {
+        let mut needs = Self::default();
+        for object in catalog.objects() {
+            match object.kind {
+                gx_engine::catalog::ObjectKind::WebPanel => {
+                    needs.need_theme = true;
+                    needs.need_webpanel_facts = true;
+                }
+                gx_engine::catalog::ObjectKind::Transaction => {
+                    needs.need_theme = true;
+                    needs.need_transaction_facts = true;
+                }
+                _ => {}
+            }
+            if needs.need_webpanel_facts && needs.need_transaction_facts {
+                break;
+            }
+        }
+        needs
+    }
+}
+
+/// Always-needed build setup read from the KB folder, GeneXus install, and persistent UDM session.
+struct BaseRebuildEnvironment {
+    runtime_version: Option<String>,
+    client_config: Result<String, String>,
+    model_files: Vec<gx_engine::csharp::model_files::ModelFileGroup>,
+    web_environment: gx_engine::csharp::webform::WebPanelEnvironment,
+}
+
+/// Reads the build setup every KB-backed rebuild needs (`runtime_version`, `client_config`,
+/// `model_files`, `generator`, `build_number`, and `support_class`), leaving kind-gated
+/// `web_environment` SQL maps empty until [`populate_web_env_facts`] runs.
+fn load_base_rebuild_environment(
+    kb: &std::path::Path,
+    install_dir: &std::path::Path,
+    kb_client: &Result<gx_engine::udm::client::UdmClient, String>,
+    web_theme: Option<String>,
+    web_generator: Option<String>,
+    web_masters: std::collections::BTreeMap<String, String>,
+) -> BaseRebuildEnvironment {
+    let runtime_version = gx_engine::rebuild::genexus_runtime_version_from_kb(kb);
+    // Plain WebPanels: the build number comes from the KB; theme, generator and master class
+    // paths are explicit. An unset option refuses each plain panel by name.
+    let client_config = gx_engine::csharp::webform::web_client_config_from_kb(kb);
+    // Messages and runtime configuration: from the KB's entities and stored model properties, and
+    // the install's message text (GX18_INSTALL_DIR). A group that cannot be read fails a run that writes it.
+    let model_files = gx_engine::csharp::model_files::model_files_from_kb(
+        kb_client.as_ref().map_err(String::clone),
+        install_dir,
+    );
+    // Theme and generator text: the explicit options, else the KB's stored theme and the
+    // install's version, as the SDK reads them. Neither found leaves each web object refused by name.
+    let generator = web_generator
+        .or_else(|| gx_engine::csharp::webform::web_generator_from_install(install_dir));
+    let web_environment = gx_engine::csharp::webform::WebPanelEnvironment {
+        theme: web_theme,
+        generator,
+        master_classes: web_masters,
+        build_number: gx_engine::csharp::webform::web_build_number_from_kb(kb),
+        support_class: gx_engine::csharp::webform::web_support_from_kb(kb),
+        design_classes: std::collections::BTreeMap::new(),
+        object_guids: std::collections::BTreeMap::new(),
+        attributes: std::collections::BTreeMap::new(),
+        table_keys: std::collections::BTreeMap::new(),
+        subtype_groups: std::collections::BTreeMap::new(),
+    };
+    BaseRebuildEnvironment {
+        runtime_version,
+        client_config,
+        model_files,
+        web_environment,
+    }
+}
+
+/// Populates only the `WebPanelEnvironment` SQL facts required by `needs`, reusing `kb_client`'s
+/// existing persistent reader session.
+fn populate_web_env_facts(
+    web_environment: &mut gx_engine::csharp::webform::WebPanelEnvironment,
+    kb_client: &Result<gx_engine::udm::client::UdmClient, String>,
+    needs: WebEnvNeeds,
+) {
+    if needs.need_theme && web_environment.theme.is_none() {
+        web_environment.theme = kb_web_theme(kb_client);
+    }
+    if needs.need_webpanel_facts {
+        // Layout class references resolve against the KB's design system; a KB without one
+        // resolves nothing, and each panel naming a class is refused by name.
+        web_environment.design_classes = kb_client
+            .as_ref()
+            .map_err(String::clone)
+            .and_then(|client| client.design_system_classes())
+            .unwrap_or_else(|error| {
+                eprintln!("design-system classes not read: {error}");
+                std::collections::BTreeMap::new()
+            });
+        // Image, SDT and Domain references resolve to their entity GUIDs; a KB whose objects are not
+        // read resolves none, and each panel that is matched by them is refused by name.
+        web_environment.object_guids = kb_client
+            .as_ref()
+            .map_err(String::clone)
+            .and_then(|client| client.object_guids())
+            .unwrap_or_else(|error| {
+                eprintln!("object GUIDs not read: {error}");
+                std::collections::BTreeMap::new()
+            });
+    }
+    if needs.need_transaction_facts {
+        // Attribute ids and titles and table keys name a Transaction's members; a KB whose
+        // attributes are not read resolves none, and each Transaction is refused by name.
+        web_environment.attributes = kb_client
+            .as_ref()
+            .map_err(String::clone)
+            .and_then(|client| client.attribute_facts())
+            .unwrap_or_else(|error| {
+                eprintln!("attributes not read: {error}");
+                std::collections::BTreeMap::new()
+            });
+        web_environment.table_keys = kb_client
+            .as_ref()
+            .map_err(String::clone)
+            .and_then(|client| client.table_keys())
+            .unwrap_or_else(|error| {
+                eprintln!("table keys not read: {error}");
+                std::collections::BTreeMap::new()
+            });
+        web_environment.subtype_groups = kb_client
+            .as_ref()
+            .map_err(String::clone)
+            .and_then(|client| client.subtype_groups())
+            .unwrap_or_else(|error| {
+                eprintln!("subtype groups not read: {error}");
+                std::collections::BTreeMap::new()
+            });
+    }
+}
+
+/// Populates only the `WebPanelEnvironment` SQL facts required for `catalog`'s object kinds.
+fn populate_targeted_web_env_facts(
+    web_environment: &mut gx_engine::csharp::webform::WebPanelEnvironment,
+    kb_client: &Result<gx_engine::udm::client::UdmClient, String>,
+    catalog: &gx_engine::catalog::Catalog,
+) {
+    let needs = WebEnvNeeds::from_catalog(catalog);
+    populate_web_env_facts(web_environment, kb_client, needs);
+}
+
 /// The theme the KB's generating environment uses; `None`, with the reason on stderr, when it is not read.
 fn kb_web_theme(kb_client: &Result<gx_engine::udm::client::UdmClient, String>) -> Option<String> {
     let client = kb_client.as_ref().ok()?;
@@ -725,92 +887,34 @@ fn execute_rebuild_all(
     // The catalog load happens before the pipeline, so `total_ms` does not include it; it is reported apart.
     let catalog_started = Instant::now();
     let mut closure_entry: Option<gx_engine::catalog::ObjectId> = None;
-    // The build environment (runtime version, web configuration, messages, design classes, GUIDs,
-    // attributes) is read on its own SQL session while the catalog loads: neither reads the other.
+    let targeted_build = only_object.is_some();
+    // The build environment (runtime version, web configuration, messages, and for full-KB builds
+    // also design classes, GUIDs, attributes) is read on its own SQL session while the catalog loads.
+    // Targeted builds defer kind-gated web_environment SQL queries until the loaded catalog's object
+    // kinds are known, reusing the same persistent UdmClient session.
     let (catalog, (runtime_version, client_config, model_files, web_environment)) =
         std::thread::scope(|scope| -> Result<_, String> {
             let kb = &kb;
             let environment = scope.spawn(move || {
-                let runtime_version =
-                    gx_engine::rebuild::genexus_runtime_version_from_kb(std::path::Path::new(&kb));
-                // Plain WebPanels: the build number comes from the KB; theme, generator and master class
-                // paths are explicit. An unset option refuses each plain panel by name.
-                let client_config = gx_engine::csharp::webform::web_client_config_from_kb(
-                    std::path::Path::new(&kb),
-                );
-                // Messages and runtime configuration: from the KB's entities and stored model properties, and
-                // the install's message text (GX18_INSTALL_DIR). A group that cannot be read fails a run that writes it.
                 // One client, one persistent reader session, for every KB read that configures the build.
                 let kb_client = gx_engine::udm::client::UdmClient::connect_kb(kb).map(|client| {
                     client.with_persistent_reads().with_design_model_id(
                         build_model_id.unwrap_or(gx_engine::udm::DEFAULT_DESIGN_MODEL_ID),
                     )
                 });
-                let model_files = gx_engine::csharp::model_files::model_files_from_kb(
-                    kb_client.as_ref().map_err(String::clone),
-                    &gx_engine::csharp::model_files::genexus_install_dir(),
+                let install_dir = gx_engine::csharp::model_files::genexus_install_dir();
+                let mut base = load_base_rebuild_environment(
+                    std::path::Path::new(kb),
+                    &install_dir,
+                    &kb_client,
+                    web_theme,
+                    web_generator,
+                    web_masters,
                 );
-                // Theme and generator text: the explicit options, else the KB's stored theme and the
-                // install's version, as the SDK reads them. Neither found leaves each web object refused by name.
-                let theme = web_theme.or_else(|| kb_web_theme(&kb_client));
-                let generator = web_generator.or_else(|| {
-                    gx_engine::csharp::webform::web_generator_from_install(
-                        &gx_engine::csharp::model_files::genexus_install_dir(),
-                    )
-                });
-                let web_environment = gx_engine::csharp::webform::WebPanelEnvironment {
-                    theme,
-                    generator,
-                    master_classes: web_masters,
-                    build_number: gx_engine::csharp::webform::web_build_number_from_kb(
-                        std::path::Path::new(&kb),
-                    ),
-                    support_class: gx_engine::csharp::webform::web_support_from_kb(
-                        std::path::Path::new(&kb),
-                    ),
-                    // Layout class references resolve against the KB's design system; a KB without one
-                    // resolves nothing, and each panel naming a class is refused by name.
-                    design_classes: kb_client
-                        .clone()
-                        .and_then(|client| client.design_system_classes())
-                        .unwrap_or_else(|error| {
-                            eprintln!("design-system classes not read: {error}");
-                            std::collections::BTreeMap::new()
-                        }),
-                    // Image, SDT and Domain references resolve to their entity GUIDs; a KB whose objects are not
-                    // read resolves none, and each panel that is matched by them is refused by name.
-                    object_guids: kb_client
-                        .clone()
-                        .and_then(|client| client.object_guids())
-                        .unwrap_or_else(|error| {
-                            eprintln!("object GUIDs not read: {error}");
-                            std::collections::BTreeMap::new()
-                        }),
-                    // Attribute ids and titles and table keys name a Transaction's members; a KB whose
-                    // attributes are not read resolves none, and each Transaction is refused by name.
-                    attributes: kb_client
-                        .clone()
-                        .and_then(|client| client.attribute_facts())
-                        .unwrap_or_else(|error| {
-                            eprintln!("attributes not read: {error}");
-                            std::collections::BTreeMap::new()
-                        }),
-                    table_keys: kb_client
-                        .clone()
-                        .and_then(|client| client.table_keys())
-                        .unwrap_or_else(|error| {
-                            eprintln!("table keys not read: {error}");
-                            std::collections::BTreeMap::new()
-                        }),
-                    subtype_groups: kb_client
-                        .clone()
-                        .and_then(|client| client.subtype_groups())
-                        .unwrap_or_else(|error| {
-                            eprintln!("subtype groups not read: {error}");
-                            std::collections::BTreeMap::new()
-                        }),
-                };
-                (runtime_version, client_config, model_files, web_environment)
+                if !targeted_build {
+                    populate_web_env_facts(&mut base.web_environment, &kb_client, WebEnvNeeds::ALL);
+                }
+                (base, kb_client)
             });
             let build_model = build_model_id.unwrap_or(gx_engine::udm::DEFAULT_DESIGN_MODEL_ID);
             let catalog = match (only_object, catalog_cache) {
@@ -839,10 +943,21 @@ fn execute_rebuild_all(
                 (Some(name), _) => load_one_object_catalog(kb, &name, build_model)?,
             };
 
-            let environment = environment
+            let (mut base, kb_client) = environment
                 .join()
                 .map_err(|_| "the build environment reader panicked".to_string())?;
-            Ok((catalog, environment))
+            if targeted_build {
+                populate_targeted_web_env_facts(&mut base.web_environment, &kb_client, &catalog);
+            }
+            Ok((
+                catalog,
+                (
+                    base.runtime_version,
+                    base.client_config,
+                    base.model_files,
+                    base.web_environment,
+                ),
+            ))
         })?;
 
     *category = DiagnosticCategory::Build;
@@ -1096,5 +1211,425 @@ mod tests {
         .unwrap_err();
         assert_eq!(error, "object 'PAlpha' was not found in the active model");
         assert_eq!(category, DiagnosticCategory::Input);
+    }
+
+    fn catalog_with_kinds(kinds: &[gx_engine::catalog::ObjectKind]) -> gx_engine::catalog::Catalog {
+        let mut objects = std::collections::BTreeMap::new();
+        for (idx, kind) in kinds.iter().enumerate() {
+            let id = gx_engine::catalog::ObjectId::new(format!("obj_{idx}")).unwrap();
+            let mut obj = gx_engine::catalog::KbObject::new(id.clone(), format!("Obj{idx}"), *kind);
+            if *kind == gx_engine::catalog::ObjectKind::Procedure {
+                obj.source_parts.push(gx_engine::catalog::SourcePart {
+                    name: "SOURCE".into(),
+                    source: "&X = 1\n".into(),
+                });
+            }
+            objects.insert(id, obj);
+        }
+        gx_engine::catalog::Catalog::from_objects_map(objects)
+    }
+
+    fn live_hook_client(
+        recorded: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> gx_engine::udm::client::UdmClient {
+        use gx_engine::udm::connection::{AuthMode, KbConnectionInfo};
+        gx_engine::udm::client::UdmClient::from_connection_info(KbConnectionInfo {
+            server_instance: "(LocalDB)\\GxEngineTest".into(),
+            db_name: "gx_engine_test".into(),
+            auth_mode: AuthMode::Integrated,
+            create_db_in_kb_folder: None,
+            directory: None,
+            data_file: None,
+            log_file: None,
+            host_name: None,
+            detach_on_close: None,
+        })
+        .with_persistent_reads()
+        .with_live_sql_hook(move |sql| {
+            recorded.lock().unwrap().push(sql.to_string());
+            if sql.contains("'Language'") {
+                return Ok("1\tEnglish\n".to_string());
+            }
+            Ok(String::new())
+        })
+    }
+
+    fn is_theme_query(sql: &str) -> bool {
+        sql.contains("Udm.Types.Model") && sql.contains("<Name>Theme</Name><Value>")
+    }
+
+    fn is_design_system_classes_query(sql: &str) -> bool {
+        sql.contains("EntityTypeName = 'DesignSystemClass'")
+    }
+
+    fn is_object_guids_query(sql: &str) -> bool {
+        sql.contains("EntityTypeName IN ('Image', 'SDT', 'SDTLevelEntity', 'Domain')")
+    }
+
+    fn is_attribute_facts_query(sql: &str) -> bool {
+        sql.contains("EntityTypeName = 'Attribute'") && sql.contains("EntityVersionProperties")
+    }
+
+    fn is_table_keys_query(sql: &str) -> bool {
+        sql.contains("EntityTypeName = 'Table'") && sql.contains("TablePK")
+    }
+
+    fn is_subtype_groups_query(sql: &str) -> bool {
+        sql.contains("EntityTypeName = 'Group'") && sql.contains("ModelCrossReference")
+    }
+
+    #[test]
+    fn web_env_needs_covers_all_four_catalog_combinations() {
+        let non_web = catalog_with_kinds(&[
+            gx_engine::catalog::ObjectKind::Procedure,
+            gx_engine::catalog::ObjectKind::DataProvider,
+            gx_engine::catalog::ObjectKind::StructuredDataType,
+            gx_engine::catalog::ObjectKind::Domain,
+        ]);
+        assert_eq!(
+            WebEnvNeeds::from_catalog(&non_web),
+            WebEnvNeeds {
+                need_theme: false,
+                need_webpanel_facts: false,
+                need_transaction_facts: false,
+            }
+        );
+
+        let webpanel_only = catalog_with_kinds(&[
+            gx_engine::catalog::ObjectKind::Procedure,
+            gx_engine::catalog::ObjectKind::WebPanel,
+        ]);
+        assert_eq!(
+            WebEnvNeeds::from_catalog(&webpanel_only),
+            WebEnvNeeds {
+                need_theme: true,
+                need_webpanel_facts: true,
+                need_transaction_facts: false,
+            }
+        );
+
+        let transaction_only = catalog_with_kinds(&[
+            gx_engine::catalog::ObjectKind::StructuredDataType,
+            gx_engine::catalog::ObjectKind::Transaction,
+        ]);
+        assert_eq!(
+            WebEnvNeeds::from_catalog(&transaction_only),
+            WebEnvNeeds {
+                need_theme: true,
+                need_webpanel_facts: false,
+                need_transaction_facts: true,
+            }
+        );
+
+        let mixed = catalog_with_kinds(&[
+            gx_engine::catalog::ObjectKind::WebPanel,
+            gx_engine::catalog::ObjectKind::Transaction,
+            gx_engine::catalog::ObjectKind::Procedure,
+        ]);
+        assert_eq!(WebEnvNeeds::from_catalog(&mixed), WebEnvNeeds::ALL);
+    }
+
+    #[test]
+    fn targeted_web_env_sql_queries_are_gated_by_catalog_object_kinds() {
+        // 1. Non-web catalog: 0 web_environment SQL queries, preserves explicit --web-theme.
+        let queries = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let client = Ok(live_hook_client(queries.clone()));
+        let non_web = catalog_with_kinds(&[
+            gx_engine::catalog::ObjectKind::Procedure,
+            gx_engine::catalog::ObjectKind::DataProvider,
+            gx_engine::catalog::ObjectKind::StructuredDataType,
+            gx_engine::catalog::ObjectKind::Domain,
+        ]);
+        let mut env = gx_engine::csharp::webform::WebPanelEnvironment {
+            theme: Some("ExplicitTheme".into()),
+            ..Default::default()
+        };
+        populate_targeted_web_env_facts(&mut env, &client, &non_web);
+        assert!(
+            queries.lock().unwrap().is_empty(),
+            "targeted non-web build must issue 0 web_environment SQL queries, got: {:?}",
+            *queries.lock().unwrap()
+        );
+        assert_eq!(env.theme.as_deref(), Some("ExplicitTheme"));
+        assert!(env.design_classes.is_empty());
+        assert!(env.object_guids.is_empty());
+        assert!(env.attributes.is_empty());
+        assert!(env.table_keys.is_empty());
+        assert!(env.subtype_groups.is_empty());
+
+        // 2. WebPanel-only catalog: theme + design_system_classes + object_guids, 0 Transaction queries.
+        let queries = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let client = Ok(live_hook_client(queries.clone()));
+        let webpanel_only = catalog_with_kinds(&[gx_engine::catalog::ObjectKind::WebPanel]);
+        let mut env = gx_engine::csharp::webform::WebPanelEnvironment::default();
+        populate_targeted_web_env_facts(&mut env, &client, &webpanel_only);
+        {
+            let recorded = queries.lock().unwrap();
+            assert_eq!(recorded.iter().filter(|q| is_theme_query(q)).count(), 1);
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|q| is_design_system_classes_query(q))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                recorded.iter().filter(|q| is_object_guids_query(q)).count(),
+                1
+            );
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|q| is_attribute_facts_query(q))
+                    .count(),
+                0
+            );
+            assert_eq!(
+                recorded.iter().filter(|q| is_table_keys_query(q)).count(),
+                0
+            );
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|q| is_subtype_groups_query(q))
+                    .count(),
+                0
+            );
+        }
+
+        // 2b. WebPanel-only with explicit --web-theme skips default_web_theme query.
+        let queries = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let client = Ok(live_hook_client(queries.clone()));
+        let mut env = gx_engine::csharp::webform::WebPanelEnvironment {
+            theme: Some("Unanimo".into()),
+            ..Default::default()
+        };
+        populate_targeted_web_env_facts(&mut env, &client, &webpanel_only);
+        {
+            let recorded = queries.lock().unwrap();
+            assert_eq!(recorded.iter().filter(|q| is_theme_query(q)).count(), 0);
+            assert_eq!(recorded.len(), 2);
+        }
+
+        // 3. Transaction-only catalog: theme + attribute_facts + table_keys + subtype_groups, 0 WebPanel queries.
+        let queries = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let client = Ok(live_hook_client(queries.clone()));
+        let txn_only = catalog_with_kinds(&[gx_engine::catalog::ObjectKind::Transaction]);
+        let mut env = gx_engine::csharp::webform::WebPanelEnvironment::default();
+        populate_targeted_web_env_facts(&mut env, &client, &txn_only);
+        {
+            let recorded = queries.lock().unwrap();
+            assert_eq!(recorded.iter().filter(|q| is_theme_query(q)).count(), 1);
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|q| is_design_system_classes_query(q))
+                    .count(),
+                0
+            );
+            assert_eq!(
+                recorded.iter().filter(|q| is_object_guids_query(q)).count(),
+                0
+            );
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|q| is_attribute_facts_query(q))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                recorded.iter().filter(|q| is_table_keys_query(q)).count(),
+                1
+            );
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|q| is_subtype_groups_query(q))
+                    .count(),
+                1
+            );
+        }
+
+        // 4. Mixed catalog: all 6 web_environment SQL queries run.
+        let queries = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let client = Ok(live_hook_client(queries.clone()));
+        let mixed = catalog_with_kinds(&[
+            gx_engine::catalog::ObjectKind::WebPanel,
+            gx_engine::catalog::ObjectKind::Transaction,
+        ]);
+        let mut env = gx_engine::csharp::webform::WebPanelEnvironment::default();
+        populate_targeted_web_env_facts(&mut env, &client, &mixed);
+        {
+            let recorded = queries.lock().unwrap();
+            assert_eq!(recorded.len(), 6);
+            assert_eq!(recorded.iter().filter(|q| is_theme_query(q)).count(), 1);
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|q| is_design_system_classes_query(q))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                recorded.iter().filter(|q| is_object_guids_query(q)).count(),
+                1
+            );
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|q| is_attribute_facts_query(q))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                recorded.iter().filter(|q| is_table_keys_query(q)).count(),
+                1
+            );
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|q| is_subtype_groups_query(q))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn targeted_procedure_build_preserves_support_class_model_files_and_emitted_artifacts() {
+        let root = std::env::temp_dir().join(format!(
+            "gx_targeted_web_env_support_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let kb_dir = root.join("kb");
+        let web_dir = kb_dir.join("NetModel").join("Web");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(
+            web_dir.join("GxWebStd.cs"),
+            "namespace GeneXus.Programs { public class GxWebStd { } }\n",
+        )
+        .unwrap();
+
+        let catalog = catalog_with_kinds(&[gx_engine::catalog::ObjectKind::Procedure]);
+        let install_dir = root.join("no-install");
+
+        // Targeted path: load_base_rebuild_environment + populate_targeted_web_env_facts.
+        let targeted_queries = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let targeted_client = Ok(live_hook_client(targeted_queries.clone()));
+        let mut targeted_env = load_base_rebuild_environment(
+            &kb_dir,
+            &install_dir,
+            &targeted_client,
+            None,
+            None,
+            std::collections::BTreeMap::new(),
+        );
+        let base_query_count = targeted_queries.lock().unwrap().len();
+        populate_targeted_web_env_facts(
+            &mut targeted_env.web_environment,
+            &targeted_client,
+            &catalog,
+        );
+        assert_eq!(
+            targeted_queries.lock().unwrap().len(),
+            base_query_count,
+            "targeted Procedure build must not add any web_environment SQL queries"
+        );
+        assert!(targeted_env.web_environment.support_class.is_some());
+
+        // Baseline path: load_base_rebuild_environment + WebEnvNeeds::ALL.
+        let baseline_queries = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let baseline_client = Ok(live_hook_client(baseline_queries.clone()));
+        let mut baseline_env = load_base_rebuild_environment(
+            &kb_dir,
+            &install_dir,
+            &baseline_client,
+            None,
+            None,
+            std::collections::BTreeMap::new(),
+        );
+        populate_web_env_facts(
+            &mut baseline_env.web_environment,
+            &baseline_client,
+            WebEnvNeeds::ALL,
+        );
+        assert_eq!(
+            baseline_queries.lock().unwrap().len(),
+            base_query_count + 6,
+            "baseline eager path runs all 6 web_environment SQL queries"
+        );
+
+        assert_eq!(
+            targeted_env.web_environment.support_class,
+            baseline_env.web_environment.support_class
+        );
+        assert_eq!(targeted_env.model_files, baseline_env.model_files);
+
+        // Emit with both options and compare every emitted file byte-for-byte.
+        let targeted_out = root.join("out_targeted");
+        let baseline_out = root.join("out_baseline");
+        let targeted_opts = gx_engine::rebuild::RebuildOptions::new("net8.0")
+            .with_skip_compile(true)
+            .with_client_config(targeted_env.client_config)
+            .with_model_files(targeted_env.model_files)
+            .with_web_environment(targeted_env.web_environment);
+        let baseline_opts = gx_engine::rebuild::RebuildOptions::new("net8.0")
+            .with_skip_compile(true)
+            .with_client_config(baseline_env.client_config)
+            .with_model_files(baseline_env.model_files)
+            .with_web_environment(baseline_env.web_environment);
+
+        let targeted_report =
+            gx_engine::rebuild::rebuild_all(&catalog, &targeted_out, &targeted_opts).unwrap();
+        let baseline_report =
+            gx_engine::rebuild::rebuild_all(&catalog, &baseline_out, &baseline_opts).unwrap();
+
+        assert_eq!(
+            targeted_report.emitted_files.len(),
+            baseline_report.emitted_files.len()
+        );
+        assert!(
+            targeted_out.join("GxWebServicesConfig.cs").is_file(),
+            "write_model_support must emit SUPPORT_FILES"
+        );
+        assert!(
+            targeted_out.join("log.config").is_file(),
+            "write_model_support must emit runtime configuration model_files"
+        );
+        assert!(
+            targeted_out.join("CloudServices.config").is_file(),
+            "write_model_support must emit CloudServices.config"
+        );
+        for (targeted_file, baseline_file) in targeted_report
+            .emitted_files
+            .iter()
+            .zip(&baseline_report.emitted_files)
+        {
+            assert_eq!(
+                targeted_file
+                    .strip_prefix(&targeted_out)
+                    .unwrap_or(targeted_file),
+                baseline_file
+                    .strip_prefix(&baseline_out)
+                    .unwrap_or(baseline_file),
+                "emitted relative paths must match"
+            );
+            assert_eq!(
+                std::fs::read(targeted_out.join(targeted_file)).unwrap(),
+                std::fs::read(baseline_out.join(baseline_file)).unwrap(),
+                "emitted file '{}' must match baseline byte-for-byte",
+                targeted_file.display()
+            );
+        }
+
+        // Repeated targeted rebuild on the same catalog produces the exact same WebPanelEnvironment
+        // and emitted artifacts (preserving options_digest determinism).
+        let repeat_report =
+            gx_engine::rebuild::rebuild_all(&catalog, &targeted_out, &targeted_opts).unwrap();
+        assert_eq!(repeat_report.emitted_files, targeted_report.emitted_files);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

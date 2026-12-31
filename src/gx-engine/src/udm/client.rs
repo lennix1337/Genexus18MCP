@@ -60,14 +60,14 @@ struct BulkCoverage {
     root_version: Option<Option<i32>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 type LiveSqlFn = dyn Fn(&str) -> Result<String, String> + Send + Sync;
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 #[derive(Clone)]
 pub(crate) struct LiveSqlHook(pub(crate) Arc<LiveSqlFn>);
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 impl std::fmt::Debug for LiveSqlHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("LiveSqlHook(..)")
@@ -91,7 +91,7 @@ pub struct UdmClient {
     design_model_id: i32,
     /// Whether writes are executed against the live SQL Server / LocalDB database.
     live_writes: bool,
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     live_sql_hook: Option<LiveSqlHook>,
 }
 
@@ -107,7 +107,7 @@ impl UdmClient {
             consistent_read: false,
             design_model_id: crate::udm::reader::DEFAULT_DESIGN_MODEL_ID,
             live_writes: false,
-            #[cfg(test)]
+            #[cfg(any(test, debug_assertions))]
             live_sql_hook: None,
         }
     }
@@ -126,7 +126,7 @@ impl UdmClient {
             consistent_read: false,
             design_model_id: crate::udm::reader::DEFAULT_DESIGN_MODEL_ID,
             live_writes: false,
-            #[cfg(test)]
+            #[cfg(any(test, debug_assertions))]
             live_sql_hook: None,
         }
     }
@@ -143,7 +143,7 @@ impl UdmClient {
             consistent_read: false,
             design_model_id: crate::udm::reader::DEFAULT_DESIGN_MODEL_ID,
             live_writes: false,
-            #[cfg(test)]
+            #[cfg(any(test, debug_assertions))]
             live_sql_hook: None,
         }
     }
@@ -189,10 +189,11 @@ impl UdmClient {
         &self.storage
     }
 
-    /// Attaches a test-only SQL execution hook so unit tests can capture and answer live SQL queries
-    /// deterministically without spawning `sqlcmd`.
-    #[cfg(test)]
-    pub(crate) fn with_live_sql_hook(
+    /// Attaches a test-only SQL execution hook so unit and binary tests can capture and answer live
+    /// SQL queries deterministically without spawning `sqlcmd`.
+    #[doc(hidden)]
+    #[cfg(any(test, debug_assertions))]
+    pub fn with_live_sql_hook(
         mut self,
         hook: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
     ) -> Self {
@@ -273,7 +274,7 @@ impl UdmClient {
             .connection_info
             .as_ref()
             .ok_or_else(|| "No connection info configured for live SQL execution".to_string())?;
-        #[cfg(test)]
+        #[cfg(any(test, debug_assertions))]
         if let Some(hook) = &self.live_sql_hook {
             return (hook.0)(sql);
         }
