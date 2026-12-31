@@ -228,6 +228,12 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "nexus-ide.syncWithKb",
+        "title": "Sync Object with KB",
+        "category": "GeneXus",
+        "icon": "$(sync)"
+      },
+      {
         "command": "nexus-ide.indexKb",
         "title": "Index KB",
         "category": "GeneXus"

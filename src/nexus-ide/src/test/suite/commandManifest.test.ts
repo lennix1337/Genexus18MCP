@@ -64,6 +64,21 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
     assert.ok(forceSave, "expected nexus-ide.forceSave in contributes.commands");
     assert.strictEqual(forceSave!.category, "GeneXus");
     assert.strictEqual(forceSave!.title, "Force Save (Ignore Locks)");
+
+    const syncWithKb = manifest.contributes.commands.find(
+      (entry) => entry.command === "nexus-ide.syncWithKb",
+    );
+    assert.ok(syncWithKb, "expected nexus-ide.syncWithKb in contributes.commands");
+    assert.strictEqual(syncWithKb!.category, "GeneXus");
+    assert.strictEqual(syncWithKb!.title, "Sync Object with KB");
+    const syncPaletteRule = (manifest.contributes.menus.commandPalette ?? []).find(
+      (rule) => rule.command === "nexus-ide.syncWithKb" && rule.when === "false",
+    );
+    assert.strictEqual(
+      syncPaletteRule,
+      undefined,
+      "nexus-ide.syncWithKb must remain discoverable in the Command Palette",
+    );
   });
 
   test("all switchPart commands are hidden from Command Palette while preserved in editor/title", () => {
