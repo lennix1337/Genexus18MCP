@@ -235,7 +235,7 @@ namespace GxMcp.Worker.Tests
                     new SearchIndex.IndexEntry { Name = "KeepMe", Type = "Procedure", Guid = Guid.NewGuid().ToString(), EntityKey = ek2 }
                 });
 
-                cache.RemoveEntry("DropMe", "Procedure");
+                cache.RemoveEntry("Procedure", "DropMe");
 
                 var idx = cache.GetIndex();
                 Assert.False(idx.EntityKeyToKey.ContainsKey(ek1));
