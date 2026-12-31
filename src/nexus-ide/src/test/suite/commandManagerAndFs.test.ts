@@ -552,42 +552,27 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
     }
   });
 
-  test("nexus-ide.rebuildAll reports errors on failure payloads and completion only on success", async () => {
+  test("nexus-ide.rebuildAll delegates to vscode.tasks.executeTask with rebuild definition", async () => {
     const harness = createCommandHarness();
+    const origExecuteTask = vscode.tasks.executeTask;
+    const executedTasks: vscode.Task[] = [];
+    (vscode.tasks as any).executeTask = async (task: vscode.Task) => {
+      executedTasks.push(task);
+      return { task, terminate: () => {} };
+    };
     try {
       const handler = harness.commands.get("nexus-ide.rebuildAll")!;
-
-      const failurePayloads = [
-        { isError: true, error: "SDK busy" },
-        { error: "License expired" },
-        { status: "Failed", output: "Compilation errors" },
-        null,
-      ];
-
-      for (const payload of failurePayloads) {
-        harness.infoMessages.length = 0;
-        harness.errorMessages.length = 0;
-        (harness.fsProvider as any).callMcpTool = async () => payload;
-        await handler();
-        assert.strictEqual(
-          harness.infoMessages.length,
-          0,
-          `must not report completion for payload ${JSON.stringify(payload)}`,
-        );
-        assert.strictEqual(
-          harness.errorMessages.length,
-          1,
-          `must show error message for payload ${JSON.stringify(payload)}`,
-        );
-      }
-
-      harness.infoMessages.length = 0;
-      harness.errorMessages.length = 0;
-      (harness.fsProvider as any).callMcpTool = async () => ({ status: "Success" });
       await handler();
-      assert.strictEqual(harness.errorMessages.length, 0);
-      assert.deepStrictEqual(harness.infoMessages, ["Rebuild All completed!"]);
+
+      assert.strictEqual(executedTasks.length, 1);
+      assert.strictEqual(executedTasks[0].definition.type, "genexus");
+      assert.strictEqual(executedTasks[0].definition.action, "rebuild");
+      assert.strictEqual(executedTasks[0].name, "Rebuild All");
+      assert.strictEqual(executedTasks[0].group, vscode.TaskGroup.Rebuild);
+      assert.deepStrictEqual(executedTasks[0].problemMatchers, []);
+      assert.ok(executedTasks[0].execution instanceof vscode.CustomExecution);
     } finally {
+      (vscode.tasks as any).executeTask = origExecuteTask;
       harness.restore();
     }
   });
@@ -756,74 +741,69 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
     }
   });
 
-  test("nexus-ide.buildObject reuses a single GeneXus Build output channel registered in subscriptions", async () => {
-    const harness = createCommandHarness();
+  test("nexus-ide.buildObject delegates to vscode.tasks.executeTask with target and warns when no object is selected", async () => {
+    const harness = createCommandHarness({
+      activeTextEditor: undefined,
+      visibleTextEditors: [],
+    });
+    const origExecuteTask = vscode.tasks.executeTask;
+    const origGetActive = GxUriParser.getActiveGxUri;
+    const executedTasks: vscode.Task[] = [];
+    (vscode.tasks as any).executeTask = async (task: vscode.Task) => {
+      executedTasks.push(task);
+      return { task, terminate: () => {} };
+    };
+    GxUriParser.getActiveGxUri = () => null;
     try {
-      (harness.fsProvider as any).callMcpTool = async () => ({
-        status: "Success",
-        output: "Build OK",
-      });
-
       const handler = harness.commands.get("nexus-ide.buildObject")!;
-      await handler({ gxName: "MyProc" });
-      await handler({ gxName: "MyProc" });
+      await handler();
+      assert.strictEqual(executedTasks.length, 0);
+      assert.deepStrictEqual(harness.errorMessages, ["Select an object to build."]);
 
-      const buildChannels = harness.createdChannels.filter(
-        (c) => c.name === "GeneXus Build",
-      );
-      assert.strictEqual(buildChannels.length, 1, "GeneXus Build channel must be reused");
-      assert.ok(harness.subscriptions.includes(buildChannels[0]));
+      await handler({ gxName: "MyProc" });
+      assert.strictEqual(executedTasks.length, 1);
+      assert.strictEqual(executedTasks[0].definition.type, "genexus");
+      assert.strictEqual(executedTasks[0].definition.action, "build");
+      assert.strictEqual(executedTasks[0].definition.target, "MyProc");
+      assert.strictEqual(executedTasks[0].name, "Build MyProc");
+      assert.deepStrictEqual(executedTasks[0].problemMatchers, []);
+      assert.ok(executedTasks[0].execution instanceof vscode.CustomExecution);
     } finally {
+      GxUriParser.getActiveGxUri = origGetActive;
+      (vscode.tasks as any).executeTask = origExecuteTask;
       harness.restore();
     }
   });
 
-  test("build, rebuild and reorg report the outcome of the finished job, not of the running acknowledgement", async () => {
+  test("nexus-ide.buildKb, buildObject, rebuildAll, and runReorg all delegate to vscode.tasks.executeTask", async () => {
     const harness = createCommandHarness();
+    const origExecuteTask = vscode.tasks.executeTask;
+    const executedTasks: vscode.Task[] = [];
+    (vscode.tasks as any).executeTask = async (task: vscode.Task) => {
+      executedTasks.push(task);
+      return { task, terminate: () => {} };
+    };
     try {
-      const run = async (command: string, finalStatus: string, summary: string) => {
-        harness.infoMessages.length = 0;
-        harness.errorMessages.length = 0;
-        const calls: any[] = [];
-        const replies = [
-          { job_id: "j1", status: "queued" },
-          { job_id: "j1", status: "running", capped: true },
-          { job_id: "j1", status: finalStatus, summary },
-        ];
-        (harness.fsProvider as any).callMcpTool = async (_name: string, args: any) => {
-          calls.push(args);
-          return replies[calls.length - 1];
-        };
-        await harness.commands.get(command)!({ gxName: "MyProc" });
-        assert.strictEqual(calls.length, 3, `${command} must poll until the job ends`);
-        assert.deepStrictEqual(calls[2], { action: "status", job_id: "j1", wait_until_done: true });
-      };
+      await harness.commands.get("nexus-ide.buildKb")!();
+      await harness.commands.get("nexus-ide.buildObject")!({ gxName: "MyProc" });
+      await harness.commands.get("nexus-ide.rebuildAll")!();
+      await harness.commands.get("nexus-ide.runReorg")!();
 
-      const successMessages: Array<[string, string]> = [
-        ["nexus-ide.buildObject", "Build for MyProc completed!"],
-        ["nexus-ide.rebuildAll", "Rebuild All completed!"],
-        ["nexus-ide.runReorg", "Reorganization successful."],
-      ];
-      for (const [command, message] of successMessages) {
-        await run(command, "succeeded", "Build succeeded: 0 warnings, 0 errors");
-        assert.deepStrictEqual(harness.infoMessages, [message]);
-        assert.deepStrictEqual(harness.errorMessages, []);
-
-        await run(command, "failed", "Build Failed: 2 errors, 0 warnings");
-        assert.deepStrictEqual(harness.infoMessages, []);
-        assert.strictEqual(harness.errorMessages.length, 1, `${command} must report the failure`);
-      }
-      assert.ok(harness.errorMessages[0].includes("2 errors"));
-
-      for (const status of ["running", "stalled"]) {
-        harness.infoMessages.length = 0;
-        harness.errorMessages.length = 0;
-        (harness.fsProvider as any).callMcpTool = async () => ({ status });
-        await harness.commands.get("nexus-ide.runReorg")!();
-        assert.deepStrictEqual(harness.infoMessages, [], status);
-        assert.strictEqual(harness.errorMessages.length, 1, status);
-      }
+      assert.strictEqual(executedTasks.length, 4);
+      assert.deepStrictEqual(
+        executedTasks.map((t) => ({
+          action: t.definition.action,
+          target: t.definition.target,
+        })),
+        [
+          { action: "build_all", target: undefined },
+          { action: "build", target: "MyProc" },
+          { action: "rebuild", target: undefined },
+          { action: "reorg", target: undefined },
+        ],
+      );
     } finally {
+      (vscode.tasks as any).executeTask = origExecuteTask;
       harness.restore();
     }
   });
@@ -1485,94 +1465,53 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
     assert.strictEqual(recovered[0].name, "RootMod");
   });
 
-  test("nexus-ide.buildKb runs incremental build_all without an active editor and logs to GeneXus Build", async () => {
+  test("nexus-ide.buildKb executes incremental build_all task without an active editor", async () => {
     const harness = createCommandHarness({
       activeTextEditor: undefined,
       visibleTextEditors: [],
     });
+    const origExecuteTask = vscode.tasks.executeTask;
+    const executedTasks: vscode.Task[] = [];
+    (vscode.tasks as any).executeTask = async (task: vscode.Task) => {
+      executedTasks.push(task);
+      return { task, terminate: () => {} };
+    };
     try {
-      const calls: Array<{ name: string; args: any }> = [];
-      (harness.fsProvider as any).callMcpTool = async (name: string, args: any) => {
-        calls.push({ name, args });
-        if (calls.length === 1) {
-          return { job_id: "kb-1", status: "running" };
-        }
-        return {
-          job_id: "kb-1",
-          status: "succeeded",
-          output: "Incremental KB build succeeded: 0 errors",
-        };
-      };
-
       const handler = harness.commands.get("nexus-ide.buildKb");
       assert.ok(handler, "expected nexus-ide.buildKb to be registered");
       await handler!();
 
-      assert.strictEqual(calls.length, 2);
-      assert.strictEqual(calls[0].name, "genexus_lifecycle");
-      assert.deepStrictEqual(calls[0].args, { action: "build_all" });
-      assert.deepStrictEqual(calls[1].args, {
-        action: "status",
-        job_id: "kb-1",
-        wait_until_done: true,
-      });
-      assert.deepStrictEqual(harness.infoMessages, ["Build KB completed!"]);
-      assert.deepStrictEqual(harness.errorMessages, []);
-      assert.ok(
-        harness.progressOptions.some((opts) =>
-          String(opts.title).includes("Building KB"),
-        ),
-      );
-      const buildChannel = harness.createdChannels.find(
-        (c) => c.name === "GeneXus Build",
-      );
-      assert.ok(buildChannel, "expected GeneXus Build output channel");
-      assert.ok(
-        buildChannel!.lines.some((line) =>
-          line.includes("Incremental KB build succeeded"),
-        ),
-      );
+      assert.strictEqual(executedTasks.length, 1);
+      assert.strictEqual(executedTasks[0].definition.type, "genexus");
+      assert.strictEqual(executedTasks[0].definition.action, "build_all");
+      assert.strictEqual(executedTasks[0].name, "Build KB");
+      assert.strictEqual(executedTasks[0].group, vscode.TaskGroup.Build);
+      assert.deepStrictEqual(executedTasks[0].problemMatchers, []);
     } finally {
+      (vscode.tasks as any).executeTask = origExecuteTask;
       harness.restore();
     }
   });
 
-  test("nexus-ide.runReorg catches gateway exceptions, logs to GeneXus Build, and formats MCP errors", async () => {
+  test("nexus-ide.runReorg executes reorg task via vscode.tasks.executeTask", async () => {
     const harness = createCommandHarness();
+    const origExecuteTask = vscode.tasks.executeTask;
+    const executedTasks: vscode.Task[] = [];
+    (vscode.tasks as any).executeTask = async (task: vscode.Task) => {
+      executedTasks.push(task);
+      return { task, terminate: () => {} };
+    };
     try {
-      (harness.fsProvider as any).callMcpTool = async () => {
-        throw new GxMcpToolError({
-          status: "error",
-          error: {
-            code: "ReorgFailed",
-            message: "Unable to acquire database lock",
-            hint: "Close active SQL connections and retry",
-          },
-        });
-      };
-
       await harness.commands.get("nexus-ide.runReorg")!();
 
-      assert.strictEqual(harness.errorMessages.length, 1);
-      assert.ok(harness.errorMessages[0].includes("Reorganization failed"));
-      assert.ok(
-        harness.errorMessages[0].includes("Unable to acquire database lock"),
-      );
-      assert.ok(
-        harness.errorMessages[0].includes(
-          "Hint: Close active SQL connections and retry",
-        ),
-      );
-      const buildChannel = harness.createdChannels.find(
-        (c) => c.name === "GeneXus Build",
-      );
-      assert.ok(buildChannel, "expected GeneXus Build output channel");
-      assert.ok(
-        buildChannel!.lines.some((line) =>
-          line.includes("Unable to acquire database lock"),
-        ),
-      );
+      assert.strictEqual(executedTasks.length, 1);
+      assert.strictEqual(executedTasks[0].definition.type, "genexus");
+      assert.strictEqual(executedTasks[0].definition.action, "reorg");
+      assert.strictEqual(executedTasks[0].name, "Reorg");
+      assert.strictEqual(executedTasks[0].group, vscode.TaskGroup.Build);
+      assert.deepStrictEqual(executedTasks[0].problemMatchers, []);
     } finally {
+      (vscode.tasks as any).executeTask = origExecuteTask;
       harness.restore();
     }
   });

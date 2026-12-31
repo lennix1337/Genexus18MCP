@@ -19,6 +19,29 @@ interface ManifestMenuItem {
 interface PackageManifest {
   contributes: {
     commands: ManifestCommand[];
+    taskDefinitions?: Array<{
+      type: string;
+      required?: string[];
+      properties?: Record<
+        string,
+        { type?: string; enum?: string[]; description?: string }
+      >;
+    }>;
+    problemMatchers?: Array<{
+      name: string;
+      owner?: string;
+      source?: string;
+      fileLocation?: string | string[];
+      pattern?: {
+        regexp?: string;
+        file?: number;
+        line?: number;
+        column?: number;
+        severity?: number;
+        code?: number;
+        message?: number;
+      };
+    }>;
     configuration?: {
       properties?: Record<
         string,
@@ -242,6 +265,33 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
         "view == genexusExplorer && viewItem =~ /^gx_(folder|module)$/",
       );
     }
+  });
+
+  test("taskDefinitions (genexus) and problemMatchers ($gx-build) are properly contributed", () => {
+    const manifest = loadPackageManifest();
+    const taskDef = manifest.contributes.taskDefinitions?.find(
+      (entry) => entry.type === "genexus",
+    );
+    assert.ok(taskDef, "expected genexus entry in contributes.taskDefinitions");
+    assert.deepStrictEqual(taskDef!.required, ["action"]);
+    assert.deepStrictEqual(taskDef!.properties?.action?.enum, [
+      "build_all",
+      "build",
+      "rebuild",
+      "reorg",
+      "specify",
+    ]);
+    assert.strictEqual(taskDef!.properties?.target?.type, "string");
+    assert.deepStrictEqual(taskDef!.properties?.mode?.enum, ["compile_check"]);
+    assert.strictEqual(taskDef!.properties?.environment?.type, "string");
+    assert.strictEqual(taskDef!.properties?.force?.type, "boolean");
+
+    const matcher = manifest.contributes.problemMatchers?.find(
+      (entry) => entry.name === "gx-build",
+    );
+    assert.ok(matcher, "expected gx-build entry in contributes.problemMatchers");
+    assert.strictEqual(matcher!.owner, "genexus-build");
+    assert.ok(matcher!.pattern?.regexp, "expected regexp on gx-build pattern");
   });
 
   test("CommandManager, extension, and SyncManager contain no mixed Portuguese UI copy", () => {
