@@ -10,6 +10,7 @@ import {
 } from "./diagnosticProvider";
 import { GxShadowService } from "./gxShadowService";
 import { GxTestController } from "./gxTestController";
+import { GxCodeLensProvider } from "./codeLensProvider";
 
 import { BackendManager } from "./managers/BackendManager";
 import {
@@ -118,6 +119,7 @@ let activeProvider: GxFileSystemProvider | undefined;
 let activeTreeProvider: GxTreeProvider | undefined;
 let activeShadowService: GxShadowService | undefined;
 let activeTestController: GxTestController | undefined;
+let activeCodeLensProvider: GxCodeLensProvider | undefined;
 let activeLanguageStatusManager: LanguageStatusManager | undefined;
 let activeSyncManager: SyncManager | undefined;
 let initializationPromise: Promise<void> | undefined;
@@ -418,6 +420,7 @@ async function bootstrapKbExplorer(
               reportBootstrapStatus("Existing mirror is valid. Refreshing Explorer views.", report);
               treeProvider.refresh();
               provider.clearDirCache();
+              activeCodeLensProvider?.refresh();
               await mountMaterializedMirror(context, provider, shadowService.shadowRoot, mirrorIndex);
               provider.warmMetadataAfterBootstrap();
               return;
@@ -442,6 +445,7 @@ async function bootstrapKbExplorer(
 
             treeProvider.refresh();
             provider.clearDirCache();
+            activeCodeLensProvider?.refresh();
             await mountMaterializedMirror(
               context,
               provider,
@@ -675,6 +679,7 @@ export async function addKbFolder(
 
     try {
       provider?.clearDirCache?.();
+      activeCodeLensProvider?.refresh();
       activeTreeProvider?.refresh();
     } catch (e) {
       Logger.warn(`[Nexus IDE] Failed to refresh mounted mirror folder: ${getErrorMessage(e)}`);
@@ -821,6 +826,7 @@ function initializeExtension(
     buildDiagnosticProvider,
   );
   providerManager.register();
+  activeCodeLensProvider = providerManager.codeLensProvider;
 
   const testController = new GxTestController(provider);
   activeTestController = testController;
@@ -871,6 +877,7 @@ function initializeExtension(
     testController,
     revealInExplorer,
     languageStatusManager,
+    providerManager.codeLensProvider,
     providerManager.taskProvider,
   );
   commandManager.register();
@@ -930,6 +937,7 @@ function initializeExtension(
       }
       treeProvider.refresh();
       provider.clearDirCache();
+      activeCodeLensProvider?.refresh();
       void testController.refresh();
       vscode.window.setStatusBarMessage(
         "$(check) GeneXus: Workspace recovered",

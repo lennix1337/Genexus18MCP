@@ -4,11 +4,16 @@ import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import {
+  COMMAND_REFRESH_CODELENS,
+  COMMAND_SHOW_REFERENCES,
   GxCodeLens,
   GxCodeLensProvider,
+  classifyObjectReferenceResponse,
+  formatIndexingReferenceLabel,
   formatReferenceCount,
 } from "../../codeLensProvider";
 import { GxFileSystemProvider } from "../../gxFileSystem";
+import { CommandManager } from "../../managers/CommandManager";
 import { GxUriParser } from "../../utils/GxUriParser";
 import {
   clearSubroutineIndexCache,
@@ -218,6 +223,35 @@ suite("GxSubroutineIndex - local subroutine scanning and version caching", () =>
   });
 });
 
+function buildWorkerQueryResponse(
+  total: number,
+  limit = 1,
+  meta?: Record<string, unknown>,
+) {
+  const effectiveLimit = limit <= 0 ? total : limit;
+  const returnedCount = Math.min(total, effectiveLimit);
+  const hasMore = returnedCount < total;
+  const results = Array.from({ length: returnedCount }, (_, index) => ({
+    name: `Caller${index + 1}`,
+    type: "Procedure",
+  }));
+  return {
+    count: returnedCount,
+    total,
+    hasMore,
+    results,
+    pagination: {
+      offset: 0,
+      limit: effectiveLimit,
+      returned: returnedCount,
+      total,
+      hasMore,
+      nextOffset: hasMore ? returnedCount : null,
+    },
+    ...(meta ? { _meta: meta } : {}),
+  };
+}
+
 suite("GxCodeLensProvider - object and subroutine CodeLenses", () => {
   setup(() => {
     clearSubroutineIndexCache();
@@ -248,10 +282,11 @@ suite("GxCodeLensProvider - object and subroutine CodeLenses", () => {
 
     const fsProvider = new GxFileSystemProvider();
     let queryCount = 0;
-    (fsProvider as any).queryObjects = async (query: string) => {
+    (fsProvider as any).queryObjects = async (query: string, limit?: number) => {
       queryCount += 1;
       assert.strictEqual(query, "usedby:BillingProc");
-      return { count: 4, results: [] };
+      assert.strictEqual(limit, 1);
+      return buildWorkerQueryResponse(4, limit ?? 1);
     };
 
     const lensProvider = new GxCodeLensProvider(fsProvider);
@@ -347,9 +382,10 @@ suite("GxCodeLensProvider - object and subroutine CodeLenses", () => {
 
     const fsProvider = new GxFileSystemProvider();
     const queriedTargets: string[] = [];
-    (fsProvider as any).queryObjects = async (query: string) => {
+    (fsProvider as any).queryObjects = async (query: string, limit?: number) => {
       queriedTargets.push(query);
-      return { count: query === "usedby:LeftProc" ? 2 : 7, results: [] };
+      const total = query === "usedby:LeftProc" ? 2 : 7;
+      return buildWorkerQueryResponse(total, limit ?? 1);
     };
 
     // Stub vscode.window.activeTextEditor to point at rightDoc while resolving leftDoc's lenses.
@@ -445,6 +481,371 @@ suite("GxCodeLensProvider - object and subroutine CodeLenses", () => {
       lensProvider.dispose();
       await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
       cleanup();
+    }
+  });
+
+  test("resolves exact total count from results.total, pagination.total, and results.length when hasMore is false", async () => {
+    const uri = vscode.Uri.parse("gxkb18:/Procedure/MultiCallerProc.gx");
+    const doc = createMockDocument(uri, "&x = 1", 1);
+    const fsProvider = new GxFileSystemProvider();
+    let queryCount = 0;
+    (fsProvider as any).queryObjects = async (query: string, limit?: number) => {
+      queryCount += 1;
+      assert.strictEqual(query, "usedby:MultiCallerProc");
+      assert.strictEqual(limit, 1);
+      // Worker caps count at limit (1) while total and pagination.total report 12.
+      return buildWorkerQueryResponse(12, limit ?? 1);
+    };
+
+    const lensProvider = new GxCodeLensProvider(fsProvider);
+    try {
+      const [objectLens] = (await lensProvider.provideCodeLenses(
+        doc,
+        NO_TOKEN,
+      )) as GxCodeLens[];
+      const resolved = await lensProvider.resolveCodeLens(objectLens, NO_TOKEN);
+      assert.strictEqual(queryCount, 1);
+      assert.strictEqual(resolved.command?.title, "12 references");
+      assert.strictEqual(resolved.command?.command, COMMAND_SHOW_REFERENCES);
+
+      // Cached for 5 minutes.
+      await lensProvider.resolveCodeLens(objectLens, NO_TOKEN);
+      assert.strictEqual(queryCount, 1);
+    } finally {
+      lensProvider.dispose();
+    }
+
+    // Pure classification fallbacks: pagination.total, then results.length only when hasMore === false.
+    assert.deepStrictEqual(
+      classifyObjectReferenceResponse({
+        count: 1,
+        hasMore: true,
+        results: [{ name: "Caller1" }],
+        pagination: { total: 9, hasMore: true },
+      }),
+      { kind: "ready", count: 9 },
+    );
+
+    assert.deepStrictEqual(
+      classifyObjectReferenceResponse({
+        count: 1,
+        hasMore: false,
+        results: [{ name: "Caller1" }],
+      }),
+      { kind: "ready", count: 1 },
+    );
+
+    assert.deepStrictEqual(
+      classifyObjectReferenceResponse({
+        count: 1,
+        hasMore: true,
+        results: [{ name: "Caller1" }],
+      }),
+      { kind: "unavailable" },
+    );
+
+    // Canonical McpResponse.Ok wrapper support.
+    assert.deepStrictEqual(
+      classifyObjectReferenceResponse({
+        status: "ok",
+        result: buildWorkerQueryResponse(6, 1),
+      }),
+      { kind: "ready", count: 6 },
+    );
+  });
+
+  test("caches authoritative zero references for 5 minutes", async () => {
+    const uri = vscode.Uri.parse("gxkb18:/Procedure/UnusedProc.gx");
+    const doc = createMockDocument(uri, "&x = 1", 1);
+    const fsProvider = new GxFileSystemProvider();
+    let queryCount = 0;
+    (fsProvider as any).queryObjects = async (_query: string, limit?: number) => {
+      queryCount += 1;
+      return buildWorkerQueryResponse(0, limit ?? 1, { match_quality: "none" });
+    };
+
+    const lensProvider = new GxCodeLensProvider(fsProvider);
+    try {
+      const [objectLens] = (await lensProvider.provideCodeLenses(
+        doc,
+        NO_TOKEN,
+      )) as GxCodeLens[];
+      const first = await lensProvider.resolveCodeLens(objectLens, NO_TOKEN);
+      assert.strictEqual(first.command?.title, "0 references");
+      assert.strictEqual(first.command?.command, COMMAND_SHOW_REFERENCES);
+      assert.strictEqual(queryCount, 1);
+
+      const second = await lensProvider.resolveCodeLens(objectLens, NO_TOKEN);
+      assert.strictEqual(second.command?.title, "0 references");
+      assert.strictEqual(queryCount, 1, "authoritative 0 references should be cached");
+    } finally {
+      lensProvider.dispose();
+    }
+  });
+
+  test("renders indexing retry lens and skips cache for _meta.partial, _meta.enrichmentPending, and incomplete _meta.indexStatus", async () => {
+    assert.strictEqual(formatIndexingReferenceLabel(0), "References indexing...");
+    assert.strictEqual(
+      formatIndexingReferenceLabel(3),
+      "3+ references (indexing...)",
+    );
+
+    const uri = vscode.Uri.parse("gxkb18:/Procedure/IndexingProc.gx");
+    const doc = createMockDocument(uri, "&x = 1", 1);
+    const fsProvider = new GxFileSystemProvider();
+    const responses = [
+      buildWorkerQueryResponse(0, 1, { partial: true, indexStatus: "scanning" }),
+      buildWorkerQueryResponse(3, 1, { partial: true, indexStatus: "scanning" }),
+      buildWorkerQueryResponse(0, 1, { enrichmentPending: true }),
+      buildWorkerQueryResponse(0, 1, { indexStatus: "empty" }),
+      buildWorkerQueryResponse(5, 1),
+    ];
+    let queryCount = 0;
+    (fsProvider as any).queryObjects = async () => {
+      const next = responses[Math.min(queryCount, responses.length - 1)];
+      queryCount += 1;
+      return next;
+    };
+
+    const lensProvider = new GxCodeLensProvider(fsProvider);
+    try {
+      const [objectLens] = (await lensProvider.provideCodeLenses(
+        doc,
+        NO_TOKEN,
+      )) as GxCodeLens[];
+
+      const partialZero = await lensProvider.resolveCodeLens(objectLens, NO_TOKEN);
+      assert.strictEqual(partialZero.command?.title, "References indexing...");
+      assert.strictEqual(partialZero.command?.command, COMMAND_REFRESH_CODELENS);
+      assert.deepStrictEqual(partialZero.command?.arguments, ["IndexingProc"]);
+
+      const partialSome = await lensProvider.resolveCodeLens(objectLens, NO_TOKEN);
+      assert.strictEqual(
+        partialSome.command?.title,
+        "3+ references (indexing...)",
+      );
+      assert.strictEqual(partialSome.command?.command, COMMAND_REFRESH_CODELENS);
+
+      const enrichmentPending = await lensProvider.resolveCodeLens(
+        objectLens,
+        NO_TOKEN,
+      );
+      assert.strictEqual(
+        enrichmentPending.command?.title,
+        "References indexing...",
+      );
+      assert.strictEqual(
+        enrichmentPending.command?.command,
+        COMMAND_REFRESH_CODELENS,
+      );
+
+      const emptyIndex = await lensProvider.resolveCodeLens(objectLens, NO_TOKEN);
+      assert.strictEqual(emptyIndex.command?.title, "References indexing...");
+      assert.strictEqual(emptyIndex.command?.command, COMMAND_REFRESH_CODELENS);
+
+      // Once ready, count is authoritative and cached.
+      const ready = await lensProvider.resolveCodeLens(objectLens, NO_TOKEN);
+      assert.strictEqual(ready.command?.title, "5 references");
+      assert.strictEqual(ready.command?.command, COMMAND_SHOW_REFERENCES);
+      assert.strictEqual(queryCount, 5);
+
+      await lensProvider.resolveCodeLens(objectLens, NO_TOKEN);
+      assert.strictEqual(queryCount, 5, "ready count should now be cached");
+    } finally {
+      lensProvider.dispose();
+    }
+  });
+
+  test("renders unavailable or indexing retry lens without caching or showing notifications on MCP errors, malformed payloads, and exceptions", async () => {
+    const uri = vscode.Uri.parse("gxkb18:/Procedure/ErrorProc.gx");
+    const doc = createMockDocument(uri, "&x = 1", 1);
+    const fsProvider = new GxFileSystemProvider();
+
+    const outcomes: Array<() => Promise<unknown>> = [
+      async () => ({ status: "Error", message: "Worker failed" }),
+      async () => ({ isError: true, error: "Gateway unavailable" }),
+      async () => ({ error: { code: "InternalError", message: "Boom" } }),
+      async () => ({
+        status: "Error",
+        code: "IndexNotReady",
+        message: "Search index is building",
+      }),
+      async () => ({ total: 4 }), // malformed: missing results array
+      async () => null,
+      async () => {
+        throw new Error("ECONNREFUSED");
+      },
+      async () => buildWorkerQueryResponse(7, 1),
+    ];
+
+    let queryCount = 0;
+    (fsProvider as any).queryObjects = async () => {
+      const fn = outcomes[Math.min(queryCount, outcomes.length - 1)];
+      queryCount += 1;
+      return fn();
+    };
+
+    const shownToasts: string[] = [];
+    const origWarn = vscode.window.showWarningMessage;
+    const origErr = vscode.window.showErrorMessage;
+    const origInfo = vscode.window.showInformationMessage;
+    (vscode.window as any).showWarningMessage = (msg: string) => {
+      shownToasts.push(msg);
+      return Promise.resolve(undefined);
+    };
+    (vscode.window as any).showErrorMessage = (msg: string) => {
+      shownToasts.push(msg);
+      return Promise.resolve(undefined);
+    };
+    (vscode.window as any).showInformationMessage = (msg: string) => {
+      shownToasts.push(msg);
+      return Promise.resolve(undefined);
+    };
+
+    const lensProvider = new GxCodeLensProvider(fsProvider);
+    try {
+      const [objectLens] = (await lensProvider.provideCodeLenses(
+        doc,
+        NO_TOKEN,
+      )) as GxCodeLens[];
+
+      for (const expectedTitle of [
+        "References unavailable (retry)",
+        "References unavailable (retry)",
+        "References unavailable (retry)",
+        "References indexing...",
+        "References unavailable (retry)",
+        "References unavailable (retry)",
+        "References unavailable (retry)",
+      ]) {
+        const resolved = await lensProvider.resolveCodeLens(objectLens, NO_TOKEN);
+        assert.strictEqual(resolved.command?.title, expectedTitle);
+        assert.notStrictEqual(resolved.command?.title, "0 references");
+        assert.strictEqual(resolved.command?.command, COMMAND_REFRESH_CODELENS);
+        assert.deepStrictEqual(resolved.command?.arguments, ["ErrorProc"]);
+      }
+
+      // Subsequent resolution after recovery succeeds because errors were never cached.
+      const recovered = await lensProvider.resolveCodeLens(objectLens, NO_TOKEN);
+      assert.strictEqual(recovered.command?.title, "7 references");
+      assert.strictEqual(recovered.command?.command, COMMAND_SHOW_REFERENCES);
+      assert.strictEqual(queryCount, 8);
+      assert.strictEqual(
+        shownToasts.length,
+        0,
+        "CodeLens resolution must not show toast or modal notifications",
+      );
+    } finally {
+      (vscode.window as any).showWarningMessage = origWarn;
+      (vscode.window as any).showErrorMessage = origErr;
+      (vscode.window as any).showInformationMessage = origInfo;
+      lensProvider.dispose();
+    }
+  });
+
+  test("gx.refreshCodeLens command clears targeted cache entry and fires onDidChangeCodeLenses", async () => {
+    const uriA = vscode.Uri.parse("gxkb18:/Procedure/RetryAlpha.gx");
+    const uriB = vscode.Uri.parse("gxkb18:/Procedure/RetryBeta.gx");
+    const docA = createMockDocument(uriA, "&a = 1", 1);
+    const docB = createMockDocument(uriB, "&b = 1", 1);
+
+    const fsProvider = new GxFileSystemProvider();
+    let alphaCalls = 0;
+    let betaCalls = 0;
+    (fsProvider as any).queryObjects = async (query: string, limit?: number) => {
+      if (query === "usedby:RetryAlpha") {
+        alphaCalls += 1;
+        return buildWorkerQueryResponse(alphaCalls === 1 ? 2 : 6, limit ?? 1);
+      }
+      if (query === "usedby:RetryBeta") {
+        betaCalls += 1;
+        return buildWorkerQueryResponse(betaCalls === 1 ? 3 : 9, limit ?? 1);
+      }
+      return buildWorkerQueryResponse(0, limit ?? 1);
+    };
+
+    const lensProvider = new GxCodeLensProvider(fsProvider);
+    let changeEvents = 0;
+    const listener = lensProvider.onDidChangeCodeLenses(() => {
+      changeEvents += 1;
+    });
+
+    const registered = new Map<string, (...args: any[]) => any>();
+    const origRegister = vscode.commands.registerCommand;
+    (vscode.commands as any).registerCommand = (
+      id: string,
+      handler: (...args: any[]) => any,
+    ) => {
+      registered.set(id, handler);
+      return { dispose: () => registered.delete(id) };
+    };
+
+    const subscriptions: vscode.Disposable[] = [];
+    const fakeContext = {
+      subscriptions,
+      extensionPath: "",
+      extensionUri: vscode.Uri.file("/"),
+      globalState: { get: () => undefined, update: async () => {} },
+    } as unknown as vscode.ExtensionContext;
+
+    try {
+      const commandManager = new CommandManager(
+        fakeContext,
+        fsProvider,
+        { refresh: () => {} } as any,
+        { refreshAll: async () => {}, lintObject: async () => 0 } as any,
+        { setStatusBarMessage: () => {}, updateActiveContext: () => {} } as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        lensProvider,
+      );
+      commandManager.register();
+
+      const refreshHandler = registered.get(COMMAND_REFRESH_CODELENS);
+      assert.ok(refreshHandler, "expected gx.refreshCodeLens to be registered");
+
+      const [lensA] = (await lensProvider.provideCodeLenses(docA, NO_TOKEN)) as GxCodeLens[];
+      const [lensB] = (await lensProvider.provideCodeLenses(docB, NO_TOKEN)) as GxCodeLens[];
+
+      const firstA = await lensProvider.resolveCodeLens(lensA, NO_TOKEN);
+      const firstB = await lensProvider.resolveCodeLens(lensB, NO_TOKEN);
+      assert.strictEqual(firstA.command?.title, "2 references");
+      assert.strictEqual(firstB.command?.title, "3 references");
+      assert.strictEqual(alphaCalls, 1);
+      assert.strictEqual(betaCalls, 1);
+
+      // Targeted retry clears only RetryAlpha and fires onDidChangeCodeLenses.
+      refreshHandler!("RetryAlpha");
+      assert.strictEqual(changeEvents, 1);
+
+      const secondA = await lensProvider.resolveCodeLens(lensA, NO_TOKEN);
+      const secondB = await lensProvider.resolveCodeLens(lensB, NO_TOKEN);
+      assert.strictEqual(secondA.command?.title, "6 references");
+      assert.strictEqual(secondB.command?.title, "3 references");
+      assert.strictEqual(alphaCalls, 2);
+      assert.strictEqual(betaCalls, 1, "unrelated object cache entry should remain warm");
+
+      // Unscoped refresh clears all cached entries.
+      lensProvider.refresh();
+      assert.strictEqual(changeEvents, 2);
+
+      const thirdB = await lensProvider.resolveCodeLens(lensB, NO_TOKEN);
+      assert.strictEqual(thirdB.command?.title, "9 references");
+      assert.strictEqual(betaCalls, 2);
+    } finally {
+      (vscode.commands as any).registerCommand = origRegister;
+      for (const d of subscriptions) {
+        d.dispose();
+      }
+      listener.dispose();
+      lensProvider.dispose();
     }
   });
 });
