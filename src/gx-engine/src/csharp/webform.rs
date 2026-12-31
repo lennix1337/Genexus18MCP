@@ -32,9 +32,9 @@ mod web_class;
 mod web_config;
 
 use layout::{check_layout, child_text};
-use master::master_of;
+pub(crate) use master::single_master_class;
 pub use master::{MasterPage, ModuleScope, plan_master_page};
-pub(crate) use master::{master_class_of, master_names};
+use master::{master_names, master_of};
 pub use web_class::{WebClass, plan_web_class};
 pub use web_config::{
     client_config_script, current_stamp, differs_only_in_stamp, generator_banner,
@@ -238,12 +238,6 @@ pub fn plan_plain_webpanel(
     check_no_code(object)?;
     check_variables(object)?;
     let rows = check_layout(object)?;
-    if env.support_class.is_none() {
-        return Err(
-            "its class calls the GxWebStd helper, which the KB does not provide (NetModel/Web/GxWebStd.cs is missing)"
-                .to_string(),
-        );
-    }
     let name = settings.declared_name.clone();
     if !is_identifier(&name) {
         return Err(format!("its name '{name}' is not a C# identifier"));
@@ -260,13 +254,7 @@ pub fn plan_plain_webpanel(
         ));
     }
     let (master_name, master_class) = master_of(object, catalog, env)?;
-    let theme = configured(env.theme.as_deref(), "--web-theme", literal_ok)?;
-    let generator = configured(env.generator.as_deref(), "--web-generator", literal_ok)?;
-    let build_number = configured(
-        env.build_number.as_deref(),
-        "the build number in NetModel/Web/GXCFG.WEB",
-        |value| value.chars().all(|c| c.is_ascii_digit()),
-    )?;
+    let web_env = validate_web_env(env)?;
     Ok(PlainWebPanel {
         name,
         description,
@@ -275,14 +263,50 @@ pub fn plan_plain_webpanel(
         rows,
         master_name,
         master_class,
+        theme: web_env.theme,
+        generator: web_env.generator,
+        build_number: web_env.build_number,
+    })
+}
+
+/// Validated web environment settings required by C# web planners.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedWebEnv {
+    pub(crate) theme: String,
+    pub(crate) generator: String,
+    pub(crate) build_number: String,
+}
+
+/// Validates the required web environment settings (`--web-theme`, `--web-generator`,
+/// `NetModel/Web/GXCFG.WEB`, and `NetModel/Web/GxWebStd.cs`).
+pub(crate) fn validate_web_env(env: &WebPanelEnvironment) -> Result<ValidatedWebEnv, String> {
+    let theme = configured(env.theme.as_deref(), "--web-theme", literal_ok)?;
+    let generator = configured(env.generator.as_deref(), "--web-generator", literal_ok)?;
+    let build_number = configured(
+        env.build_number.as_deref(),
+        "the build number in NetModel/Web/GXCFG.WEB",
+        |value| value.chars().all(|c| c.is_ascii_digit()),
+    )?;
+    if env.support_class.is_none() {
+        return Err(
+            "its class calls the GxWebStd helper, which the KB does not provide (NetModel/Web/GxWebStd.cs is missing)"
+                .to_string(),
+        );
+    }
+    Ok(ValidatedWebEnv {
         theme,
         generator,
         build_number,
     })
 }
 
+/// Collapses runs of whitespace into single spaces and trims leading/trailing whitespace.
+pub(crate) fn normalize_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// A configured value, which must be present and pass `check`. The reason names the option.
-pub(crate) fn configured(
+fn configured(
     value: Option<&str>,
     option: &str,
     check: impl Fn(&str) -> bool,

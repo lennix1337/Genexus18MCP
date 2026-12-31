@@ -15,11 +15,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::catalog::{Catalog, KbObject, ObjectKind, ReferenceKind};
+use crate::catalog::{Catalog, KbObject, ObjectKind};
 use crate::csharp::template::{Fields, Template, Value};
 use crate::csharp::webform::{
-    WebPanelEnvironment, configured, is_identifier, literal_ok, master_class_of, master_names,
-    part_text, settings_of, three_digits,
+    WebPanelEnvironment, is_identifier, literal_ok, normalize_whitespace, part_text, settings_of,
+    single_master_class, three_digits, validate_web_env,
 };
 use crate::model::DataType;
 use crate::transaction::{TransactionAttributeRef, TransactionStructure};
@@ -121,20 +121,14 @@ pub fn plan_selection_prompt(
     if !is_identifier(&name) {
         return Err(format!("its name '{name}' is not a C# identifier"));
     }
-    let masters = master_names(
+    let master_class = single_master_class(
         object,
         catalog,
-        &[ReferenceKind::Uses, ReferenceKind::Calls],
+        env,
+        Some(&format!(
+            "its MasterPage property {master_id} does not resolve to exactly one master page"
+        )),
     )?;
-    let master = match masters.as_slice() {
-        [only] => only.clone(),
-        _ => {
-            return Err(format!(
-                "its MasterPage property {master_id} does not resolve to exactly one master page"
-            ));
-        }
-    };
-    let master_class = master_class_of(&master, catalog, env)?;
 
     let variables = read_variables(part_text(object, "VARIABLES").unwrap_or(""))?;
     let events = part_text(object, "EVENTS").unwrap_or("");
@@ -191,32 +185,24 @@ pub fn plan_selection_prompt(
     }
 
     let expected_rules = format!("parm(out:&p{key});\norder({key});");
-    if normalized(part_text(object, "RULES").unwrap_or("")) != normalized(&expected_rules) {
+    if normalize_whitespace(part_text(object, "RULES").unwrap_or(""))
+        != normalize_whitespace(&expected_rules)
+    {
         return Err("its rules are not the prompt pattern's".to_string());
     }
-    if normalized(part_text(object, "CONDITIONS").unwrap_or(""))
-        != normalized(&conditions(&filters))
+    if normalize_whitespace(part_text(object, "CONDITIONS").unwrap_or(""))
+        != normalize_whitespace(&conditions(&filters))
     {
         return Err("its conditions are not the prompt pattern's".to_string());
     }
-    if normalized(events) != normalized(&expected_events(&description, &filters)) {
+    if normalize_whitespace(events)
+        != normalize_whitespace(&expected_events(&description, &filters))
+    {
         return Err("its events are not the prompt pattern's".to_string());
     }
     let columns = check_layout(object, &filters, env)?;
 
-    let theme = configured(env.theme.as_deref(), "--web-theme", literal_ok)?;
-    let generator = configured(env.generator.as_deref(), "--web-generator", literal_ok)?;
-    let build = configured(
-        env.build_number.as_deref(),
-        "the build number in NetModel/Web/GXCFG.WEB",
-        |value| value.chars().all(|c| c.is_ascii_digit()),
-    )?;
-    if env.support_class.is_none() {
-        return Err(
-            "its class calls the GxWebStd helper, which the KB does not provide (NetModel/Web/GxWebStd.cs is missing)"
-                .to_string(),
-        );
-    }
+    let web_env = validate_web_env(env)?;
     let member = three_digits(settings.entity_id, 0)?;
     let id = member[..2].to_string();
     let last_word = description
@@ -234,16 +220,12 @@ pub fn plan_selection_prompt(
         columns: &columns,
         variables: &variables,
         last_word: &last_word,
-        theme,
-        generator,
-        build,
+        theme: web_env.theme,
+        generator: web_env.generator,
+        build: web_env.build_number,
         master_class,
     })?;
     Ok(SelectionPrompt { name, scope })
-}
-
-fn normalized(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn kind_of(attribute: &TransactionAttributeRef) -> Result<Kind, String> {

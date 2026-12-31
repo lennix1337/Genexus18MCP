@@ -59,6 +59,28 @@ pub(super) fn master_of(
     Ok((name, class))
 }
 
+/// The runtime class path of the single master page (`WEB_COMP` `Master`) the object references
+/// via `Uses` or `Calls`. When the references do not resolve to exactly one master, returns
+/// `non_single_error` or `"it does not use exactly one master page"`.
+pub(crate) fn single_master_class(
+    object: &KbObject,
+    catalog: &Catalog,
+    env: &WebPanelEnvironment,
+    non_single_error: Option<&str>,
+) -> Result<String, String> {
+    let masters = master_names(
+        object,
+        catalog,
+        &[ReferenceKind::Uses, ReferenceKind::Calls],
+    )?;
+    let [master] = masters.as_slice() else {
+        return Err(non_single_error
+            .unwrap_or("it does not use exactly one master page")
+            .to_string());
+    };
+    master_class_of(master, catalog, env)
+}
+
 /// The runtime class path of master page `name`: the configured one (`--web-master`), else the
 /// master's module path read from the KB.
 pub(crate) fn master_class_of(
