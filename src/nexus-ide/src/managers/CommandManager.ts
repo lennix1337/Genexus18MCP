@@ -44,6 +44,10 @@ import {
 } from "./CommandRunner";
 import { GxReferenceProvider } from "../referenceProvider";
 import {
+  COMMAND_REFRESH_CODELENS,
+  GxCodeLensProvider,
+} from "../codeLensProvider";
+import {
   AUTO_FIX_PREVIEW_SCHEME,
   AiAutoFixPreviewProvider,
   AiAutoFixService,
@@ -188,6 +192,7 @@ export class CommandManager {
       options?: { automatic: boolean; focus?: boolean },
     ) => Promise<boolean>,
     private readonly indexingStatusReporter?: IndexingStatusReporter,
+    private readonly codeLensProvider?: GxCodeLensProvider,
   ) {
     this.autoFixPreviewProvider =
       autoFixPreviewProvider ?? new AiAutoFixPreviewProvider();
@@ -716,6 +721,7 @@ export class CommandManager {
                   const uri = GxUriParser.toEditorUri(selectedType, name);
                   await vscode.commands.executeCommand("vscode.open", uri);
                   this.provider.clearDirCache();
+                  this.codeLensProvider?.refresh();
                   if (
                     validContainer &&
                     typeof this.treeProvider.refreshNode === "function"
@@ -783,6 +789,7 @@ export class CommandManager {
                   `Attribute renamed successfully!`,
                 );
                 this.provider.clearDirCache();
+                this.codeLensProvider?.refresh();
                 this.treeProvider.refresh();
               } else {
                 vscode.window.showErrorMessage(
@@ -1217,6 +1224,17 @@ export class CommandManager {
             position,
             locations,
           );
+        },
+      ),
+
+      vscode.commands.registerCommand(
+        COMMAND_REFRESH_CODELENS,
+        (objName?: string) => {
+          const normalized =
+            typeof objName === "string" && objName.trim().length > 0
+              ? objName.trim()
+              : undefined;
+          this.codeLensProvider?.refresh(normalized);
         },
       ),
 

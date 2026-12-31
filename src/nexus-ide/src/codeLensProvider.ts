@@ -6,11 +6,35 @@ import {
   getSubroutineIndex,
   invalidateSubroutineIndex,
 } from "./utils/GxSubroutineIndex";
+import { hasMcpError } from "./utils/McpErrorFormatter";
+import {
+  inspectNavigationPayload,
+  isIndexNotReadyFailure,
+} from "./utils/NavigationErrorNotifier";
 
 const REF_CACHE_TTL_MS = 300000;
 const DEFAULT_REFRESH_DEBOUNCE_MS = 150;
 
+export const COMMAND_SHOW_REFERENCES = "gx.showReferences";
+export const COMMAND_REFRESH_CODELENS = "gx.refreshCodeLens";
+
+const INCOMPLETE_INDEX_STATUSES = new Set([
+  "scanning",
+  "indexing",
+  "reindexing",
+  "empty",
+  "cold",
+  "warming",
+  "building",
+  "pending",
+]);
+
 export type GxCodeLensKind = "object" | "subroutine";
+
+export type ObjectReferenceResolution =
+  | { kind: "ready"; count: number }
+  | { kind: "indexing"; count: number }
+  | { kind: "unavailable" };
 
 export class GxCodeLens extends vscode.CodeLens {
   constructor(
@@ -28,6 +52,101 @@ export class GxCodeLens extends vscode.CodeLens {
 
 export function formatReferenceCount(count: number): string {
   return count === 1 ? "1 reference" : `${count} references`;
+}
+
+export function formatIndexingReferenceLabel(count: number): string {
+  return count > 0
+    ? `${count}+ references (indexing...)`
+    : "References indexing...";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readNonNegativeFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return Math.floor(value);
+  }
+  return undefined;
+}
+
+function resolveAuthoritativeTotal(
+  payload: Record<string, unknown>,
+): number | undefined {
+  const directTotal = readNonNegativeFiniteNumber(payload.total);
+  if (directTotal !== undefined) {
+    return directTotal;
+  }
+
+  if (isRecord(payload.pagination)) {
+    const paginatedTotal = readNonNegativeFiniteNumber(payload.pagination.total);
+    if (paginatedTotal !== undefined) {
+      return paginatedTotal;
+    }
+  }
+
+  const hasMore =
+    payload.hasMore === false &&
+    (!isRecord(payload.pagination) || payload.pagination.hasMore !== true);
+  if (hasMore && Array.isArray(payload.results)) {
+    return payload.results.length;
+  }
+
+  return undefined;
+}
+
+function isIncompleteIndexMeta(meta: unknown): boolean {
+  if (!isRecord(meta)) {
+    return false;
+  }
+  if (meta.partial === true || meta.enrichmentPending === true) {
+    return true;
+  }
+  if (typeof meta.indexStatus === "string") {
+    return INCOMPLETE_INDEX_STATUSES.has(meta.indexStatus.trim().toLowerCase());
+  }
+  return false;
+}
+
+export function classifyObjectReferenceResponse(
+  response: unknown,
+): ObjectReferenceResolution {
+  const failure = inspectNavigationPayload(response, "results", true);
+  if (failure) {
+    if (failure.indexNotReady || isIndexNotReadyFailure(response)) {
+      return { kind: "indexing", count: 0 };
+    }
+    return { kind: "unavailable" };
+  }
+
+  if (hasMcpError(response)) {
+    if (isIndexNotReadyFailure(response)) {
+      return { kind: "indexing", count: 0 };
+    }
+    return { kind: "unavailable" };
+  }
+
+  const root = response as Record<string, unknown>;
+  const payload = isRecord(root.result) ? root.result : root;
+  if (payload !== root && hasMcpError(payload)) {
+    if (isIndexNotReadyFailure(payload)) {
+      return { kind: "indexing", count: 0 };
+    }
+    return { kind: "unavailable" };
+  }
+
+  const count = resolveAuthoritativeTotal(payload);
+  const meta = payload._meta ?? root._meta;
+  if (isIncompleteIndexMeta(meta)) {
+    return { kind: "indexing", count: count ?? 0 };
+  }
+
+  if (count === undefined) {
+    return { kind: "unavailable" };
+  }
+
+  return { kind: "ready", count };
 }
 
 export class GxCodeLensProvider
@@ -70,10 +189,19 @@ export class GxCodeLensProvider
     );
   }
 
-  public refresh(): void {
+  public clearCache(objName?: string): void {
+    if (typeof objName === "string" && objName.trim().length > 0) {
+      this.refCache.delete(objName.trim().toLowerCase());
+      return;
+    }
+    this.refCache.clear();
+  }
+
+  public refresh(objName?: string): void {
     if (this._disposed) {
       return;
     }
+    this.clearCache(objName);
     if (this._refreshTimer !== undefined) {
       clearTimeout(this._refreshTimer);
       this._refreshTimer = undefined;
@@ -201,12 +329,14 @@ export class GxCodeLensProvider
       return codeLens;
     }
 
+    const cacheKey = objName.toLowerCase();
+
     // Use cache (5 minute ttl) to avoid hammering during scrolling/typing
-    const cached = this.refCache.get(objName);
+    const cached = this.refCache.get(cacheKey);
     if (cached && Date.now() - cached.time < REF_CACHE_TTL_MS) {
       codeLens.command = {
         title: formatReferenceCount(cached.count),
-        command: "gx.showReferences",
+        command: COMMAND_SHOW_REFERENCES,
         arguments: [objName, codeLens.documentUri, codeLens.anchorPosition],
       };
       return codeLens;
@@ -222,21 +352,43 @@ export class GxCodeLensProvider
         return codeLens;
       }
 
-      const count =
-        results && results.count !== undefined
-          ? results.count
-          : results?.results?.length || 0;
-      this.refCache.set(objName, { count, time: Date.now() });
-
-      codeLens.command = {
-        title: formatReferenceCount(count),
-        command: "gx.showReferences",
-        arguments: [objName, codeLens.documentUri, codeLens.anchorPosition],
-      };
+      const resolution = classifyObjectReferenceResponse(results);
+      if (resolution.kind === "ready") {
+        this.refCache.set(cacheKey, {
+          count: resolution.count,
+          time: Date.now(),
+        });
+        codeLens.command = {
+          title: formatReferenceCount(resolution.count),
+          command: COMMAND_SHOW_REFERENCES,
+          arguments: [objName, codeLens.documentUri, codeLens.anchorPosition],
+        };
+      } else if (resolution.kind === "indexing") {
+        codeLens.command = {
+          title: formatIndexingReferenceLabel(resolution.count),
+          tooltip:
+            "KB reference index is still updating. Click to refresh reference count.",
+          command: COMMAND_REFRESH_CODELENS,
+          arguments: [objName],
+        };
+      } else {
+        codeLens.command = {
+          title: "References unavailable (retry)",
+          tooltip:
+            "Could not resolve object references. Click to retry.",
+          command: COMMAND_REFRESH_CODELENS,
+          arguments: [objName],
+        };
+      }
     } catch {
+      if (token?.isCancellationRequested) {
+        return codeLens;
+      }
       codeLens.command = {
-        title: "0 references",
-        command: "",
+        title: "References unavailable (retry)",
+        tooltip: "Could not resolve object references. Click to retry.",
+        command: COMMAND_REFRESH_CODELENS,
+        arguments: [objName],
       };
     }
 
@@ -245,6 +397,7 @@ export class GxCodeLensProvider
 
   public dispose(): void {
     this._disposed = true;
+    this.refCache.clear();
     if (this._refreshTimer !== undefined) {
       clearTimeout(this._refreshTimer);
       this._refreshTimer = undefined;
