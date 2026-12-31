@@ -345,5 +345,145 @@ namespace GxMcp.Gateway.Tests
             Assert.Single(mod);
             Assert.Equal("Procedure:Synthetic", (string)mod[0]!["key"]!);
         }
+
+        // ---- deferred hashing: metadata mode and disjoint keys never open part files ----
+
+        private sealed class UnreadableFileGuard : IDisposable
+        {
+            private readonly string _path;
+            private readonly FileStream? _exclusiveLock;
+
+            public UnreadableFileGuard(string path)
+            {
+                _path = path;
+                if (OperatingSystem.IsWindows())
+                {
+                    _exclusiveLock = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                }
+                else
+                {
+                    File.SetUnixFileMode(path, UnixFileMode.None);
+                }
+            }
+
+            public void Dispose()
+            {
+                _exclusiveLock?.Dispose();
+                if (!OperatingSystem.IsWindows())
+                {
+                    try
+                    {
+                        if (File.Exists(_path))
+                            File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        [Fact]
+        public void Metadata_Mode_Succeeds_Without_Opening_Locked_Or_ReadProtected_Part_Files()
+        {
+            string a = CreateKb("a");
+            string b = CreateKb("b");
+            AddObject(a, "Procedure", "SharedLocked", "contentA");
+            AddObject(b, "Procedure", "SharedLocked", "contentB");
+            AddObject(a, "Procedure", "OnlyALocked", "onlyA");
+            var t = DateTime.UtcNow;
+            PinMtime(a, "Procedure", "SharedLocked", t);
+            PinMtime(b, "Procedure", "SharedLocked", t);
+
+            using var lockSharedA = new UnreadableFileGuard(Path.Combine(a, "Objects", "Procedure", "SharedLocked", "part.xml"));
+            using var lockSharedB = new UnreadableFileGuard(Path.Combine(b, "Objects", "Procedure", "SharedLocked", "part.xml"));
+            using var lockOnlyA = new UnreadableFileGuard(Path.Combine(a, "Objects", "Procedure", "OnlyALocked", "part.xml"));
+
+            var diff = KbDiffHelper.Diff(a, b, KbDiffHelper.MetadataMode, KbDiffHelper.DefaultMaxObjects);
+
+            Assert.Equal("Success", (string?)diff["status"]);
+            Assert.True((bool)diff["complete"]!);
+            Assert.Empty((JArray)diff["inventoryA"]!["unreadableObjects"]!);
+            Assert.Empty((JArray)diff["inventoryB"]!["unreadableObjects"]!);
+            Assert.Empty((JArray)diff["modified"]!);
+            Assert.Contains((JArray)diff["onlyInA"]!, token => token.ToString() == "Procedure:OnlyALocked");
+        }
+
+        [Fact]
+        public void Content_Mode_Succeeds_Without_Opening_Disjoint_OnlyInA_Or_OnlyInB_Part_Files()
+        {
+            string a = CreateKb("a");
+            string b = CreateKb("b");
+            AddObject(a, "Procedure", "Shared", "same");
+            AddObject(b, "Procedure", "Shared", "same");
+            var t = DateTime.UtcNow;
+            PinMtime(a, "Procedure", "Shared", t);
+            PinMtime(b, "Procedure", "Shared", t);
+            AddObject(a, "Procedure", "OnlyALocked", "onlyA");
+            AddObject(b, "WebPanel", "OnlyBLocked", "onlyB");
+
+            using var lockOnlyA = new UnreadableFileGuard(Path.Combine(a, "Objects", "Procedure", "OnlyALocked", "part.xml"));
+            using var lockOnlyB = new UnreadableFileGuard(Path.Combine(b, "Objects", "WebPanel", "OnlyBLocked", "part.xml"));
+
+            var diff = KbDiffHelper.Diff(a, b, KbDiffHelper.ContentMode, KbDiffHelper.DefaultMaxObjects);
+
+            Assert.Equal("Success", (string?)diff["status"]);
+            Assert.True((bool)diff["complete"]!);
+            Assert.Empty((JArray)diff["inventoryA"]!["unreadableObjects"]!);
+            Assert.Empty((JArray)diff["inventoryB"]!["unreadableObjects"]!);
+            Assert.Empty((JArray)diff["modified"]!);
+            Assert.Contains((JArray)diff["onlyInA"]!, token => token.ToString() == "Procedure:OnlyALocked");
+            Assert.Contains((JArray)diff["onlyInB"]!, token => token.ToString() == "WebPanel:OnlyBLocked");
+        }
+
+        [Fact]
+        public void Content_Mode_Unreadable_Intersecting_Object_Marks_Incomplete_And_Populates_UnreadableObjects()
+        {
+            string a = CreateKb("a");
+            string b = CreateKb("b");
+            AddObject(a, "Procedure", "LockedShared", "fromA");
+            AddObject(b, "Procedure", "LockedShared", "fromB");
+            AddObject(a, "Procedure", "ReadableShared", "same");
+            AddObject(b, "Procedure", "ReadableShared", "same");
+            var t = DateTime.UtcNow;
+            PinMtime(a, "Procedure", "ReadableShared", t);
+            PinMtime(b, "Procedure", "ReadableShared", t);
+
+            using var lockSharedA = new UnreadableFileGuard(Path.Combine(a, "Objects", "Procedure", "LockedShared", "part.xml"));
+
+            var diff = KbDiffHelper.Diff(a, b, KbDiffHelper.ContentMode, KbDiffHelper.DefaultMaxObjects);
+
+            Assert.False((bool)diff["complete"]!);
+            Assert.Equal("Incomplete", (string?)diff["status"]);
+            Assert.Equal("incomplete", (string)diff["inventoryA"]!["state"]!);
+            var unreadableA = (JArray)diff["inventoryA"]!["unreadableObjects"]!;
+            Assert.Single(unreadableA);
+            Assert.Equal("Procedure:LockedShared", (string)unreadableA[0]!["key"]!);
+            // Do not emit a false diff or false match when every part failed to read.
+            Assert.DoesNotContain((JArray)diff["modified"]!, token => (string?)token["key"] == "Procedure:LockedShared");
+            Assert.DoesNotContain((JArray)diff["metadataOnly"]!, token => (string?)token["key"] == "Procedure:LockedShared");
+        }
+
+        [Fact]
+        public void Content_Mode_Partially_Unreadable_Intersecting_Object_Marks_Incomplete()
+        {
+            string a = CreateKb("a");
+            string b = CreateKb("b");
+            AddObject(a, "Procedure", "PartialShared", "same");
+            AddObject(b, "Procedure", "PartialShared", "same");
+            string lockedPartA = Path.Combine(a, "Objects", "Procedure", "PartialShared", "extra.xml");
+            File.WriteAllText(lockedPartA, "extraA");
+            File.WriteAllText(Path.Combine(b, "Objects", "Procedure", "PartialShared", "extra.xml"), "extraB");
+
+            using var lockExtraA = new UnreadableFileGuard(lockedPartA);
+
+            var diff = KbDiffHelper.Diff(a, b, KbDiffHelper.ContentMode, KbDiffHelper.DefaultMaxObjects);
+
+            Assert.False((bool)diff["complete"]!);
+            Assert.Equal("Incomplete", (string?)diff["status"]);
+            Assert.Equal("incomplete", (string)diff["inventoryA"]!["state"]!);
+            var unreadableA = (JArray)diff["inventoryA"]!["unreadableObjects"]!;
+            Assert.Single(unreadableA);
+            Assert.Equal("Procedure:PartialShared", (string)unreadableA[0]!["key"]!);
+            Assert.Contains("Some part files could not be read", (string)unreadableA[0]!["reason"]!);
+        }
     }
 }
