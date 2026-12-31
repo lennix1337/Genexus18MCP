@@ -1,7 +1,6 @@
 using System;
 using System.IO;
-using System.Security.Cryptography;
-using System.Text;
+using GxMcp.Worker.Helpers;
 
 namespace GxMcp.Worker.Utils
 {
@@ -176,12 +175,6 @@ namespace GxMcp.Worker.Utils
         }
 
         private static string ComputeKbIdentity(string canonicalKbPath)
-        {
-            using (var sha = SHA256.Create())
-            {
-                byte[] bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(canonicalKbPath ?? string.Empty));
-                return BitConverter.ToString(bytes).Replace("-", string.Empty).Substring(0, 16);
-            }
-        }
+            => HashHelper.Sha256HexUpper(canonicalKbPath ?? string.Empty, 16);
     }
 }

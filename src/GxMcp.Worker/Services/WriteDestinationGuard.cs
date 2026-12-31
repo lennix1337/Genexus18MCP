@@ -96,8 +96,7 @@ namespace GxMcp.Worker.Services
             try
             {
                 if (!string.IsNullOrWhiteSpace(profile))
-                    using (var sha = System.Security.Cryptography.SHA256.Create())
-                        revision = BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(profile))).Replace("-", "").Substring(0, 12);
+                    revision = Helpers.HashHelper.Sha256HexUpperFile(profile, 12);
             }
             catch { }
             return new JObject

@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Xml.Linq;
+using GxMcp.Worker.Helpers;
 using GxMcp.Worker.Models;
 using GxMcp.Worker.Utils;
 using Newtonsoft.Json;
@@ -415,17 +415,10 @@ namespace GxMcp.Worker.Services
             if (hashToken != null && hashToken.Type != JTokenType.Null)
             {
                 string expectedHash = hashToken.ToString();
-                if (!string.Equals(expectedHash, HashFile(fullPath), StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(expectedHash, HashHelper.Sha256HexFile(fullPath), StringComparison.OrdinalIgnoreCase))
                     return "sha256 does not match: " + TextTreePath.NormalizePath(relative);
             }
             return null;
-        }
-
-        private static string HashFile(string path)
-        {
-            using (var sha = SHA256.Create())
-            using (var stream = File.OpenRead(path))
-                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", string.Empty).ToLowerInvariant();
         }
 
         private static string TryReadNativeHeader(string path)

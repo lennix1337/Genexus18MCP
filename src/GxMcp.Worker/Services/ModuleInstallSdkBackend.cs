@@ -2,12 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Artech.Architecture.Common.Objects;
 using Artech.Architecture.Common.Parts;
 using Artech.Architecture.Common.Services;
+using GxMcp.Worker.Helpers;
 using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Worker.Services
@@ -413,10 +413,8 @@ namespace GxMcp.Worker.Services
             string bucket = Path.Combine(cachePath, package.Metadata.Name + "_" + package.Metadata.ID, package.Metadata.Version);
             string path = Path.Combine(bucket, package.Metadata.GetStorageName());
             if (!File.Exists(path)) return false;
-            using (var sha = SHA256.Create())
-            using (var cached = File.OpenRead(path))
-                if (BitConverter.ToString(sha.ComputeHash(cached)).Replace("-", "").ToLowerInvariant() != package.Sha256)
-                    throw new ModuleInstallPlanException("ModuleCacheConflict", "The SDK cache contains different bytes for this module version. Reconcile it through the GeneXus Module Manager before installation.");
+            if (HashHelper.Sha256HexFile(path) != package.Sha256)
+                throw new ModuleInstallPlanException("ModuleCacheConflict", "The SDK cache contains different bytes for this module version. Reconcile it through the GeneXus Module Manager before installation.");
             return true;
         }
 

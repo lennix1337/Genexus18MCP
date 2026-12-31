@@ -2,8 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using GxMcp.Worker.Helpers;
 using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Worker
@@ -141,7 +141,7 @@ namespace GxMcp.Worker
                     if (optional) continue;
                     return Fail("GXMCP_SDK_ASSEMBLY_MISSING", "GXMCP_SDK_ASSEMBLY_MISSING path=" + (relativePath ?? "<missing>"));
                 }
-                string actualHash = Sha256(filePath);
+                string actualHash = HashHelper.Sha256HexFile(filePath);
                 if (!string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
                 {
                     SdkSignatureStatus signature;
@@ -267,13 +267,6 @@ namespace GxMcp.Worker
         private static SdkCompatibilityResult Fail(string code, string diagnostic)
         {
             return new SdkCompatibilityResult(false, code, diagnostic);
-        }
-
-        private static string Sha256(string path)
-        {
-            using (var sha = SHA256.Create())
-            using (var stream = File.OpenRead(path))
-                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
         }
 
         private static string FileVersionInfoFor(string path)

@@ -1,8 +1,8 @@
 using System;
 using System.IO;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
+using GxMcp.Worker.Helpers;
 using Newtonsoft.Json;
 
 namespace GxMcp.Worker.Services
@@ -218,16 +218,9 @@ namespace GxMcp.Worker.Services
             {
                 workerDllPath = workerDllPath ?? Assembly.GetExecutingAssembly().Location;
                 if (string.IsNullOrEmpty(workerDllPath) || !File.Exists(workerDllPath)) return string.Empty;
-                using (var sha = SHA256.Create())
-                using (var fs = File.OpenRead(workerDllPath))
-                {
-                    byte[] hash = sha.ComputeHash(fs);
-                    var sb = new StringBuilder(hash.Length * 2);
-                    foreach (var b in hash) sb.Append(b.ToString("x2"));
-                    var result = sb.ToString();
-                    if (useDefault) _cachedDefaultDllSha = result;
-                    return result;
-                }
+                var result = HashHelper.Sha256HexFile(workerDllPath);
+                if (useDefault) _cachedDefaultDllSha = result;
+                return result;
             }
             catch
             {

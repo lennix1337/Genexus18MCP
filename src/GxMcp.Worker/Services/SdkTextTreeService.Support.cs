@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using GxMcp.Worker.Helpers;
 using GxMcp.Worker.Models;
@@ -438,12 +437,7 @@ namespace GxMcp.Worker.Services
             return SdkReflection.Sha256OrEmpty(value);
         }
 
-        private static string HashFile(string path)
-        {
-            using (var sha = SHA256.Create())
-            using (var stream = File.OpenRead(path))
-                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", string.Empty).ToLowerInvariant();
-        }
+        private static string HashFile(string path) => HashHelper.Sha256HexFile(path);
 
         private static string BuildCancelled(string root, JArray results, JArray manifestItems, int planned, int exported, int skipped, int noTextParts, int failed, int filesWritten, long bytesWritten)
         {
