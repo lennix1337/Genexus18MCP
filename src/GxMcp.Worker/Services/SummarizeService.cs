@@ -140,8 +140,10 @@ namespace GxMcp.Worker.Services
             var deps = new JArray();
             var kb = _kbService.GetKB();
             if (kb == null) return deps;
+            var index = _kbService?.GetIndexCache()?.GetIndex();
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenRefKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 var references = obj.GetReferences();
@@ -151,12 +153,15 @@ namespace GxMcp.Worker.Services
                     {
                         try
                         {
-                            var targetObj = kb.DesignModel.Objects.Get(r.To);
-                            if (targetObj != null && !string.IsNullOrEmpty(targetObj.Name))
+                            string refKey = ReferenceEdgeResolver.SafeKeyText(r.To);
+                            if (!string.IsNullOrEmpty(refKey) && !seenRefKeys.Add(refKey)) continue;
+
+                            string targetName = ReferenceEdgeResolver.ResolveName(index, kb, r.To, refKey);
+                            if (!string.IsNullOrEmpty(targetName))
                             {
-                                if (seen.Add(targetObj.Name))
+                                if (seen.Add(targetName))
                                 {
-                                    deps.Add(targetObj.Name);
+                                    deps.Add(targetName);
                                     if (deps.Count >= 10)
                                         break;
                                 }

@@ -805,6 +805,7 @@ namespace GxMcp.Worker.Services
             // Fase 2: (re)build the Guid → storage-key map alongside the parent index — both
             // derive from a single full pass over Objects, so do them together.
             var guidToKey = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var entityKeyToKey = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             // Plan 002: Type/BusinessDomain derived indexes, built in the same pass.
             var typeIndex = new System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Generic.HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             var domainIndex = new System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Generic.HashSet<string>>(StringComparer.OrdinalIgnoreCase);
@@ -843,6 +844,7 @@ namespace GxMcp.Worker.Services
                 keysByParent[parent].Add(storageKey);
 
                 if (!string.IsNullOrEmpty(entry.Guid)) guidToKey[entry.Guid] = kv.Key;
+                if (!string.IsNullOrWhiteSpace(entry.EntityKey)) entityKeyToKey[entry.EntityKey.Trim()] = kv.Key;
 
                 if (!string.IsNullOrWhiteSpace(entry.Type))
                 {
@@ -862,6 +864,7 @@ namespace GxMcp.Worker.Services
             index.ChildrenByParent = byParent;
             index.ChildKeysByParent = keysByParent;
             index.GuidToKey = guidToKey;
+            index.EntityKeyToKey = entityKeyToKey;
             index.TypeIndex = typeIndex;
             index.DomainIndex = domainIndex;
             index.ByNameIndex = nameIndex;
@@ -878,6 +881,26 @@ namespace GxMcp.Worker.Services
             if (index != null)
             {
                 System.Threading.Interlocked.Increment(ref index.GraphRevision);
+            }
+        }
+
+        private static void SetEntityKeyMapping(SearchIndex index, string entityKey, string storageKey)
+        {
+            if (index?.EntityKeyToKey == null || string.IsNullOrWhiteSpace(entityKey) || string.IsNullOrEmpty(storageKey))
+                return;
+            index.EntityKeyToKey[entityKey.Trim()] = storageKey;
+        }
+
+        private static void RemoveEntityKeyMapping(SearchIndex index, string entityKey, string expectedStorageKey = null)
+        {
+            if (index?.EntityKeyToKey == null || string.IsNullOrWhiteSpace(entityKey))
+                return;
+            string trimmed = entityKey.Trim();
+            if (expectedStorageKey == null
+                || (index.EntityKeyToKey.TryGetValue(trimmed, out var mappedKey)
+                    && string.Equals(mappedKey, expectedStorageKey, StringComparison.OrdinalIgnoreCase)))
+            {
+                index.EntityKeyToKey.TryRemove(trimmed, out _);
             }
         }
 
@@ -1507,6 +1530,8 @@ namespace GxMcp.Worker.Services
                     index.GuidToKey.TryRemove(requestedGuid, out _);
                     if (current != null && !string.IsNullOrWhiteSpace(current.Guid))
                         index.GuidToKey[current.Guid] = key;
+                    if (current != null && !string.IsNullOrWhiteSpace(current.EntityKey))
+                        SetEntityKeyMapping(index, current.EntityKey, key);
                     return;
                 }
 
@@ -1521,6 +1546,7 @@ namespace GxMcp.Worker.Services
                     TouchGraph(index);
                     if (index.ChildrenByParent != null) RemoveEntryFromParentIndex(index, removed);
                     if (Guid.TryParse(requestedGuid, out var g)) _hierarchyCache.TryRemove(g, out _);
+                    RemoveEntityKeyMapping(index, removed?.EntityKey, key);
                 }
                 index.GuidToKey.TryRemove(requestedGuid, out _);
             }
@@ -3413,6 +3439,11 @@ namespace GxMcp.Worker.Services
                 {
                     index.GuidToKey.TryRemove(previousEntry.Guid, out _);
                 }
+                if (!string.IsNullOrWhiteSpace(previousEntry.EntityKey)
+                    && !string.Equals(previousEntry.EntityKey.Trim(), entry.EntityKey?.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    RemoveEntityKeyMapping(index, previousEntry.EntityKey, key);
+                }
             }
             if (index.SourceTokenIndex != null)
             {
@@ -3443,6 +3474,7 @@ namespace GxMcp.Worker.Services
                     if (index.ChildrenByParent != null) RemoveEntryFromParentIndex(index, stale);
                     else RemoveEntryFromSecondaryIndexes(index, stale);
                     RemoveSourceTokens(index.SourceTokenIndex, stale);
+                    RemoveEntityKeyMapping(index, stale?.EntityKey, oldKey);
                     MarkShardDirty(oldKey); // the old key's shard lost an entry too
                 }
             }
@@ -3463,6 +3495,7 @@ namespace GxMcp.Worker.Services
             {
                 index.GuidToKey[entry.Guid] = key;
             }
+            SetEntityKeyMapping(index, entry.EntityKey, key);
 
             // ENRICHMENT: Dependencies (Calls/Tables/CalledBy) via GetReferences + textual scan,
             // fire-and-forget on the background STA dispatcher. NOTE: this populates the target's
@@ -4086,9 +4119,10 @@ namespace GxMcp.Worker.Services
                         {
                             _hierarchyCache.TryRemove(g, out _);
                         }
-                        // Fase 2: keep the Guid→key map in sync.
+                        // Fase 2: keep the Guid→key and EntityKey→key maps in sync.
                         if (index.GuidToKey != null && !string.IsNullOrEmpty(removedEntry?.Guid))
                             index.GuidToKey.TryRemove(removedEntry.Guid, out _);
+                        RemoveEntityKeyMapping(index, removedEntry?.EntityKey, pair.Key);
                     }
                 }
             }
@@ -4194,7 +4228,7 @@ namespace GxMcp.Worker.Services
             {
                 if (_index == null) _index = new SearchIndex();
                 idx = _index;
-                if (idx.ChildrenByParent == null || idx.GuidToKey == null || idx.ByNameIndex == null
+                if (idx.ChildrenByParent == null || idx.GuidToKey == null || idx.EntityKeyToKey == null || idx.ByNameIndex == null
                     || idx.SourceTokenIndex == null || idx.ReferencedByIndex == null) BuildParentIndex(idx);
                 _initialized = true;
             }
@@ -4230,6 +4264,7 @@ namespace GxMcp.Worker.Services
                         if (idx.ChildrenByParent != null) RemoveEntryFromParentIndex(idx, stale);
                         else RemoveEntryFromSecondaryIndexes(idx, stale);
                         if (idx.SourceTokenIndex != null) RemoveSourceTokens(idx.SourceTokenIndex, stale);
+                        RemoveEntityKeyMapping(idx, stale?.EntityKey, oldKey);
                         if (stale?.FullSource != null) AddFullSourceChars(-stale.FullSource.Length);
                         MarkShardDirty(oldKey);
                     }
@@ -4239,11 +4274,17 @@ namespace GxMcp.Worker.Services
                 if (priorEntry != null)
                 {
                     RemoveEntryFromSecondaryIndexes(idx, priorEntry);
+                    if (!string.IsNullOrWhiteSpace(priorEntry.EntityKey)
+                        && !string.Equals(priorEntry.EntityKey.Trim(), e.EntityKey?.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        RemoveEntityKeyMapping(idx, priorEntry.EntityKey, key);
+                    }
                 }
                 idx.Objects[key] = e;
                 if (idx.ChildrenByParent != null) AddOrUpdateEntryInParentIndex(idx, e);
                 else AddOrUpdateEntryInSecondaryIndexes(idx, e);
                 if (idx.GuidToKey != null && !string.IsNullOrEmpty(e.Guid)) idx.GuidToKey[e.Guid] = key;
+                SetEntityKeyMapping(idx, e.EntityKey, key);
                 if (idx.SourceTokenIndex != null)
                 {
                     RemoveSourceTokens(idx.SourceTokenIndex, priorEntry);

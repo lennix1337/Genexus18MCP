@@ -1698,7 +1698,7 @@ namespace GxMcp.Worker.Services
                 }
 
                 bool referencesTruncated;
-                JArray references = CollectIncomingReferences(obj, kb, out referencesTruncated);
+                JArray references = CollectIncomingReferences(obj, kb, out referencesTruncated, _kbService?.GetIndexCache()?.GetIndex());
 
                 // dryRun: return what would be deleted without mutating the KB.
                 if (dryRun)
@@ -1798,7 +1798,7 @@ namespace GxMcp.Worker.Services
                                 });
                         }
 
-                        references = CollectIncomingReferences(current, kb, out referencesTruncated);
+                        references = CollectIncomingReferences(current, kb, out referencesTruncated, _kbService?.GetIndexCache()?.GetIndex());
                         deleteStarted = true;
                         // Delete() cascades inside the SDK (Transaction -> Table -> Index/attributes).
                         // Capture the whole set so the search index can drop it too; otherwise the
@@ -2009,7 +2009,7 @@ namespace GxMcp.Worker.Services
 
         // Shared with the Structure rollback's created-global cleanup (issue #592), which
         // must answer "does anything else use this attribute" the same way delete does.
-        internal static JArray CollectIncomingReferences(KBObject obj, KnowledgeBase kb, out bool truncated)
+        internal static JArray CollectIncomingReferences(KBObject obj, KnowledgeBase kb, out bool truncated, SearchIndex index = null)
         {
             var result = new JArray();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2022,19 +2022,17 @@ namespace GxMcp.Worker.Services
                     truncated = true;
                     break;
                 }
-                string key = null;
-                try { key = reference.From?.ToString(); } catch { }
+                string key = ReferenceEdgeResolver.SafeKeyText(reference.From);
                 if (string.IsNullOrWhiteSpace(key) || !seen.Add(key)) continue;
 
-                KBObject source = null;
-                try { source = kb.DesignModel.Objects.Get(reference.From); } catch { }
+                var edge = ReferenceEdgeResolver.ResolveMetadata(index, kb, reference.From, key, requireGuid: true);
                 var item = new JObject { ["nativeKey"] = key };
-                if (source != null)
+                if (edge != null)
                 {
-                    item["name"] = source.Name;
-                    item["type"] = source.TypeDescriptor?.Name ?? "Unknown";
-                    item["guid"] = source.Guid.ToString();
-                    item["qualifiedName"] = GetQualifiedObjectName(source);
+                    item["name"] = edge.Name;
+                    item["type"] = !string.IsNullOrWhiteSpace(edge.Type) ? edge.Type : "Unknown";
+                    item["guid"] = edge.Guid;
+                    item["qualifiedName"] = !string.IsNullOrWhiteSpace(edge.QualifiedName) ? edge.QualifiedName : edge.Name;
                 }
                 else
                 {
