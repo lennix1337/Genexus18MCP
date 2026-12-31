@@ -1,5 +1,6 @@
 using System;
 using GxMcp.Worker.Services;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace GxMcp.Worker.Tests
@@ -63,6 +64,42 @@ namespace GxMcp.Worker.Tests
                 Assert.Equal(-1, result.ExitCode);
             }
             finally { try { System.IO.File.Delete(path); } catch { } }
+        }
+
+        [Theory]
+        [InlineData(null, "\"\"")]
+        [InlineData("", "\"\"")]
+        [InlineData("MyPanel.aspx", "\"MyPanel.aspx\"")]
+        [InlineData("C:\\tmp\\shot.png", "\"C:\\\\tmp\\\\shot.png\"")]
+        [InlineData("say \"hi\"", "\"say \\\"hi\\\"\"")]
+        [InlineData("a\\\"b", "\"a\\\\\\\"b\"")]
+        public void QuoteLegacyArgument_PreservesLegacyEscapingAndAlwaysWraps(string input, string expected)
+        {
+            Assert.Equal(expected, BrowserDriverProcess.QuoteLegacyArgument(input));
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("   \t\r\n  ")]
+        [InlineData("{\"error\":\"not-an-array\"}")]
+        [InlineData("\"scalar\"")]
+        [InlineData("123")]
+        [InlineData("not valid json")]
+        public void ParseJsonArrayOrEmpty_ReturnsEmptyArrayForBlankNonArrayOrMalformedInputs(string raw)
+        {
+            var parsed = BrowserDriverProcess.ParseJsonArrayOrEmpty(raw);
+            Assert.NotNull(parsed);
+            Assert.Empty(parsed);
+        }
+
+        [Fact]
+        public void ParseJsonArrayOrEmpty_ReturnsParsedArrayForValidJsonArray()
+        {
+            var parsed = BrowserDriverProcess.ParseJsonArrayOrEmpty("  [{\"msg\":\"err\"}, 42]  ");
+            Assert.Equal(2, parsed.Count);
+            Assert.Equal("err", parsed[0]["msg"]?.ToString());
+            Assert.Equal(42, (int)parsed[1]);
         }
     }
 }
