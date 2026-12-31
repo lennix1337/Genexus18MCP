@@ -210,6 +210,66 @@
         "editor.semanticHighlighting.enabled": true
       }
     },
+    "taskDefinitions": [
+      {
+        "type": "genexus",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "build_all",
+              "build",
+              "rebuild",
+              "reorg",
+              "specify"
+            ],
+            "description": "GeneXus lifecycle build action to execute."
+          },
+          "target": {
+            "type": "string",
+            "description": "Target GeneXus object name (for build or specify). Omit to build the active GeneXus editor."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "compile_check"
+            ],
+            "description": "Optional build mode (e.g. compile_check for fast target + caller compilation)."
+          },
+          "environment": {
+            "type": "string",
+            "description": "Optional target GeneXus environment name or folder."
+          },
+          "force": {
+            "type": "boolean",
+            "description": "Force regeneration and compilation of the target."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "gx-build",
+        "owner": "genexus-build",
+        "source": "GeneXus Build",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^\\s*(?:\\[gx-object=)?((?:[A-Za-z]:)?[^:\\]()\\r\\n]+?)(?:\\s+phase=[^\\]]*\\])?(?:\\((\\d+)(?:,(\\d+))?\\))?\\s*:\\s*(error|warning)\\s*([A-Za-z]{2,4}\\d+)?\\s*:\\s*(.+)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      }
+    ],
     "commands": [
       {
         "command": "nexus-ide.openKb",
