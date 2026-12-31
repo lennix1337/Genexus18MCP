@@ -25,7 +25,7 @@ suite("DiagramView - CSP + local mermaid", function () {
       const extensionUri = vscode.Uri.joinPath(vscode.Uri.file(__dirname), "..", "..", "..");
       const asset = vscode.Uri.joinPath(extensionUri, "resources", "mermaid.min.js");
       const hash = createHash("sha256").update(readFileSync(asset.fsPath)).digest("hex");
-      assert.strictEqual(hash, "336df803d87a38b70a01e736e666c8f7601d2ce42f5e47c8fafe5d721074b9a3");
+      assert.strictEqual(hash, "bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5");
       const html = DiagramView.buildHtml(panel.webview, extensionUri, "graph TD; A-->B;");
 
       assert.ok(

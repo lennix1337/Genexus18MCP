@@ -19,7 +19,7 @@ import {
   webviewBaseStyles,
 } from "../utils/webviewHtml";
 
-// Vendored from npm `mermaid@12.3.0` into resources/mermaid.min.js; the
+// Vendored from npm `mermaid@13.0.0` into resources/mermaid.min.js; the
 // webview never fetches a script from a CDN. The devDependency pin supports
 // re-vendoring only; runtime uses the vendored file. To update, npm pack the
 // pinned version, verify the tarball SRI and dist/mermaid.min.js SHA-256 against

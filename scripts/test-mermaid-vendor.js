@@ -13,8 +13,8 @@ test('vendored Mermaid matches its manifest, pin and webview comment', () => {
   const pkg = json('src/nexus-ide/package.json');
   const comment = read('src/nexus-ide/src/webviews/DiagramView.ts').toString();
   const hash = createHash('sha256').update(read('src/nexus-ide/resources/mermaid.min.js')).digest('hex');
-  assert.equal(manifest.version, '12.3.0');
-  assert.equal(manifest.sha256, '336df803d87a38b70a01e736e666c8f7601d2ce42f5e47c8fafe5d721074b9a3');
+  assert.equal(manifest.version, '13.0.0');
+  assert.equal(manifest.sha256, 'bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5');
   assert.equal(hash, manifest.sha256);
   assert.equal(pkg.devDependencies.mermaid, manifest.version);
   assert.ok(comment.includes('`mermaid@' + manifest.version + '`'));
