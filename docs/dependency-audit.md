@@ -30,6 +30,14 @@ moderate advisories:
 | [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) | minimatch | nexus | 10.2.6 | `{name: @vscode/vsce, version: 3.9.1, isSemVerMajor: true}` | Accept temporarily: dev-only; npm proposes a major downgrade. |
 | [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4) | minimatch | nexus | 10.2.6 | `{name: @vscode/vsce, version: 3.9.1, isSemVerMajor: true}` | Accept temporarily: dev-only; npm proposes a major downgrade. |
 
-Owner and review expiry are in `scripts/npm-audit-allowlist.json`. The extension
-is packaged with `--no-dependencies`: the committed structural test forbids
-runtime dependencies and the VSIX smoke checks the actual archive contents.
+Owner and review expiry are in `scripts/npm-audit-allowlist.json`. The low-severity
+[GHSA-w4g8-mp59-hhc3](https://github.com/advisories/GHSA-w4g8-mp59-hhc3) also applies
+to Mocha's `glob` 13.0.7. The audit reports it, but the gate does not require a
+low-severity allowlist entry. Neither `glob` 13 nor `minimatch` 10 has a patched
+release for these remaining findings.
+
+The extension is packaged with `--no-dependencies`: the committed structural
+test forbids runtime dependencies and the VSIX smoke checks the actual archive
+contents. `npm audit --omit=dev` does not inspect the standalone Mermaid file
+that ships in the VSIX. Review its provenance and advisory scope separately in
+[`mermaid.vendor.json`](../src/nexus-ide/vendor/mermaid.vendor.json).

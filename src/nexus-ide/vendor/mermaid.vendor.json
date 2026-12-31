@@ -1,19 +1,19 @@
 {
-  "version": "12.3.0",
+  "version": "13.0.0",
   "source": {
-    "tarball": "https://registry.npmjs.org/mermaid/-/mermaid-12.3.0.tgz",
+    "tarball": "https://registry.npmjs.org/mermaid/-/mermaid-13.0.0.tgz",
     "path": "package/dist/mermaid.min.js"
   },
-  "sha256": "336df803d87a38b70a01e736e666c8f7601d2ce42f5e47c8fafe5d721074b9a3",
-  "integrity": "sha512-4113TdXeLAsMruJ79OpFL5O8+LTFXhQqZ260rF3tgUmiNAtRm4Uume04I+65PRN6yZ69J4f8rVYWW8zRk65UYw==",
+  "sha256": "bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5",
+  "integrity": "sha512-0Uk8PJOpT+swi1Pl+tuja0rpeBFNpC8KXNQwFqyBvggxR3ywmM6fA4JJDSJCTjFvPHSjlly7dsuedjHZR4GGIQ==",
   "license": "MIT and bundled third-party licenses",
   "licenseFile": "resources/THIRD-PARTY-NOTICES.txt",
-  "checkedAt": "2026-11-20",
+  "checkedAt": "2026-12-31",
   "advisories": {
     "source": "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk",
-    "scope": "npm bulk advisories API, Mermaid 12.3.0 and all 60 dependency package names (65 versions) identified by the npm tarball sourcemap, checked 2026-11-20",
+    "scope": "Mermaid 13.0.0 and the embedded DOMPurify and es-toolkit advisories reported in issue #1367; not a complete audit of the IIFE.",
     "highCritical": [],
     "moderateLow": [],
-    "rationale": "The registry returned no advisories for the submitted bundled versions."
+    "rationale": "The registry returned no direct advisory for Mermaid 13.0.0. Its official standalone IIFE excludes the optional DOMPurify-backed HTML labels plugin and no longer contains es-toolkit."
   }
 }
