@@ -37,6 +37,7 @@ import { Logger } from "./utils/Logger";
 import { 
   COMMAND_RESTART_BACKEND,
   COMMAND_SHOW_OUTPUT,
+  CONTEXT_KB_READY,
   GX_SCHEME, 
   STATE_KEY_FOLDER_ADDED, 
   VIEW_EXPLORER, 
@@ -506,6 +507,7 @@ export async function ensureKbExplorerReady(
       activeTreeProvider,
       options,
     );
+    await vscode.commands.executeCommand("setContext", CONTEXT_KB_READY, true);
     return true;
   } catch (error) {
     await notifyKbStartupFailure(reason, error);
@@ -741,6 +743,7 @@ function initializeExtension(
 ) {
   Logger.info("[Nexus IDE] Starting deferred initialization...");
   appendLifecycleLog("[Nexus IDE] initializeExtension()");
+  void vscode.commands.executeCommand("setContext", CONTEXT_KB_READY, false);
 
   const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
   const port = resolveGatewayHttpPort(context.extensionPath, config);
@@ -1002,6 +1005,7 @@ function initializeExtension(
           reason: "startup",
           skipBackendStart: true,
         });
+        await vscode.commands.executeCommand("setContext", CONTEXT_KB_READY, true);
       } catch (kbError) {
         Logger.error(`[Nexus IDE] KB init failed: ${kbError}`);
       }
@@ -1170,6 +1174,7 @@ function initializeExtension(
 export async function deactivate(): Promise<void> {
   appendLifecycleLog("[Nexus IDE] deactivate()");
   isActivated = false;
+  void vscode.commands.executeCommand("setContext", CONTEXT_KB_READY, false);
   activeTestController = undefined;
   activeLanguageStatusManager = undefined;
   activeSyncManager?.dispose();

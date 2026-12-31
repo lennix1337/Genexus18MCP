@@ -34,4 +34,5 @@ export const STATE_KEY_MCP_DISCOVERY = "genexus.mcpDiscovery_V1";
 
 // Context keys
 export const CONTEXT_ACTIVE_PART = "genexus.activePart";
+export const CONTEXT_KB_READY = "genexus.kbReady";
 export const ROOT_PARENT_NAME = "Root Module";

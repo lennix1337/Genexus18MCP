@@ -568,3 +568,153 @@ fn check_no_code_admits_closed_comments_and_refuses_unterminated_or_code() {
         assert!(has_non_comment_code(non_comment), "{non_comment:?}");
     }
 }
+
+#[test]
+fn validate_web_env_accepts_complete_env_and_refuses_missing_or_invalid_fields() {
+    let base = env();
+    let validated = validate_web_env(&base).expect("complete web env is accepted");
+    assert_eq!(
+        validated,
+        ValidatedWebEnv {
+            theme: "KBTeste".to_string(),
+            generator: "GeneXus .NET 18_0_10-184260".to_string(),
+            build_number: "239440".to_string(),
+        }
+    );
+
+    let no_theme = WebPanelEnvironment {
+        theme: None,
+        ..base.clone()
+    };
+    assert_eq!(
+        validate_web_env(&no_theme).unwrap_err(),
+        "not configured: --web-theme is required to emit a plain WebPanel"
+    );
+
+    let bad_theme = WebPanelEnvironment {
+        theme: Some("Theme\"x".into()),
+        ..base.clone()
+    };
+    assert!(
+        validate_web_env(&bad_theme)
+            .unwrap_err()
+            .contains("--web-theme")
+    );
+
+    let no_generator = WebPanelEnvironment {
+        generator: None,
+        ..base.clone()
+    };
+    assert_eq!(
+        validate_web_env(&no_generator).unwrap_err(),
+        "not configured: --web-generator is required to emit a plain WebPanel"
+    );
+
+    let no_build = WebPanelEnvironment {
+        build_number: None,
+        ..base.clone()
+    };
+    assert_eq!(
+        validate_web_env(&no_build).unwrap_err(),
+        "not configured: the build number in NetModel/Web/GXCFG.WEB is required to emit a plain WebPanel"
+    );
+
+    let bad_build = WebPanelEnvironment {
+        build_number: Some("239a40".into()),
+        ..base.clone()
+    };
+    assert!(
+        validate_web_env(&bad_build)
+            .unwrap_err()
+            .contains("NetModel/Web/GXCFG.WEB")
+    );
+
+    let no_support = WebPanelEnvironment {
+        support_class: None,
+        ..base
+    };
+    assert_eq!(
+        validate_web_env(&no_support).unwrap_err(),
+        "its class calls the GxWebStd helper, which the KB does not provide (NetModel/Web/GxWebStd.cs is missing)"
+    );
+}
+
+#[test]
+fn single_master_class_resolves_uses_or_calls_and_enforces_uniqueness() {
+    let base = env();
+
+    // Single Uses reference resolves to the configured runtime class path.
+    let uses_panel = liveimport();
+    let uses_catalog = catalog_of(vec![master_object(), uses_panel.clone()]);
+    assert_eq!(
+        single_master_class(&uses_panel, &uses_catalog, &base, None).unwrap(),
+        "general.ui.masterunanimosidebar"
+    );
+
+    // Single Calls reference also resolves.
+    let mut calls_panel = liveimport();
+    calls_panel.references = vec![Reference {
+        kind: ReferenceKind::Calls,
+        target: id("masterunanimosidebar"),
+    }];
+    let calls_catalog = catalog_of(vec![master_object(), calls_panel.clone()]);
+    assert_eq!(
+        single_master_class(&calls_panel, &calls_catalog, &base, None).unwrap(),
+        "general.ui.masterunanimosidebar"
+    );
+
+    // Zero masters returns the default or custom refusal message.
+    let mut no_master = liveimport();
+    no_master.references.clear();
+    let no_master_catalog = catalog_of(vec![master_object(), no_master.clone()]);
+    assert_eq!(
+        single_master_class(&no_master, &no_master_catalog, &base, None).unwrap_err(),
+        "it does not use exactly one master page"
+    );
+    assert_eq!(
+        single_master_class(
+            &no_master,
+            &no_master_catalog,
+            &base,
+            Some("its MasterPage property 2 does not resolve to exactly one master page"),
+        )
+        .unwrap_err(),
+        "its MasterPage property 2 does not resolve to exactly one master page"
+    );
+
+    // Multiple masters returns the default or custom refusal message.
+    let mut second_master = KbObject::new(id("othermaster"), "OtherMaster", ObjectKind::WebPanel);
+    second_master
+        .source_parts
+        .push(settings_part(9, "OtherMaster", Some("Master")));
+    let mut two_masters = liveimport();
+    two_masters.references.push(Reference {
+        kind: ReferenceKind::Calls,
+        target: id("othermaster"),
+    });
+    let two_catalog = catalog_of(vec![master_object(), second_master, two_masters.clone()]);
+    assert_eq!(
+        single_master_class(&two_masters, &two_catalog, &base, None).unwrap_err(),
+        "it does not use exactly one master page"
+    );
+    assert_eq!(
+        single_master_class(
+            &two_masters,
+            &two_catalog,
+            &base,
+            Some("its MasterPage property 7 does not resolve to exactly one master page"),
+        )
+        .unwrap_err(),
+        "its MasterPage property 7 does not resolve to exactly one master page"
+    );
+}
+
+#[test]
+fn normalize_whitespace_collapses_runs_and_trims_edges() {
+    assert_eq!(normalize_whitespace(""), "");
+    assert_eq!(normalize_whitespace("   \t\r\n  "), "");
+    assert_eq!(
+        normalize_whitespace("  parm(in:&GxObject);\r\n\t order( Id );  "),
+        "parm(in:&GxObject); order( Id );"
+    );
+}

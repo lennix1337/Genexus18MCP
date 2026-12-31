@@ -10,11 +10,11 @@
 //! The emitted class is `webform/not_authorized.cs.tmpl`, checked byte for byte (the build stamp
 //! aside) against the SDK's output for the KBTeste panel.
 
-use crate::catalog::{Catalog, KbObject, ObjectKind, ReferenceKind};
+use crate::catalog::{Catalog, KbObject, ObjectKind};
 use crate::csharp::template::{Fields, Template, Value};
 use crate::csharp::webform::{
-    ModuleScope, WebPanelEnvironment, configured, is_identifier, literal_ok, master_class_of,
-    master_names, part_text, settings_of, three_digits,
+    ModuleScope, WebPanelEnvironment, is_identifier, literal_ok, normalize_whitespace, part_text,
+    settings_of, single_master_class, three_digits, validate_web_env,
 };
 
 const TEMPLATE: &str = include_str!("webform/not_authorized.cs.tmpl");
@@ -128,7 +128,7 @@ pub fn plan_not_authorized(
             object.module_path.join(".")
         ));
     }
-    if normalized(part_text(object, "RULES").unwrap_or("")) != "parm(in:&GxObject);" {
+    if normalize_whitespace(part_text(object, "RULES").unwrap_or("")) != "parm(in:&GxObject);" {
         return Err("its rules are not the single parm(in:&GxObject)".to_string());
     }
     if !part_text(object, "CONDITIONS")
@@ -157,29 +157,8 @@ pub fn plan_not_authorized(
         }
     }
 
-    let masters = master_names(
-        object,
-        catalog,
-        &[ReferenceKind::Uses, ReferenceKind::Calls],
-    )?;
-    let master = match masters.as_slice() {
-        [only] => only.clone(),
-        _ => return Err("it does not use exactly one master page".to_string()),
-    };
-    let master_class = master_class_of(&master, catalog, env)?;
-    let theme = configured(env.theme.as_deref(), "--web-theme", literal_ok)?;
-    let generator = configured(env.generator.as_deref(), "--web-generator", literal_ok)?;
-    let build = configured(
-        env.build_number.as_deref(),
-        "the build number in NetModel/Web/GXCFG.WEB",
-        |value| value.chars().all(|c| c.is_ascii_digit()),
-    )?;
-    if env.support_class.is_none() {
-        return Err(
-            "its class calls the GxWebStd helper, which the KB does not provide (NetModel/Web/GxWebStd.cs is missing)"
-                .to_string(),
-        );
-    }
+    let master_class = single_master_class(object, catalog, env, None)?;
+    let web_env = validate_web_env(env)?;
     let member = three_digits(settings.entity_id, 0)?;
     let module = ModuleScope::of(object);
 
@@ -197,15 +176,11 @@ pub fn plan_not_authorized(
     text("desc", description);
     text("title", title);
     text("message", message);
-    text("theme", theme);
-    text("generator", generator);
-    text("build", build);
+    text("theme", web_env.theme);
+    text("generator", web_env.generator);
+    text("build", web_env.build_number);
     text("master_class", master_class);
     Ok(NotAuthorizedPanel { name, scope })
-}
-
-fn normalized(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The message of the only event, `Start`, which shows it and does nothing else. Line comments
@@ -301,7 +276,7 @@ fn layout_title(webform: &str) -> Result<String, String> {
     if title.contains(['<', '>', '&', '"', ']']) {
         return Err(format!("its title '{title}' is not matched"));
     }
-    if normalized(webform) != normalized(&LAYOUT.replace("@@title@@", &title)) {
+    if normalize_whitespace(webform) != normalize_whitespace(&LAYOUT.replace("@@title@@", &title)) {
         return Err("its layout is not the security module's not-authorized layout".to_string());
     }
     Ok(title)

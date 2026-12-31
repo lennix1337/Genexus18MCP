@@ -92,7 +92,62 @@
     "viewsWelcome": [
       {
         "view": "genexusExplorer",
-        "contents": "Welcome to Nexus IDE for GeneXus. To start, please open your Knowledge Base.\n[Open KB](command:nexus-ide.openKb)"
+        "contents": "Welcome to Nexus IDE for GeneXus. To start, please open your Knowledge Base.\n[Open KB](command:nexus-ide.openKb)\nNew to Nexus IDE? Follow the [Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22lennix1337.nexus-ide%23nexus-ide.gettingStarted%22)."
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "nexus-ide.gettingStarted",
+        "title": "Get Started with Nexus IDE for GeneXus",
+        "description": "Configure the GeneXus 18 SDK, open and index your Knowledge Base, and connect MCP tools.",
+        "steps": [
+          {
+            "id": "configureSdk",
+            "title": "Configure GeneXus 18 SDK Path",
+            "description": "Point Nexus IDE to your local GeneXus 18 installation directory (`genexus.installationPath`). If you use the default installation path, this step completes automatically once your Knowledge Base opens.\n[Open SDK Settings](command:workbench.action.openSettings?%22genexus.installationPath%22)",
+            "media": {
+              "markdown": "resources/walkthroughs/configure-sdk.md"
+            },
+            "completionEvents": [
+              "onSettingChanged:genexus.installationPath",
+              "onContext:genexus.kbReady"
+            ]
+          },
+          {
+            "id": "openKb",
+            "title": "Open a Knowledge Base",
+            "description": "Trust your workspace and select your GeneXus Knowledge Base folder (containing a `.gxw` file) to start the local MCP backend and mount KB Explorer.\n[Open Knowledge Base](command:nexus-ide.openKb)",
+            "media": {
+              "markdown": "resources/walkthroughs/open-kb.md"
+            },
+            "completionEvents": [
+              "onContext:genexus.kbReady"
+            ]
+          },
+          {
+            "id": "indexKb",
+            "title": "Index Knowledge Base Objects",
+            "description": "Build the Knowledge Base search index to enable fast symbol search, Go to Definition, Find All References, and hover metadata.\n[Index Knowledge Base](command:nexus-ide.indexKb)",
+            "media": {
+              "markdown": "resources/walkthroughs/index-kb.md"
+            },
+            "completionEvents": [
+              "onCommand:nexus-ide.indexKb"
+            ]
+          },
+          {
+            "id": "connectMcp",
+            "title": "Connect MCP Tools or Build KB",
+            "description": "Copy the MCP server configuration for GitHub Copilot or Claude, or trigger an incremental Knowledge Base build from VS Code.\n[Copy MCP Config](command:nexus-ide.copyMcpConfig)\n[Build Knowledge Base](command:nexus-ide.buildKb)",
+            "media": {
+              "markdown": "resources/walkthroughs/connect-mcp.md"
+            },
+            "completionEvents": [
+              "onCommand:nexus-ide.copyMcpConfig",
+              "onCommand:nexus-ide.buildKb"
+            ]
+          }
+        ]
       }
     ],
     "languages": [

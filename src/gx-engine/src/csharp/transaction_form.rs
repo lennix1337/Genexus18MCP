@@ -22,13 +22,13 @@
 //! The Transaction is matched, not interpreted. Its structure, rules, events, variables and layout
 //! must be exactly one of these shapes; anything else is refused by name.
 
-use crate::catalog::{Catalog, KbObject, ObjectKind, ReferenceKind};
+use crate::catalog::{Catalog, KbObject, ObjectKind};
 use crate::csharp::prompt::{canonical_layout, capitalized_lower};
 use crate::csharp::template::{Fields, Template, Value};
 use crate::csharp::transaction_js::{self, Shape};
 use crate::csharp::webform::{
-    WebPanelEnvironment, configured, is_identifier, literal_ok, master_class_of, master_names,
-    part_text, settings_of, three_digits,
+    WebPanelEnvironment, is_identifier, literal_ok, part_text, settings_of, single_master_class,
+    three_digits, validate_web_env,
 };
 use crate::model::DataType;
 use crate::transaction::{TransactionAttributeRef, TransactionStructure};
@@ -366,29 +366,8 @@ fn environment_scope(
         ));
     }
     let prompt = prompt_of(object, catalog, key)?;
-    let masters = master_names(
-        object,
-        catalog,
-        &[ReferenceKind::Uses, ReferenceKind::Calls],
-    )?;
-    let master = match masters.as_slice() {
-        [only] => only.clone(),
-        _ => return Err("it does not use exactly one master page".to_string()),
-    };
-    let master_class = master_class_of(&master, catalog, env)?;
-    let theme = configured(env.theme.as_deref(), "--web-theme", literal_ok)?;
-    let generator = configured(env.generator.as_deref(), "--web-generator", literal_ok)?;
-    let build = configured(
-        env.build_number.as_deref(),
-        "the build number in NetModel/Web/GXCFG.WEB",
-        |value| value.chars().all(|c| c.is_ascii_digit()),
-    )?;
-    if env.support_class.is_none() {
-        return Err(
-            "its class calls the GxWebStd helper, which the KB does not provide (NetModel/Web/GxWebStd.cs is missing)"
-                .to_string(),
-        );
-    }
+    let master_class = single_master_class(object, catalog, env, None)?;
+    let web_env = validate_web_env(env)?;
     let oid = three_digits(entity_id, 0)?[..2].to_string();
 
     let mut scope = Fields::new();
@@ -398,9 +377,9 @@ fn environment_scope(
         ("oid", oid),
         ("tpk", table_key.to_string()),
         ("prompt", prompt),
-        ("theme", theme),
-        ("generator", generator),
-        ("build", build),
+        ("theme", web_env.theme),
+        ("generator", web_env.generator),
+        ("build", web_env.build_number),
         ("master_class", master_class),
     ] {
         scope.insert(key.to_string(), Value::Text(value));

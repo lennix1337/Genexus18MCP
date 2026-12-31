@@ -14,8 +14,8 @@
 use crate::catalog::{Catalog, KbObject, ObjectKind};
 use crate::csharp::template::{Fields, Template, Value};
 use crate::csharp::webform::{
-    ModuleScope, WebPanelEnvironment, is_identifier, literal_ok, part_text, settings_of,
-    three_digits,
+    ModuleScope, WebPanelEnvironment, is_identifier, literal_ok, normalize_whitespace, part_text,
+    settings_of, three_digits,
 };
 
 const TEMPLATE: &str = include_str!("webform/unanimo_sidebar_master.cs.tmpl");
@@ -109,7 +109,9 @@ pub fn plan_unanimo_sidebar_master(
             ModuleScope::of(object).program_name
         ));
     }
-    if normalized(part_text(object, "EVENTS").unwrap_or("")) != normalized(EVENTS) {
+    if normalize_whitespace(part_text(object, "EVENTS").unwrap_or(""))
+        != normalize_whitespace(EVENTS)
+    {
         return Err("its events are not the Unanimo sidebar master's".to_string());
     }
     for part in ["RULES", "CONDITIONS"] {
@@ -121,11 +123,11 @@ pub fn plan_unanimo_sidebar_master(
         part_text(object, "WEBFORM").ok_or("it has no WEBFORM layout")?,
         env,
     )?;
-    if normalized(&layout) != normalized(LAYOUT) {
+    if normalize_whitespace(&layout) != normalize_whitespace(LAYOUT) {
         return Err("its layout is not the Unanimo sidebar master's".to_string());
     }
     let variables = canonical(part_text(object, "VARIABLES").unwrap_or(""), env)?;
-    if normalized(&variables) != normalized(VARIABLES) {
+    if normalize_whitespace(&variables) != normalize_whitespace(VARIABLES) {
         return Err("its variables are not the Unanimo sidebar master's".to_string());
     }
     // The Load event calls General.UI.SidebarItemsDP, which the class names by its namespace.
@@ -174,10 +176,6 @@ pub fn plan_unanimo_sidebar_master(
         text("theme", theme);
     }
     Ok(UnanimoSidebarMaster { name, scope })
-}
-
-fn normalized(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn is_guid(text: &str) -> bool {
