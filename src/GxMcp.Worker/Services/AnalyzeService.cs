@@ -113,27 +113,23 @@ namespace GxMcp.Worker.Services
                 result["name"] = obj.Name;
                 result["type"] = obj.TypeDescriptor.Name;
                 
-                // PERFORMANCE (W-A4): de-duplicate references before issuing SDK.Get calls.
-                // GetReferences() returns one edge per call-site, so a procedure that calls the
-                // same target 10× would previously cost 10 Get() round-trips. The N stays the
-                // same when each reference is unique, but cuts hard in real KBs where repeated
-                // edges are common. This is the safe portion of the audited N+1 win — touching
-                // the SDK semantics (batched fetch / reverse-resolve via index) needs its own
-                // regression suite, so deliberately left out here.
+                // PERFORMANCE (W-A4): de-duplicate references and resolve metadata from SearchIndex
+                // first via ReferenceEdgeResolver, falling back to SDK Objects.Get only on miss.
+                var index = _indexCacheService?.GetIndex();
                 var calls = new JArray();
                 var seenRefKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var reference in obj.GetReferences())
                 {
-                    string refKey = null;
-                    try { refKey = reference.To?.ToString(); } catch { }
+                    string refKey = ReferenceEdgeResolver.SafeKeyText(reference.To);
                     if (!string.IsNullOrEmpty(refKey) && !seenRefKeys.Add(refKey)) continue;
 
-                    var targetObj = kb.DesignModel.Objects.Get(reference.To);
-                    if (targetObj != null) {
+                    var targetEdge = ReferenceEdgeResolver.ResolveMetadata(index, kb, reference.To, refKey);
+                    if (targetEdge != null)
+                    {
                         var cObj = new JObject();
-                        cObj["name"] = targetObj.Name;
-                        cObj["type"] = targetObj.TypeDescriptor.Name;
-                        cObj["description"] = targetObj.Description;
+                        cObj["name"] = targetEdge.Name;
+                        cObj["type"] = targetEdge.Type;
+                        cObj["description"] = targetEdge.Description;
                         calls.Add(cObj);
                     }
                 }
@@ -539,15 +535,47 @@ namespace GxMcp.Worker.Services
             dynamic kb = null;
             try { kb = _kbService?.GetKB(); } catch { kb = null; }
 
+            var index = _indexCacheService?.GetIndex();
             var refs = new SdkRefs();
             const int cap = 50;
             try
             {
+                var seenIn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var r in obj.GetReferencesTo())
                 {
                     if (refs.Callers.Count >= cap) break;
                     try
                     {
+                        string refKey = ReferenceEdgeResolver.SafeKeyText(r.From);
+                        if (!string.IsNullOrEmpty(refKey) && !seenIn.Add(refKey)) continue;
+
+                        var fromIndex = ReferenceEdgeResolver.TryResolveFromIndex(index, refKey);
+                        var entry = fromIndex?.IndexEntry;
+                        bool isAttribute = entry != null && string.Equals(entry.Type, "Attribute", StringComparison.OrdinalIgnoreCase);
+                        bool canUseIndex = fromIndex != null
+                            && !string.IsNullOrWhiteSpace(entry?.Type)
+                            && (!isAttribute || entry.IsEnriched);
+
+                        if (canUseIndex)
+                        {
+                            if (isAttribute && (entry.IsFormula || !string.IsNullOrEmpty(entry.Formula)))
+                            {
+                                if (!refs.FormulaDependents.Any(f => string.Equals(f.Attribute, fromIndex.Name, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    refs.FormulaDependents.Add(new FormulaDependent
+                                    {
+                                        Attribute = fromIndex.Name,
+                                        Formula = entry.Formula ?? string.Empty
+                                    });
+                                }
+                            }
+                            else
+                            {
+                                if (!refs.Callers.Contains(fromIndex.Name)) refs.Callers.Add(fromIndex.Name);
+                            }
+                            continue;
+                        }
+
                         var s = kb?.DesignModel.Objects.Get(r.From);
                         if (s != null)
                         {
@@ -576,13 +604,17 @@ namespace GxMcp.Worker.Services
             catch { }
             try
             {
+                var seenOut = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var r in obj.GetReferences())
                 {
                     if (refs.Callees.Count >= cap) break;
                     try
                     {
-                        var t = kb?.DesignModel.Objects.Get(r.To);
-                        if (t != null && !refs.Callees.Contains(t.Name)) refs.Callees.Add(t.Name);
+                        string refKey = ReferenceEdgeResolver.SafeKeyText(r.To);
+                        if (!string.IsNullOrEmpty(refKey) && !seenOut.Add(refKey)) continue;
+
+                        string targetName = ReferenceEdgeResolver.ResolveName(index, kb, r.To, refKey);
+                        if (!string.IsNullOrEmpty(targetName) && !refs.Callees.Contains(targetName)) refs.Callees.Add(targetName);
                     }
                     catch { }
                 }
@@ -846,43 +878,42 @@ namespace GxMcp.Worker.Services
                 // base object (Domain/base Transaction) can't return hundreds of
                 // full-description entries in one payload.
                 const int maxEdges = 100;
-                // PERFORMANCE (W-A4): dedup outgoing references — same justification as Analyze.
+                var index = _indexCacheService?.GetIndex();
+                // PERFORMANCE (W-A4): dedup outgoing references and resolve via SearchIndex first.
                 var calls = new JArray();
                 var seenOut = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 bool callsTruncated = false;
                 foreach (var reference in obj.GetReferences())
                 {
-                    string refKey = null;
-                    try { refKey = reference.To?.ToString(); } catch { }
+                    string refKey = ReferenceEdgeResolver.SafeKeyText(reference.To);
                     if (!string.IsNullOrEmpty(refKey) && !seenOut.Add(refKey)) continue;
                     if (calls.Count >= maxEdges) { callsTruncated = true; break; }
 
-                    var targetObj = kb.DesignModel.Objects.Get(reference.To);
-                    if (targetObj != null) calls.Add(new JObject {
-                        ["name"] = targetObj.Name,
-                        ["type"] = targetObj.TypeDescriptor.Name,
-                        ["description"] = targetObj.Description
+                    var targetEdge = ReferenceEdgeResolver.ResolveMetadata(index, kb, reference.To, refKey);
+                    if (targetEdge != null) calls.Add(new JObject {
+                        ["name"] = targetEdge.Name,
+                        ["type"] = targetEdge.Type,
+                        ["description"] = targetEdge.Description
                     });
                 }
                 result["calls"] = calls;
                 if (callsTruncated) result["callsTruncated"] = true;
 
-                // PERFORMANCE (W-A4): dedup incoming references.
+                // PERFORMANCE (W-A4): dedup incoming references and resolve via SearchIndex first.
                 var calledBy = new JArray();
                 var seenIn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 bool calledByTruncated = false;
                 foreach (var reference in obj.GetReferencesTo())
                 {
-                    string refKey = null;
-                    try { refKey = reference.From?.ToString(); } catch { }
+                    string refKey = ReferenceEdgeResolver.SafeKeyText(reference.From);
                     if (!string.IsNullOrEmpty(refKey) && !seenIn.Add(refKey)) continue;
                     if (calledBy.Count >= maxEdges) { calledByTruncated = true; break; }
 
-                    var sourceObj = kb.DesignModel.Objects.Get(reference.From);
-                    if (sourceObj != null) calledBy.Add(new JObject {
-                        ["name"] = sourceObj.Name,
-                        ["type"] = sourceObj.TypeDescriptor.Name,
-                        ["description"] = sourceObj.Description
+                    var sourceEdge = ReferenceEdgeResolver.ResolveMetadata(index, kb, reference.From, refKey);
+                    if (sourceEdge != null) calledBy.Add(new JObject {
+                        ["name"] = sourceEdge.Name,
+                        ["type"] = sourceEdge.Type,
+                        ["description"] = sourceEdge.Description
                     });
                 }
                 result["calledBy"] = calledBy;
@@ -1523,6 +1554,7 @@ namespace GxMcp.Worker.Services
                 {
                     capture.Capture("callers", slot => {
                         var kb = _kbService.GetKB();
+                        var index = _indexCacheService?.GetIndex();
                         var callers = new JArray();
                         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         const int maxCallers = 20;
@@ -1538,15 +1570,14 @@ namespace GxMcp.Worker.Services
                                 overBudget = true;
                                 break;
                             }
-                            string refKey = null;
-                            try { refKey = reference.From?.ToString(); } catch { }
+                            string refKey = ReferenceEdgeResolver.SafeKeyText(reference.From);
                             if (string.IsNullOrEmpty(refKey) || !seen.Add(refKey)) continue;
 
-                            var sourceObj = kb.DesignModel.Objects.Get(reference.From);
-                            if (sourceObj == null) continue;
+                            var sourceEdge = ReferenceEdgeResolver.ResolveMetadata(index, kb, reference.From, refKey);
+                            if (sourceEdge == null) continue;
                             callers.Add(new JObject {
-                                ["name"] = sourceObj.Name,
-                                ["type"] = sourceObj.TypeDescriptor.Name
+                                ["name"] = sourceEdge.Name,
+                                ["type"] = sourceEdge.Type
                             });
                             if (callers.Count >= maxCallers) break;
                         }
@@ -1855,31 +1886,51 @@ namespace GxMcp.Worker.Services
                 var seenSdts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
                 dynamic kb = _kbService?.GetKB();
+                var index = _indexCacheService?.GetIndex();
 
                 // 2a. Outgoing references from SDK
                 if (kb != null)
                 {
                     try
                     {
-                        // One edge per call-site: skip repeats before the SDK Get, as Analyze and GetHierarchy do.
+                        // One edge per call-site: skip repeats and filter non-matching types via SearchIndex
+                        // before touching SDK Objects.Get for live parts (parameters/table/SDT structure).
                         var seenRefKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         foreach (var reference in obj.GetReferences())
                         {
                             try
                             {
-                                string refKey = reference.To?.ToString();
+                                string refKey = ReferenceEdgeResolver.SafeKeyText(reference.To);
                                 if (!string.IsNullOrEmpty(refKey) && !seenRefKeys.Add(refKey)) continue;
 
-                                var refObj = kb.DesignModel.Objects.Get(reference.To);
-                                if (refObj == null) continue;
+                                var indexed = ReferenceEdgeResolver.TryResolveFromIndex(index, refKey);
+                                dynamic refObj = null;
+                                string rName;
+                                string rType;
 
-                                string rName = refObj.Name;
-                                string rType = refObj.TypeDescriptor?.Name;
+                                if (indexed != null && !string.IsNullOrWhiteSpace(indexed.Type))
+                                {
+                                    rName = indexed.Name;
+                                    rType = indexed.Type;
+                                }
+                                else
+                                {
+                                    refObj = kb.DesignModel.Objects.Get(reference.To);
+                                    if (refObj == null) continue;
+                                    rName = refObj.Name;
+                                    rType = refObj.TypeDescriptor?.Name;
+                                }
 
                                 if (rType == "Procedure" || rType == "WebPanel" || rType == "DataProvider" || rType == "WebComponent")
                                 {
-                                    if (seenCalled.Add(rName) && !rName.Equals(obj.Name, StringComparison.OrdinalIgnoreCase))
+                                    if (!seenCalled.Contains(rName) && !rName.Equals(obj.Name, StringComparison.OrdinalIgnoreCase))
                                     {
+                                        if (refObj == null)
+                                        {
+                                            refObj = kb.DesignModel.Objects.Get(reference.To);
+                                            if (refObj == null) continue;
+                                        }
+                                        seenCalled.Add(rName);
                                         var pResult = _objectService.GetParametersInternal((KBObject)refObj);
                                         var cObj = new JObject
                                         {
@@ -1893,8 +1944,13 @@ namespace GxMcp.Worker.Services
                                 else if (rType == "Table" || rType == "Transaction")
                                 {
                                     string tblName = rName;
-                                    if (seenTables.Add(tblName))
+                                    if (!seenTables.Contains(tblName))
                                     {
+                                        if (refObj == null && rType == "Table")
+                                        {
+                                            refObj = kb.DesignModel.Objects.Get(reference.To);
+                                        }
+                                        seenTables.Add(tblName);
                                         // An untyped lookup answers with the Transaction of the same name, which dropped the Table.
                                         var tObj = refObj as Table ?? _objectService.FindObject(tblName, "Table") as Table;
                                         if (tObj != null)
@@ -1906,8 +1962,14 @@ namespace GxMcp.Worker.Services
                                 }
                                 else if (rType == "SDT")
                                 {
-                                    if (seenSdts.Add(rName))
+                                    if (!seenSdts.Contains(rName))
                                     {
+                                        if (refObj == null)
+                                        {
+                                            refObj = kb.DesignModel.Objects.Get(reference.To);
+                                            if (refObj == null) continue;
+                                        }
+                                        seenSdts.Add(rName);
                                         var sdtStruct = GetSdtStructureCompact(refObj);
                                         if (sdtStruct != null) referencedSDTs.Add(sdtStruct);
                                     }
@@ -1949,16 +2011,16 @@ namespace GxMcp.Worker.Services
                         {
                             try
                             {
-                                string refKey = reference.From?.ToString();
+                                string refKey = ReferenceEdgeResolver.SafeKeyText(reference.From);
                                 if (!string.IsNullOrEmpty(refKey) && !seenRefKeys.Add(refKey)) continue;
 
-                                var sourceObj = kb.DesignModel.Objects.Get(reference.From);
-                                if (sourceObj != null && seenCallerNames.Add(sourceObj.Name))
+                                var sourceEdge = ReferenceEdgeResolver.ResolveMetadata(index, kb, reference.From, refKey);
+                                if (sourceEdge != null && seenCallerNames.Add(sourceEdge.Name))
                                 {
                                     callers.Add(new JObject
                                     {
-                                        ["name"] = sourceObj.Name,
-                                        ["type"] = sourceObj.TypeDescriptor?.Name
+                                        ["name"] = sourceEdge.Name,
+                                        ["type"] = sourceEdge.Type
                                     });
                                     if (callers.Count >= 10) break;
                                 }

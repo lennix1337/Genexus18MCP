@@ -154,7 +154,7 @@ namespace GxMcp.Worker.Services
                 var obj = ResolveObject(guid);
                 if (obj == null) throw new InvalidOperationException("The global Attribute no longer resolves in the model.");
                 bool truncated;
-                JArray references = ObjectService.CollectIncomingReferences(obj, Kb, out truncated);
+                JArray references = ObjectService.CollectIncomingReferences(obj, Kb, out truncated, _objects?.GetIndex());
                 var probe = new ReferenceProbe { Truncated = truncated };
                 foreach (var item in references.OfType<JObject>())
                 {

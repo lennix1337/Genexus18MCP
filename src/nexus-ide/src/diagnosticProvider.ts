@@ -8,6 +8,413 @@ import {
     throwIfMcpError,
 } from './utils/McpErrorFormatter';
 import { unwrapMcpResponsePayload } from './utils/McpResponseEnvelope';
+import { hasMcpFailureFlag } from './utils/McpResponseStatus';
+
+export const GX_BUILD_DIAGNOSTIC_COLLECTION_NAME = 'genexus-build';
+
+export interface BuildErrorDetail {
+    code?: string;
+    raw?: string;
+    rewritten?: string;
+    phase?: string;
+    gxObject?: string;
+    category?: string;
+}
+
+export interface BuildDiagnosticUpdateSummary {
+    errorCount: number;
+    warningCount: number;
+}
+
+const RX_DIAGNOSTIC_CODE =
+    /\b((?:spc|gen|src|qry|CS|MSB|NU|gtm|mtd|pmm|rgz|rgo)\d+)\b/i;
+const RX_ENV_ERROR =
+    /\b(CS2001|CS0006|MSB3245|MSB3027|MSB3021|MSB4018|MSB4062|NU\d{3,4}|gtm\d+|mtd\d+|pmm\d+|rgz\d+|rgo\d+)\b/i;
+const RX_SPEC_ERROR = /\b(?:error\s+)?(spc|gen|src|qry)\d+\b/i;
+const RX_TEMP_MSBUILD_LOC = /GxBuild_[A-Za-z0-9]+\.msbuild\(\d+,\d+\)/gi;
+const RX_BRACKET_OBJ_LINE = /\[([^,\]]+?),\s*line\s+(\d+)\]/i;
+const RX_BRACKET_LINE = /\[(?:[^,\]]+,\s*)?line\s+(\d+)\]/i;
+const RX_MSBUILD_LINE_COL = /\((\d+)(?:,(\d+))?\)/;
+const RX_WORD_LINE = /\bline\s+(\d+)\b/i;
+const RX_GX_OBJECT_TAG = /\[gx-object=([^\s\]]+)/i;
+const RX_QUOTED_OBJECT_HINT =
+    /(?:in\s+object|object|on|in)\s+['"]([A-Za-z_][A-Za-z0-9_.]*)['"]/i;
+const RX_FILE_LOCATION_NAME =
+    /(?:^|[\s\\/])([A-Za-z_][A-Za-z0-9_.-]*?)\.(?:gx|cs)\(\d+(?:,\d+)?\)/i;
+
+function unwrapBuildStatusPayload(rawPayload: unknown): Record<string, unknown> | undefined {
+    if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+        return undefined;
+    }
+    const obj = rawPayload as Record<string, unknown>;
+    if (obj.result && typeof obj.result === 'object' && !Array.isArray(obj.result)) {
+        return obj.result as Record<string, unknown>;
+    }
+    return obj;
+}
+
+function readStringField(
+    obj: Record<string, unknown>,
+    ...keys: string[]
+): string | undefined {
+    for (const key of keys) {
+        const value = obj[key];
+        if (typeof value === 'string' && value.trim().length > 0) {
+            return value.trim();
+        }
+    }
+    return undefined;
+}
+
+function readArrayField(
+    obj: Record<string, unknown>,
+    ...keys: string[]
+): unknown[] {
+    for (const key of keys) {
+        const value = obj[key];
+        if (Array.isArray(value)) {
+            return value;
+        }
+    }
+    return [];
+}
+
+function extractDiagnosticCode(text: string): string | undefined {
+    const match = RX_DIAGNOSTIC_CODE.exec(text);
+    return match ? match[1] : undefined;
+}
+
+function classifyBuildErrorCategory(text: string): string {
+    if (!text) return 'code';
+    if (RX_ENV_ERROR.test(text)) return 'environment';
+    if (RX_SPEC_ERROR.test(text)) return 'spec';
+    return 'code';
+}
+
+function extractLineAndColumn(text: string): { line: number; column: number } {
+    const bracketMatch = RX_BRACKET_LINE.exec(text);
+    if (bracketMatch) {
+        return { line: Math.max(1, Number(bracketMatch[1]) || 1), column: 1 };
+    }
+
+    const sanitized = text.replace(RX_TEMP_MSBUILD_LOC, '');
+    const msbuildMatch = RX_MSBUILD_LINE_COL.exec(sanitized);
+    if (msbuildMatch) {
+        return {
+            line: Math.max(1, Number(msbuildMatch[1]) || 1),
+            column: Math.max(1, Number(msbuildMatch[2]) || 1),
+        };
+    }
+
+    const wordLineMatch = RX_WORD_LINE.exec(sanitized);
+    if (wordLineMatch) {
+        return { line: Math.max(1, Number(wordLineMatch[1]) || 1), column: 1 };
+    }
+
+    return { line: 1, column: 1 };
+}
+
+function extractObjectNameFromLine(text: string): string | undefined {
+    const tagMatch = RX_GX_OBJECT_TAG.exec(text);
+    if (tagMatch) {
+        return tagMatch[1].trim();
+    }
+
+    const bracketMatch = RX_BRACKET_OBJ_LINE.exec(text);
+    if (bracketMatch) {
+        const candidate = bracketMatch[1].trim();
+        if (candidate.length > 0 && !/^line\s+\d+$/i.test(candidate)) {
+            return candidate;
+        }
+    }
+
+    const quotedMatch = RX_QUOTED_OBJECT_HINT.exec(text);
+    if (quotedMatch) {
+        return quotedMatch[1].trim();
+    }
+
+    const fileMatch = RX_FILE_LOCATION_NAME.exec(text);
+    if (fileMatch) {
+        const bare = fileMatch[1].trim();
+        if (!/^GxBuild_/i.test(bare)) {
+            return bare.replace(/\.(?:Source|Rules|Events|Variables|Structure|Layout|Indexes)$/i, '')
+                .replace(/\.(?:prc|trn|wp|sdp|dp|sdt|tab|dom|dso)$/i, '');
+        }
+    }
+
+    return undefined;
+}
+
+function cleanBuildMessage(text: string): string {
+    const trimmed = text.trim();
+    const stripped = trimmed
+        .replace(/^\[gx-object=[^\]]+\]\s*:\s*/i, '')
+        .replace(/^(?:[A-Za-z]:)?[^:\r\n]+?(?:\(\d+(?:,\d+)?\))?\s*:\s*(?=(?:error|warning)\b)/i, '')
+        .replace(/^(?:error|warning)\s*(?:[A-Za-z]{2,4}\d+)?\s*:\s*/i, '')
+        .trim();
+    return stripped.length > 0 ? stripped : trimmed;
+}
+
+function isFailedBuildStatus(payload: Record<string, unknown>): boolean {
+    if (hasMcpFailureFlag(payload)) {
+        return true;
+    }
+    const status = readStringField(payload, 'Status', 'status')?.toLowerCase() ?? '';
+    return (
+        status === 'failed' ||
+        status === 'failure' ||
+        status === 'error' ||
+        status === 'aborted' ||
+        status === 'timeout' ||
+        status === 'stalled'
+    );
+}
+
+export class GxBuildDiagnosticProvider implements vscode.Disposable {
+    private readonly diagnosticCollection: vscode.DiagnosticCollection;
+
+    constructor() {
+        this.diagnosticCollection = vscode.languages.createDiagnosticCollection(
+            GX_BUILD_DIAGNOSTIC_COLLECTION_NAME,
+        );
+    }
+
+    public clear(): void {
+        this.diagnosticCollection.clear();
+    }
+
+    public publishFallbackError(
+        message: string,
+        category = 'environment',
+        code?: string,
+    ): void {
+        const uri = this.getWorkspaceFallbackUri();
+        const diagnostic = new vscode.Diagnostic(
+            new vscode.Range(0, 0, 0, 1),
+            message.trim() || 'GeneXus build failed.',
+            vscode.DiagnosticSeverity.Error,
+        );
+        if (code) {
+            diagnostic.code = code;
+        }
+        diagnostic.source = `GeneXus Build (${category})`;
+        this.diagnosticCollection.set(uri, [diagnostic]);
+    }
+
+    public updateFromBuildStatus(
+        rawPayload: unknown,
+        fallbackTarget?: string,
+    ): BuildDiagnosticUpdateSummary {
+        this.diagnosticCollection.clear();
+
+        const payload = unwrapBuildStatusPayload(rawPayload);
+        if (!payload) {
+            return { errorCount: 0, warningCount: 0 };
+        }
+
+        const grouped = new Map<string, { uri: vscode.Uri; diagnostics: vscode.Diagnostic[] }>();
+        const addDiagnostic = (uri: vscode.Uri, diagnostic: vscode.Diagnostic): void => {
+            const key = uri.toString();
+            let bucket = grouped.get(key);
+            if (!bucket) {
+                bucket = { uri, diagnostics: [] };
+                grouped.set(key, bucket);
+            }
+            bucket.diagnostics.push(diagnostic);
+        };
+
+        const payloadTarget =
+            readStringField(payload, 'Target', 'target') ??
+            readStringField(payload, 'CurrentObject', 'currentObject') ??
+            fallbackTarget;
+
+        const rawDetailed = readArrayField(
+            payload,
+            'ErrorsDetailed',
+            'errorsDetailed',
+            'errorsDetailedHead',
+        );
+        const rawErrors = readArrayField(payload, 'Errors', 'errors');
+        const rawWarnings = readArrayField(payload, 'Warnings', 'warnings');
+
+        let errorCount = 0;
+        let warningCount = 0;
+
+        const errorDetails: BuildErrorDetail[] = [];
+        if (rawDetailed.length > 0) {
+            for (const entry of rawDetailed) {
+                if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+                    errorDetails.push(entry as BuildErrorDetail);
+                }
+            }
+        } else if (rawErrors.length > 0) {
+            for (const entry of rawErrors) {
+                if (typeof entry === 'string' && entry.trim().length > 0) {
+                    errorDetails.push({ raw: entry.trim() });
+                }
+            }
+        }
+
+        for (const detail of errorDetails) {
+            const rawText = (detail.raw ?? detail.rewritten ?? '').trim();
+            const displayText = (detail.rewritten ?? detail.raw ?? '').trim();
+            if (!rawText && !displayText) {
+                continue;
+            }
+
+            const code =
+                (typeof detail.code === 'string' && detail.code.trim().length > 0
+                    ? detail.code.trim()
+                    : undefined) ??
+                extractDiagnosticCode(rawText) ??
+                extractDiagnosticCode(displayText);
+
+            const category =
+                (typeof detail.category === 'string' && detail.category.trim().length > 0
+                    ? detail.category.trim()
+                    : undefined) ?? classifyBuildErrorCategory(rawText || displayText);
+
+            const { line, column } = extractLineAndColumn(rawText || displayText);
+            const lineIdx = Math.max(0, line - 1);
+            const colIdx = Math.max(0, column - 1);
+
+            const explicitObject =
+                (typeof detail.gxObject === 'string' && detail.gxObject.trim().length > 0
+                    ? detail.gxObject.trim()
+                    : undefined) ??
+                extractObjectNameFromLine(displayText) ??
+                extractObjectNameFromLine(rawText);
+
+            const targetObject =
+                explicitObject ??
+                (category !== 'environment' ? payloadTarget : undefined);
+
+            const uri = this.resolveObjectUri(targetObject);
+            const diagnostic = new vscode.Diagnostic(
+                new vscode.Range(lineIdx, colIdx, lineIdx, colIdx + 1),
+                cleanBuildMessage(displayText || rawText),
+                vscode.DiagnosticSeverity.Error,
+            );
+            if (code) {
+                diagnostic.code = code;
+            }
+            diagnostic.source = `GeneXus Build (${category})`;
+
+            addDiagnostic(uri, diagnostic);
+            errorCount += 1;
+        }
+
+        for (const entry of rawWarnings) {
+            if (typeof entry !== 'string' || entry.trim().length === 0) {
+                continue;
+            }
+            const text = entry.trim();
+            const code = extractDiagnosticCode(text);
+            const { line, column } = extractLineAndColumn(text);
+            const lineIdx = Math.max(0, line - 1);
+            const colIdx = Math.max(0, column - 1);
+
+            const targetObject = extractObjectNameFromLine(text) ?? payloadTarget;
+            const uri = this.resolveObjectUri(targetObject);
+
+            const diagnostic = new vscode.Diagnostic(
+                new vscode.Range(lineIdx, colIdx, lineIdx, colIdx + 1),
+                cleanBuildMessage(text),
+                vscode.DiagnosticSeverity.Warning,
+            );
+            if (code) {
+                diagnostic.code = code;
+            }
+            diagnostic.source = 'GeneXus Build';
+
+            addDiagnostic(uri, diagnostic);
+            warningCount += 1;
+        }
+
+        if (errorCount === 0 && isFailedBuildStatus(payload)) {
+            const topError =
+                readStringField(payload, 'Error', 'error', 'Message', 'message', 'summary') ??
+                formatMcpErrorMessage('GeneXus build failed', payload);
+            const code = extractDiagnosticCode(topError);
+            const category = classifyBuildErrorCategory(topError);
+            const uri = this.resolveObjectUri(
+                category !== 'environment' ? payloadTarget : undefined,
+            );
+            const diagnostic = new vscode.Diagnostic(
+                new vscode.Range(0, 0, 0, 1),
+                cleanBuildMessage(topError),
+                vscode.DiagnosticSeverity.Error,
+            );
+            if (code) {
+                diagnostic.code = code;
+            }
+            diagnostic.source = `GeneXus Build (${category})`;
+            addDiagnostic(uri, diagnostic);
+            errorCount += 1;
+        }
+
+        for (const { uri, diagnostics } of grouped.values()) {
+            this.diagnosticCollection.set(uri, diagnostics);
+        }
+
+        return { errorCount, warningCount };
+    }
+
+    public resolveObjectUri(gxObject?: string): vscode.Uri {
+        const trimmed = gxObject?.trim();
+        if (!trimmed) {
+            return this.getWorkspaceFallbackUri();
+        }
+
+        let objectType: string | undefined;
+        let objectName = trimmed;
+
+        const colonIndex = trimmed.indexOf(':');
+        if (colonIndex > 0 && colonIndex < trimmed.length - 1) {
+            objectType = trimmed.slice(0, colonIndex).trim();
+            objectName = trimmed.slice(colonIndex + 1).trim();
+        }
+
+        const normalizedName = objectName.toLowerCase();
+        if (!objectType) {
+            const mirrorEntry = GxUriParser.getMirrorIndexSnapshot().find(
+                (entry) => entry.name.toLowerCase() === normalizedName,
+            );
+            if (mirrorEntry) {
+                objectType = mirrorEntry.type;
+                objectName = mirrorEntry.name;
+            }
+        }
+
+        if (!objectType) {
+            for (const doc of vscode.workspace.textDocuments) {
+                if (doc.languageId !== 'genexus') {
+                    continue;
+                }
+                const info = GxUriParser.parse(doc.uri);
+                if (info && info.name.toLowerCase() === normalizedName) {
+                    objectType = info.type;
+                    objectName = info.name;
+                    break;
+                }
+            }
+        }
+
+        return GxUriParser.toEditorUri(objectType || 'Object', objectName);
+    }
+
+    public getWorkspaceFallbackUri(): vscode.Uri {
+        const folder = vscode.workspace.workspaceFolders?.[0];
+        if (folder) {
+            return folder.uri;
+        }
+        return vscode.Uri.parse('gxkb18:/Build/Environment.gx');
+    }
+
+    public dispose(): void {
+        this.diagnosticCollection.dispose();
+    }
+}
 
 export class GxDiagnosticProvider {
     private diagnosticCollection: vscode.DiagnosticCollection;
