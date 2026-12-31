@@ -3,7 +3,11 @@ import * as fs from "fs";
 import { Logger } from "./utils/Logger";
 import { GxShadowService } from "./gxShadowService";
 import { GxDiagnosticProvider } from "./diagnosticProvider";
-import { GxGatewayClient } from "./infra/GxGatewayClient";
+import {
+  GxGatewayClient,
+  GxSubscriptionStream,
+  GxSubscriptionStreamOptions,
+} from "./infra/GxGatewayClient";
 import { GxUriParser } from "./utils/GxUriParser";
 import {
   GxMcpToolError,
@@ -882,6 +886,36 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
     customTimeout?: number,
   ): Promise<any> {
     return this._gateway.callMcp(method, params, customTimeout);
+  }
+
+  public get isModernProtocol(): boolean {
+    return this._gateway.isModernProtocol;
+  }
+
+  public resetGatewaySession(): void {
+    this._gateway.resetSession();
+  }
+
+  public async openSubscriptionStream(
+    options: GxSubscriptionStreamOptions,
+  ): Promise<GxSubscriptionStream> {
+    return this._gateway.openSubscriptionStream(options);
+  }
+
+  public async subscribeMcpResource(
+    uri: string,
+    customTimeout?: number,
+    signal?: AbortSignal,
+  ): Promise<any> {
+    return this._gateway.subscribeMcpResource(uri, customTimeout, signal);
+  }
+
+  public async unsubscribeMcpResource(
+    uri: string,
+    customTimeout?: number,
+    signal?: AbortSignal,
+  ): Promise<any> {
+    return this._gateway.unsubscribeMcpResource(uri, customTimeout, signal);
   }
 
   public async queryObjects(
