@@ -12,6 +12,29 @@ async function openDoc(content: string): Promise<vscode.TextDocument> {
   return vscode.workspace.openTextDocument({ content, language: "genexus" });
 }
 
+function withDocUri(doc: vscode.TextDocument, uri: vscode.Uri): vscode.TextDocument {
+  return {
+    uri,
+    fileName: uri.fsPath,
+    isUntitled: false,
+    languageId: doc.languageId,
+    version: doc.version,
+    isDirty: doc.isDirty,
+    isClosed: doc.isClosed,
+    eol: doc.eol,
+    lineCount: doc.lineCount,
+    save: () => doc.save(),
+    lineAt: (lineOrPos: any) => doc.lineAt(lineOrPos),
+    offsetAt: (position: vscode.Position) => doc.offsetAt(position),
+    positionAt: (offset: number) => doc.positionAt(offset),
+    getText: (range?: vscode.Range) => doc.getText(range),
+    getWordRangeAtPosition: (position: vscode.Position, regex?: RegExp) =>
+      doc.getWordRangeAtPosition(position, regex),
+    validateRange: (range: vscode.Range) => doc.validateRange(range),
+    validatePosition: (position: vscode.Position) => doc.validatePosition(position),
+  } as unknown as vscode.TextDocument;
+}
+
 const NO_TOKEN = {} as vscode.CancellationToken;
 const NO_CONTEXT = {} as vscode.CompletionContext;
 
@@ -72,6 +95,177 @@ suite("GxDefinitionProvider - local Sub resolution", () => {
 
     const definition = await provider.provideDefinition(doc, new vscode.Position(0, 1), NO_TOKEN);
     assert.strictEqual(definition, undefined);
+  });
+
+  test("resolves scalar and array variables to matching lines in the object's Variables part", async () => {
+    const baseDoc = await openDoc(
+      ["&Total = 10", "&items(1) = &Total", "&matrix(1, 2) = 'x'"].join("\n"),
+    );
+    const gxUri = vscode.Uri.parse("gxkb18:/Procedure/CalcOrder.Source.gx");
+    const doc = withDocUri(baseDoc, gxUri);
+
+    const variablesContent = [
+      "&TotalCount : Numeric(10)",
+      "&Total : Numeric(10,2)",
+      "&Items(10) : Numeric",
+      "&Matrix(5,10) : Character(20)",
+    ].join("\n");
+
+    const fsProvider = new GxFileSystemProvider();
+    let remoteCalled = false;
+    const readUris: string[] = [];
+    (fsProvider as any).queryObjects = async () => {
+      remoteCalled = true;
+      return { results: [{ name: "Total", type: "Attribute" }] };
+    };
+    (fsProvider as any).readFile = async (uri: vscode.Uri) => {
+      readUris.push(uri.toString());
+      return Buffer.from(variablesContent, "utf8");
+    };
+
+    const provider = new GxDefinitionProvider(fsProvider);
+
+    // Scalar variable
+    const scalarDef = (await provider.provideDefinition(
+      doc,
+      new vscode.Position(0, 2), // inside &Total
+      NO_TOKEN,
+    )) as vscode.Location;
+    assert.ok(scalarDef, "expected Location for scalar variable &Total");
+    assert.strictEqual(scalarDef.uri.toString(), "gxkb18:/Procedure/CalcOrder.Variables.gx");
+    assert.strictEqual(scalarDef.range.start.line, 1);
+    assert.strictEqual(scalarDef.range.start.character, 0);
+
+    // 1D array variable (case-insensitive)
+    const arrayDef = (await provider.provideDefinition(
+      doc,
+      new vscode.Position(1, 2), // inside &items
+      NO_TOKEN,
+    )) as vscode.Location;
+    assert.ok(arrayDef, "expected Location for array variable &items");
+    assert.strictEqual(arrayDef.uri.toString(), "gxkb18:/Procedure/CalcOrder.Variables.gx");
+    assert.strictEqual(arrayDef.range.start.line, 2);
+
+    // 2D matrix array variable (case-insensitive)
+    const matrixDef = (await provider.provideDefinition(
+      doc,
+      new vscode.Position(2, 2), // inside &matrix
+      NO_TOKEN,
+    )) as vscode.Location;
+    assert.ok(matrixDef, "expected Location for matrix variable &matrix");
+    assert.strictEqual(matrixDef.uri.toString(), "gxkb18:/Procedure/CalcOrder.Variables.gx");
+    assert.strictEqual(matrixDef.range.start.line, 3);
+
+    assert.strictEqual(remoteCalled, false, "variable resolution must not call queryObjects");
+    assert.ok(readUris.length >= 1, "expected Variables part to be read");
+  });
+
+  test("returns undefined for undeclared variables without calling remote queryObjects", async () => {
+    const baseDoc = await openDoc("&MissingVar = 1");
+    const gxUri = vscode.Uri.parse("gxkb18:/Procedure/CalcOrder.Source.gx");
+    const doc = withDocUri(baseDoc, gxUri);
+
+    const fsProvider = new GxFileSystemProvider();
+    let remoteCalled = false;
+    (fsProvider as any).queryObjects = async () => {
+      remoteCalled = true;
+      return { results: [{ name: "MissingVar", type: "Attribute" }] };
+    };
+    (fsProvider as any).readFile = async () =>
+      Buffer.from("&OtherVar : Numeric(10)\n", "utf8");
+
+    const provider = new GxDefinitionProvider(fsProvider);
+    const definition = await provider.provideDefinition(
+      doc,
+      new vscode.Position(0, 3),
+      NO_TOKEN,
+    );
+
+    assert.strictEqual(definition, undefined);
+    assert.strictEqual(remoteCalled, false, "undeclared variable must not trigger queryObjects");
+  });
+
+  test("isolates cached definitions between &Name variables and Name KB objects", async () => {
+    const baseDoc = await openDoc("&CustomerId = CustomerId");
+    const gxUri = vscode.Uri.parse("gxkb18:/Procedure/LoadCustomer.Source.gx");
+    const doc = withDocUri(baseDoc, gxUri);
+
+    const fsProvider = new GxFileSystemProvider();
+    let queryCount = 0;
+    (fsProvider as any).readFile = async () =>
+      Buffer.from("&Other : Character(10)\n&CustomerId : Numeric(10)\n", "utf8");
+    (fsProvider as any).queryObjects = async (word: string) => {
+      queryCount++;
+      return { results: [{ name: word, type: "Attribute" }] };
+    };
+
+    const provider = new GxDefinitionProvider(fsProvider);
+    const varPos = new vscode.Position(0, 3); // inside &CustomerId
+    const attrPos = new vscode.Position(0, baseDoc.getText().lastIndexOf("CustomerId") + 2);
+
+    const varDef = (await provider.provideDefinition(doc, varPos, NO_TOKEN)) as vscode.Location;
+    assert.ok(varDef, "expected Location for &CustomerId");
+    assert.strictEqual(varDef.uri.toString(), "gxkb18:/Procedure/LoadCustomer.Variables.gx");
+    assert.strictEqual(varDef.range.start.line, 1);
+    assert.strictEqual(queryCount, 0);
+
+    const attrDef = (await provider.provideDefinition(doc, attrPos, NO_TOKEN)) as vscode.Location;
+    assert.ok(attrDef, "expected Location for CustomerId attribute");
+    assert.strictEqual(attrDef.uri.toString(), "gxkb18:/Attribute/CustomerId.gx");
+    assert.strictEqual(queryCount, 1);
+
+    // Querying &CustomerId again must still return the Variables part location, not the attribute
+    const cachedVarDef = (await provider.provideDefinition(doc, varPos, NO_TOKEN)) as vscode.Location;
+    assert.strictEqual(cachedVarDef.uri.toString(), "gxkb18:/Procedure/LoadCustomer.Variables.gx");
+    assert.strictEqual(cachedVarDef.range.start.line, 1);
+  });
+
+  test("returns undefined safely for variables in untitled docs, read errors, and cancelled tokens", async () => {
+    const untitledDoc = await openDoc("&LocalVar = 1");
+    const fsProvider = new GxFileSystemProvider();
+    let remoteCalled = false;
+    (fsProvider as any).queryObjects = async () => {
+      remoteCalled = true;
+      return { results: [{ name: "LocalVar", type: "Attribute" }] };
+    };
+
+    const provider = new GxDefinitionProvider(fsProvider);
+    const untitledDef = await provider.provideDefinition(
+      untitledDoc,
+      new vscode.Position(0, 3),
+      NO_TOKEN,
+    );
+    assert.strictEqual(untitledDef, undefined);
+    assert.strictEqual(remoteCalled, false);
+
+    // readFile error
+    const gxUri = vscode.Uri.parse("gxkb18:/Procedure/BrokenVars.Source.gx");
+    const gxDoc = withDocUri(untitledDoc, gxUri);
+    (fsProvider as any).readFile = async () => {
+      throw new Error("read failed");
+    };
+    const errorDef = await provider.provideDefinition(
+      gxDoc,
+      new vscode.Position(0, 3),
+      NO_TOKEN,
+    );
+    assert.strictEqual(errorDef, undefined);
+    assert.strictEqual(remoteCalled, false);
+
+    // Cancelled token
+    let readCalled = false;
+    (fsProvider as any).readFile = async () => {
+      readCalled = true;
+      return Buffer.from("&LocalVar : Numeric(10)\n", "utf8");
+    };
+    const cancelledToken = { isCancellationRequested: true } as vscode.CancellationToken;
+    const cancelledDef = await provider.provideDefinition(
+      gxDoc,
+      new vscode.Position(0, 3),
+      cancelledToken,
+    );
+    assert.strictEqual(cancelledDef, undefined);
+    assert.strictEqual(readCalled, false);
   });
 });
 
