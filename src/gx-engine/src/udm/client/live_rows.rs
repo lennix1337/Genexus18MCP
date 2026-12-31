@@ -161,12 +161,12 @@ impl UdmClient {
             .connection_info
             .as_ref()
             .ok_or_else(|| "No connection info configured for live SQL execution".to_string())?;
-        #[cfg(test)]
+        #[cfg(any(test, debug_assertions))]
         let hook_rows = match &self.live_sql_hook {
             Some(hook) => Some(PartRows::Hex((hook.0)(&sql(false))?)),
             None => None,
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, debug_assertions)))]
         let hook_rows: Option<PartRows> = None;
         let fetch = |session: &mut live::ReadSession| {
             if session.binary_payloads() {

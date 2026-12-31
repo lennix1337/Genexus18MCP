@@ -8,6 +8,48 @@ const LEGACY_MCP_PROTOCOL_VERSION = "2025-11-25";
 const MODERN_MCP_PROTOCOL_VERSION = "2026-07-28";
 const SLOW_REQUEST_MS = 1200;
 const FALLBACK_CLIENT_VERSION = "0.0.0";
+export const MAX_MODERN_RESOURCE_SUBSCRIPTIONS = 128;
+const MAX_ERROR_BODY_BYTES = 4096;
+
+export type GxSubscriptionProtocol = "modern" | "legacy";
+
+export interface GxSubscriptionStreamOptions {
+  resourceUris?: readonly string[];
+  onData: (chunk: string) => void;
+  onEnd: () => void;
+  onError: (error: Error) => void;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface GxSubscriptionStream {
+  readonly protocol: GxSubscriptionProtocol;
+  readonly subscribedUris: readonly string[];
+  close(): void;
+}
+
+/**
+ * Raised when opening an MCP subscription SSE stream fails with a non-2xx HTTP status.
+ */
+export class GxSubscriptionHttpError extends Error {
+  public readonly statusCode: number;
+  public readonly body: string;
+  public readonly isPermanent: boolean;
+
+  constructor(statusCode: number, body: string, isPermanent?: boolean) {
+    const snippet = body.trim().slice(0, 240);
+    super(
+      snippet.length > 0
+        ? `MCP subscription stream failed with HTTP ${statusCode}: ${snippet}`
+        : `MCP subscription stream failed with HTTP ${statusCode}.`,
+    );
+    this.name = "GxSubscriptionHttpError";
+    this.statusCode = statusCode;
+    this.body = body;
+    this.isPermanent =
+      isPermanent ?? (statusCode === 400 || statusCode === 401 || statusCode === 403 || statusCode === 405);
+  }
+}
 
 /**
  * Raised when a mutating tool may have reached the Gateway but its response
@@ -90,6 +132,16 @@ export class GxGatewayClient {
 
   set baseUrl(url: string) {
     this._baseUrl = url;
+  }
+
+  public get isModernProtocol(): boolean {
+    return this._modernProtocol;
+  }
+
+  public resetSession(): void {
+    this._mcpSessionId = undefined;
+    this._mcpProtocolVersion = undefined;
+    this._modernProtocol = false;
   }
 
   private get mcpBaseUrl(): string {
@@ -392,6 +444,295 @@ export class GxGatewayClient {
       },
       customTimeout,
     );
+  }
+
+  async subscribeMcpResource(
+    uri: string,
+    customTimeout?: number,
+    signal?: AbortSignal,
+  ): Promise<any> {
+    return this.callMcp("resources/subscribe", { uri }, customTimeout, signal);
+  }
+
+  async unsubscribeMcpResource(
+    uri: string,
+    customTimeout?: number,
+    signal?: AbortSignal,
+  ): Promise<any> {
+    return this.callMcp("resources/unsubscribe", { uri }, customTimeout, signal);
+  }
+
+  /**
+   * Opens a negotiated MCP push subscription SSE stream.
+   * - Modern 2026-07-28 gateways use POST /mcp with `subscriptions/listen`.
+   * - Legacy 2025-11-25 gateways initialize a session, subscribe via `resources/subscribe`,
+   *   and open GET /mcp with `MCP-Session-Id` and `MCP-Protocol-Version`.
+   */
+  async openSubscriptionStream(
+    options: GxSubscriptionStreamOptions,
+  ): Promise<GxSubscriptionStream> {
+    const signal = options.signal;
+    if (signal?.aborted) {
+      throw this.createAbortError();
+    }
+
+    const sessionId = await this.initializeMcpSession(options.timeoutMs, signal);
+    if (signal?.aborted) {
+      throw this.createAbortError();
+    }
+
+    const normalizedUris = this.normalizeSubscriptionUris(options.resourceUris ?? []);
+
+    if (this._modernProtocol) {
+      const cappedUris = normalizedUris.slice(0, MAX_MODERN_RESOURCE_SUBSCRIPTIONS);
+      const params = this.withModernRequestMeta({
+        notifications: {
+          resourceSubscriptions: cappedUris,
+        },
+      });
+      const body = JSON.stringify({
+        jsonrpc: "2.0",
+        id: this.nextRequestId("subscriptions/listen"),
+        method: "subscriptions/listen",
+        params,
+      });
+
+      return this.openRawSseRequest({
+        method: "POST",
+        protocol: "modern",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "text/event-stream, application/json",
+          "Cache-Control": "no-cache",
+          "Connection": "keep-alive",
+          "Content-Length": String(Buffer.byteLength(body)),
+          ...this.modernHeaders("subscriptions/listen", params),
+        },
+        body,
+        subscribedUris: cappedUris,
+        options,
+      });
+    }
+
+    // Legacy 2025-11-25 session SSE requires explicit resource subscriptions.
+    const legacyUris = this.normalizeSubscriptionUris([
+      "genexus://kb/changes",
+      ...normalizedUris,
+    ]);
+    for (const uri of legacyUris) {
+      if (signal?.aborted) {
+        throw this.createAbortError();
+      }
+      try {
+        await this.subscribeMcpResource(uri, options.timeoutMs, signal);
+      } catch (error) {
+        if (this.isAbortError(error)) {
+          throw error;
+        }
+        Logger.warn(`[GxGateway] Legacy resources/subscribe failed for ${uri}: ${error}`);
+      }
+    }
+
+    const activeSessionId = this._mcpSessionId || sessionId;
+    if (!activeSessionId) {
+      throw new Error("MCP session was not established by the gateway.");
+    }
+
+    return this.openRawSseRequest({
+      method: "GET",
+      protocol: "legacy",
+      headers: {
+        "Accept": "text/event-stream",
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "MCP-Session-Id": activeSessionId,
+        "MCP-Protocol-Version": this._mcpProtocolVersion ?? LEGACY_MCP_PROTOCOL_VERSION,
+      },
+      subscribedUris: legacyUris,
+      options,
+    });
+  }
+
+  private normalizeSubscriptionUris(uris: readonly string[]): string[] {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const raw of uris) {
+      const trimmed = typeof raw === "string" ? raw.trim() : "";
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(trimmed);
+    }
+    return result;
+  }
+
+  private createAbortError(): Error {
+    const error = new Error("MCP request aborted.");
+    error.name = "AbortError";
+    (error as { code?: string }).code = "ABORT_ERR";
+    return error;
+  }
+
+  private openRawSseRequest(config: {
+    method: "GET" | "POST";
+    protocol: GxSubscriptionProtocol;
+    headers: Record<string, string>;
+    body?: string;
+    subscribedUris: readonly string[];
+    options: GxSubscriptionStreamOptions;
+  }): Promise<GxSubscriptionStream> {
+    return new Promise<GxSubscriptionStream>((resolve, reject) => {
+      const { options, protocol, subscribedUris } = config;
+      const signal = options.signal;
+      let settled = false;
+      let closed = false;
+      let ended = false;
+      let req: http.ClientRequest | undefined;
+      let activeRes: http.IncomingMessage | undefined;
+      let removeAbortListener = (): void => undefined;
+
+      const cleanupAbortListener = (): void => {
+        removeAbortListener();
+        removeAbortListener = (): void => undefined;
+      };
+
+      const close = (): void => {
+        if (closed) return;
+        closed = true;
+        cleanupAbortListener();
+        activeRes?.destroy();
+        req?.destroy();
+      };
+
+      const emitEndOnce = (): void => {
+        if (closed || ended) return;
+        ended = true;
+        cleanupAbortListener();
+        options.onEnd();
+      };
+
+      const emitErrorOnce = (error: Error): void => {
+        if (closed || ended) return;
+        ended = true;
+        cleanupAbortListener();
+        options.onError(error);
+      };
+
+      const onAbort = (): void => {
+        if (!settled) {
+          settled = true;
+          close();
+          reject(this.createAbortError());
+          return;
+        }
+        close();
+      };
+
+      try {
+        const url = new URL(this.mcpBaseUrl);
+        req = http.request(
+          url,
+          {
+            method: config.method,
+            headers: config.headers,
+          },
+          (res) => {
+            activeRes = res;
+            const statusCode = res.statusCode ?? 0;
+
+            if (statusCode < 200 || statusCode >= 300) {
+              let errorBody = "";
+              res.setEncoding("utf8");
+              res.on("data", (chunk: string) => {
+                if (errorBody.length < MAX_ERROR_BODY_BYTES) {
+                  errorBody += chunk.slice(0, MAX_ERROR_BODY_BYTES - errorBody.length);
+                }
+              });
+              const finishHttpError = (): void => {
+                if (settled) return;
+                settled = true;
+                cleanupAbortListener();
+                if (protocol === "legacy" && statusCode === 404) {
+                  this.resetMcpSession();
+                }
+                const isPermanent =
+                  statusCode === 400 ||
+                  statusCode === 401 ||
+                  statusCode === 403 ||
+                  statusCode === 405;
+                reject(new GxSubscriptionHttpError(statusCode, errorBody, isPermanent));
+                res.destroy();
+              };
+              res.on("end", finishHttpError);
+              res.on("close", finishHttpError);
+              res.on("error", finishHttpError);
+              return;
+            }
+
+            if (closed) {
+              res.destroy();
+              return;
+            }
+
+            res.setEncoding("utf8");
+            res.on("data", (chunk: string) => {
+              if (closed) return;
+              options.onData(chunk);
+            });
+            res.on("end", () => {
+              emitEndOnce();
+            });
+            res.on("close", () => {
+              emitEndOnce();
+            });
+            res.on("error", (err) => {
+              emitErrorOnce(err instanceof Error ? err : new Error(String(err)));
+            });
+
+            if (!settled) {
+              settled = true;
+              resolve({
+                protocol,
+                subscribedUris,
+                close,
+              });
+            }
+          },
+        );
+
+        if (signal) {
+          signal.addEventListener("abort", onAbort, { once: true });
+          removeAbortListener = () => signal.removeEventListener("abort", onAbort);
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+        }
+
+        req.on("error", (err) => {
+          const error = err instanceof Error ? err : new Error(String(err));
+          if (!settled) {
+            settled = true;
+            cleanupAbortListener();
+            reject(error);
+            return;
+          }
+          emitErrorOnce(error);
+        });
+
+        if (config.body !== undefined) {
+          req.write(config.body);
+        }
+        req.end();
+      } catch (syncError) {
+        if (!settled) {
+          settled = true;
+          cleanupAbortListener();
+          reject(syncError instanceof Error ? syncError : new Error(String(syncError)));
+        }
+      }
+    });
   }
 
   private unwrapGatewayResponse(body: string): any {

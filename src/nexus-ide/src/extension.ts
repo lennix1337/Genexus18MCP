@@ -119,6 +119,7 @@ let activeTreeProvider: GxTreeProvider | undefined;
 let activeShadowService: GxShadowService | undefined;
 let activeTestController: GxTestController | undefined;
 let activeLanguageStatusManager: LanguageStatusManager | undefined;
+let activeSyncManager: SyncManager | undefined;
 let initializationPromise: Promise<void> | undefined;
 
 type BootstrapReporter = (message: string) => void;
@@ -409,6 +410,7 @@ async function bootstrapKbExplorer(
             }
 
             await provider.initKb();
+            activeSyncManager?.start();
             const mirrorIndex = await shadowService.consolidateLegacyMirrorFilesAsync();
             const mirrorReady = await shadowService.hasMaterializedWorkspaceAsync(mirrorIndex);
 
@@ -569,6 +571,8 @@ export function activate(context: vscode.ExtensionContext) {
           const result = await backendManager.restart(activeProvider, true);
           if (!result.ok) {
             await notifyKbStartupFailure("Restart MCP Backend", result);
+          } else {
+            activeSyncManager?.reconnect();
           }
         } catch (error) {
           await notifyKbStartupFailure("Restart MCP Backend", error);
@@ -825,6 +829,7 @@ function initializeExtension(
   const syncManager = new SyncManager(context, provider, shadowService, () => {
     void testController.refresh();
   });
+  activeSyncManager = syncManager;
   syncManager.register();
   context.subscriptions.push({ dispose: () => syncManager.dispose() });
 
@@ -917,6 +922,7 @@ function initializeExtension(
     }
     try {
       await provider.initKb();
+      activeSyncManager?.reconnect();
       if (!(await shadowService.hasMaterializedWorkspaceAsync())) {
         provider.isWorkspaceHydrating = true;
         await shadowService.materializeWorkspace(provider);
@@ -1158,6 +1164,8 @@ export async function deactivate(): Promise<void> {
   isActivated = false;
   activeTestController = undefined;
   activeLanguageStatusManager = undefined;
+  activeSyncManager?.dispose();
+  activeSyncManager = undefined;
   pendingManualRestartPromise = undefined;
   if (activeShadowService) {
     try {
