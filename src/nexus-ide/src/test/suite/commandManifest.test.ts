@@ -16,9 +16,37 @@ interface ManifestMenuItem {
   group?: string;
 }
 
+interface ManifestWalkthroughStep {
+  id: string;
+  title: string;
+  description: string;
+  media?: {
+    markdown?: string;
+    svg?: string;
+    image?: string | { dark: string; light: string; hc: string };
+    altText?: string;
+  };
+  completionEvents?: string[];
+}
+
+interface ManifestWalkthrough {
+  id: string;
+  title: string;
+  description: string;
+  steps: ManifestWalkthroughStep[];
+}
+
+interface ManifestViewWelcome {
+  view: string;
+  contents: string;
+  when?: string;
+}
+
 interface PackageManifest {
   contributes: {
     commands: ManifestCommand[];
+    viewsWelcome?: ManifestViewWelcome[];
+    walkthroughs?: ManifestWalkthrough[];
     taskDefinitions?: Array<{
       type: string;
       required?: string[];
@@ -307,6 +335,125 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
     assert.ok(matcher, "expected gx-build entry in contributes.problemMatchers");
     assert.strictEqual(matcher!.owner, "genexus-build");
     assert.ok(matcher!.pattern?.regexp, "expected regexp on gx-build pattern");
+  });
+
+  test("contributes.walkthroughs defines nexus-ide.gettingStarted with valid media assets and completionEvents", () => {
+    const manifest = loadPackageManifest();
+    const extensionRoot = path.resolve(__dirname, "..", "..", "..");
+    const walkthroughs = manifest.contributes.walkthroughs ?? [];
+
+    assert.ok(
+      walkthroughs.length >= 1,
+      "expected at least one walkthrough in contributes.walkthroughs",
+    );
+
+    const gettingStarted = walkthroughs.find(
+      (entry) => entry.id === "nexus-ide.gettingStarted",
+    );
+    assert.ok(
+      gettingStarted,
+      "expected 'nexus-ide.gettingStarted' walkthrough in contributes.walkthroughs",
+    );
+    assert.ok(gettingStarted!.title.trim().length > 0, "walkthrough title must be non-empty");
+    assert.ok(
+      gettingStarted!.description.trim().length > 0,
+      "walkthrough description must be non-empty",
+    );
+    assert.strictEqual(
+      gettingStarted!.steps.length,
+      4,
+      "expected 4 guided onboarding steps in nexus-ide.gettingStarted",
+    );
+
+    const declaredCommands = new Set(
+      manifest.contributes.commands.map((entry) => entry.command),
+    );
+    const declaredSettings = new Set(
+      Object.keys(manifest.contributes.configuration?.properties ?? {}),
+    );
+
+    for (const walkthrough of walkthroughs) {
+      for (const step of walkthrough.steps) {
+        assert.ok(step.id.trim().length > 0, "walkthrough step id must be non-empty");
+        assert.ok(step.title.trim().length > 0, `step '${step.id}' title must be non-empty`);
+        assert.ok(
+          step.description.trim().length > 0,
+          `step '${step.id}' description must be non-empty`,
+        );
+
+        const markdownRelPath = step.media?.markdown;
+        assert.ok(
+          typeof markdownRelPath === "string" && markdownRelPath.trim().length > 0,
+          `step '${step.id}' must declare media.markdown`,
+        );
+        const markdownAbsPath = path.resolve(extensionRoot, markdownRelPath!);
+        assert.ok(
+          fs.existsSync(markdownAbsPath),
+          `walkthrough media file '${markdownRelPath}' referenced by step '${step.id}' must exist on disk`,
+        );
+        assert.ok(
+          fs.readFileSync(markdownAbsPath, "utf8").trim().length > 0,
+          `walkthrough media file '${markdownRelPath}' must not be empty`,
+        );
+
+        const completionEvents = step.completionEvents ?? [];
+        assert.ok(
+          completionEvents.length > 0,
+          `step '${step.id}' must define at least one completionEvent`,
+        );
+        for (const event of completionEvents) {
+          if (event.startsWith("onCommand:")) {
+            const commandId = event.slice("onCommand:".length);
+            assert.ok(
+              declaredCommands.has(commandId),
+              `walkthrough completionEvent '${event}' in step '${step.id}' must match a command in contributes.commands`,
+            );
+          } else if (event.startsWith("onSettingChanged:")) {
+            const settingKey = event.slice("onSettingChanged:".length);
+            assert.ok(
+              declaredSettings.has(settingKey),
+              `walkthrough completionEvent '${event}' in step '${step.id}' must match a setting in contributes.configuration.properties`,
+            );
+          }
+        }
+      }
+    }
+
+    const [step1, step2, step3, step4] = gettingStarted!.steps;
+    assert.ok(
+      step1.completionEvents?.includes("onSettingChanged:genexus.installationPath"),
+      "step 1 must complete on genexus.installationPath change",
+    );
+    assert.ok(
+      step1.completionEvents?.includes("onContext:genexus.kbReady"),
+      "step 1 must also complete on genexus.kbReady for users keeping the default SDK path",
+    );
+    assert.ok(
+      step2.completionEvents?.includes("onContext:genexus.kbReady"),
+      "step 2 must complete on genexus.kbReady",
+    );
+    assert.ok(
+      step3.completionEvents?.includes("onCommand:nexus-ide.indexKb"),
+      "step 3 must complete on nexus-ide.indexKb",
+    );
+    assert.ok(
+      step4.completionEvents?.includes("onCommand:nexus-ide.copyMcpConfig") &&
+        step4.completionEvents?.includes("onCommand:nexus-ide.buildKb"),
+      "step 4 must complete on nexus-ide.copyMcpConfig or nexus-ide.buildKb",
+    );
+
+    const explorerWelcome = manifest.contributes.viewsWelcome?.find(
+      (entry) => entry.view === "genexusExplorer",
+    );
+    assert.ok(explorerWelcome, "expected viewsWelcome entry for genexusExplorer");
+    assert.ok(
+      explorerWelcome!.contents.includes("[Open KB](command:nexus-ide.openKb)"),
+      "viewsWelcome must preserve the existing Open KB button",
+    );
+    assert.ok(
+      explorerWelcome!.contents.includes("nexus-ide.gettingStarted"),
+      "viewsWelcome must link to the Getting Started walkthrough",
+    );
   });
 
   test("CommandManager, extension, and SyncManager contain no mixed Portuguese UI copy", () => {
