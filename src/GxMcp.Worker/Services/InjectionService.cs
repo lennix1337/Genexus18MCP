@@ -86,7 +86,9 @@ namespace GxMcp.Worker.Services
                 }
 
                 // Collect dependencies
-                CollectDependencies(obj, kb, processed, depsList, recursive ? 2 : 1);
+                var index = _objectService.GetIndex();
+                var seenRefKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                CollectDependencies(obj, kb, index, processed, seenRefKeys, depsList, recursive ? 2 : 1);
 
                 Logger.Info($"InjectContext: {targetName} -> {depsList.Count} deps injected (recursive={recursive})");
 
@@ -117,60 +119,139 @@ namespace GxMcp.Worker.Services
             }
         }
 
-        private void CollectDependencies(KBObject obj, dynamic kb, HashSet<string> processed, List<DependencyInfo> depsList, int depth)
+        internal sealed class DependencyEdgeCandidate<TKey>
+        {
+            public TKey RawKey { get; set; }
+            public ResolvedReferenceEdge Edge { get; set; }
+        }
+
+        internal static bool IsUsefulDependencyType(string type)
+        {
+            return string.Equals(type, "SDT", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "Procedure", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "Transaction", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "DataProvider", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static IEnumerable<DependencyEdgeCandidate<TKey>> EnumerateUsefulDependencyEdges<TKey>(
+            IEnumerable<TKey> targetKeys,
+            Func<TKey, string, ResolvedReferenceEdge> resolveMetadata,
+            ISet<string> processed,
+            ISet<string> seenRefKeys)
+        {
+            if (targetKeys == null || resolveMetadata == null) yield break;
+
+            foreach (var rawKey in targetKeys)
+            {
+                ResolvedReferenceEdge edge = null;
+                try
+                {
+                    if (rawKey == null) continue;
+                    string refKey = ReferenceEdgeResolver.SafeKeyText(rawKey);
+                    if (!string.IsNullOrEmpty(refKey) && seenRefKeys != null && !seenRefKeys.Add(refKey))
+                        continue;
+
+                    edge = resolveMetadata(rawKey, refKey);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (edge == null || string.IsNullOrEmpty(edge.Name)) continue;
+
+                string tName = edge.Name;
+                string type = edge.Type ?? string.Empty;
+
+                // Only include SDTs, Procedures, Transactions, DataProviders
+                if (!IsUsefulDependencyType(type)) continue;
+
+                // Skip if already processed
+                if (processed != null && !processed.Add(tName)) continue;
+
+                yield return new DependencyEdgeCandidate<TKey>
+                {
+                    RawKey = rawKey,
+                    Edge = edge
+                };
+            }
+        }
+
+        private void CollectDependencies(
+            KBObject obj,
+            dynamic kb,
+            SearchIndex index,
+            HashSet<string> processed,
+            HashSet<string> seenRefKeys,
+            List<DependencyInfo> depsList,
+            int depth)
         {
             if (depth <= 0) return;
             if (depsList.Count >= 20) return; // Limit to avoid token bloom
 
-            foreach (var reference in obj.GetReferences())
+            var rawReferences = obj.GetReferences();
+            if (rawReferences == null) return;
+
+            foreach (var candidate in EnumerateUsefulDependencyEdges(
+                rawReferences.Select(r => (object)r?.To),
+                (rawKey, keyText) => ReferenceEdgeResolver.ResolveMetadata(index, kb, rawKey, keyText),
+                processed,
+                seenRefKeys))
             {
                 try
                 {
-                    var target = kb.DesignModel.Objects.Get(reference.To);
-                    if (target == null) continue;
-
-                    string tName = target.Name;
-                    string type = target.TypeDescriptor.Name;
-
-                    // Skip if already processed or if it's a non-useful type
-                    if (processed.Contains(tName)) continue;
-                    processed.Add(tName);
-
-                    // Only include SDTs, Procedures, Transactions, DataProviders
-                    bool isUseful = (type == "SDT" || type == "Procedure" || type == "Transaction" || type == "DataProvider");
-                    if (!isUseful) continue;
-
+                    var edge = candidate.Edge;
+                    string tName = edge.Name;
+                    string type = edge.Type ?? string.Empty;
                     string content = null;
                     string displayType = type;
 
-                    if (type == "SDT")
+                    KBObject target = edge.SdkObject;
+                    KBObject EnsureTarget()
                     {
-                        content = GetSDTContent(target, tName);
+                        if (target == null && kb != null && candidate.RawKey != null)
+                        {
+                            try { target = kb.DesignModel.Objects.Get((dynamic)candidate.RawKey) as KBObject; }
+                            catch { }
+                        }
+                        return target;
                     }
-                    else if (type == "Transaction")
+
+                    if (string.Equals(type, "SDT", StringComparison.OrdinalIgnoreCase))
                     {
-                        // Check if it's a Business Component
-                        try {
-                            if (target is global::Artech.Genexus.Common.Objects.Transaction trnObj && trnObj.IsBusinessComponent) {
-                                displayType = "BusinessComponent";
-                                content = StructureParser.SerializeToText(target);
+                        content = GetSDTContent(EnsureTarget, tName, index, edge.IndexEntry);
+                    }
+                    else if (string.Equals(type, "Transaction", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var hydrated = EnsureTarget();
+                        if (hydrated != null)
+                        {
+                            // Check if it's a Business Component
+                            try
+                            {
+                                if (hydrated is global::Artech.Genexus.Common.Objects.Transaction trnObj && trnObj.IsBusinessComponent)
+                                {
+                                    displayType = "BusinessComponent";
+                                    content = StructureParser.SerializeToText(hydrated);
+                                }
                             }
-                        } catch {}
-                        
-                        // If not BC or structure extraction failed, just get parm
-                        if (string.IsNullOrEmpty(content))
-                            content = GetSignatureContent(target);
+                            catch { }
+
+                            // If not BC or structure extraction failed, just get parm
+                            if (string.IsNullOrEmpty(content))
+                                content = GetSignatureContent(hydrated);
+                        }
                     }
                     else
                     {
                         // Procedure / DataProvider: Smart Pruning based on Complexity
-                        var index = _objectService.GetIndex();
-                        string key = $"{type}:{tName}";
-                        bool isSmall = false;
-                        if (index != null && index.Objects.TryGetValue(key, out var entry))
+                        var entry = edge.IndexEntry;
+                        if (entry == null && index != null)
                         {
-                            isSmall = entry.Complexity > 0 && entry.Complexity < 100;
+                            string key = $"{type}:{tName}";
+                            index.Objects.TryGetValue(key, out entry);
                         }
+                        bool isSmall = entry != null && entry.Complexity > 0 && entry.Complexity < 100;
 
                         if (isSmall)
                         {
@@ -180,20 +261,28 @@ namespace GxMcp.Worker.Services
                             content = sObj["source"]?.ToString();
                             displayType = $"{type} (Full Source)";
                         }
-                        
+
                         // Fallback to signature if full source extraction failed or if it's large
                         if (string.IsNullOrEmpty(content))
-                            content = GetSignatureContent(target);
+                        {
+                            var hydrated = EnsureTarget();
+                            if (hydrated != null)
+                                content = GetSignatureContent(hydrated);
+                        }
                     }
 
                     if (!string.IsNullOrEmpty(content))
                     {
                         depsList.Add(new DependencyInfo { Name = tName, Type = displayType, Content = content });
-                        
+
                         // Recurse if needed
                         if (depth > 1)
                         {
-                            CollectDependencies(target, kb, processed, depsList, depth - 1);
+                            var hydrated = EnsureTarget();
+                            if (hydrated != null)
+                            {
+                                CollectDependencies(hydrated, kb, index, processed, seenRefKeys, depsList, depth - 1);
+                            }
                         }
                     }
                 }
@@ -203,12 +292,16 @@ namespace GxMcp.Worker.Services
             }
         }
 
-        private string GetSDTContent(KBObject target, string tName)
+        private string GetSDTContent(Func<KBObject> ensureTarget, string tName, SearchIndex index, SearchIndex.IndexEntry cachedEntry)
         {
             string content = null;
             // Use the index cache snippet if available
-            var index = _objectService.GetIndex();
-            if (index != null)
+            if (cachedEntry != null && !string.IsNullOrEmpty(cachedEntry.SourceSnippet))
+            {
+                return cachedEntry.SourceSnippet;
+            }
+
+            if (cachedEntry == null && index != null)
             {
                 string key = string.Format("SDT:{0}", tName);
                 if (index.Objects.TryGetValue(key, out var entry) && !string.IsNullOrEmpty(entry.SourceSnippet))
@@ -218,19 +311,25 @@ namespace GxMcp.Worker.Services
             }
 
             // Fallback 1: StructureParser
-            try {
-                content = StructureParser.SerializeToText(target);
-            } catch { }
+            try
+            {
+                var target = ensureTarget?.Invoke();
+                if (target != null)
+                    content = StructureParser.SerializeToText(target);
+            }
+            catch { }
 
             // Fallback 2: SDTService
             if (string.IsNullOrEmpty(content))
             {
-                try {
+                try
+                {
                     var sdtSvc = new SDTService(_objectService);
                     string sdtJson = sdtSvc.GetSDTStructure(tName);
                     if (!string.IsNullOrEmpty(sdtJson) && !sdtJson.StartsWith("{\"error\""))
                         content = sdtJson;
-                } catch { }
+                }
+                catch { }
             }
 
             return content ?? $"SDT {tName} (structure unavailable)";
