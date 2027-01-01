@@ -1680,6 +1680,25 @@ fn root_collection_lookup_propagates_database_errors_on_requested_sdt() {
                 }
             }
             if sql.contains("FROM EntityVersion") && sql.contains("EntityVersionData") {
+                if sql.contains("JOIN (VALUES ") {
+                    let mut out = String::new();
+                    for (ty, id, ver) in parse_values_tuples(sql) {
+                        if ty == 100 && id == 10001 {
+                            out.push_str(&format!(
+                                "{ty}\t{id}\t{ver}\t{}\t{}\t0\t\r\n",
+                                source_blob.len(),
+                                hex_upper(&source_blob)
+                            ));
+                        } else if ty == 105 && id == 10002 {
+                            out.push_str(&format!(
+                                "{ty}\t{id}\t{ver}\t{}\t{}\t0\t\r\n",
+                                vars_blob.len(),
+                                hex_upper(&vars_blob)
+                            ));
+                        }
+                    }
+                    return Ok(out);
+                }
                 if sql.contains("EntityTypeId = 100") && sql.contains("EntityId = 10001") {
                     return Ok(format!(
                         "PRESENT\t{}\t{}\t0\t",
@@ -2168,8 +2187,8 @@ fn nested_level_scoped_read_touches_only_owning_sdt_and_zero_unrelated_sdts() {
         "SQL query count must stay constant as SDT count grows (100 vs 500)"
     );
     assert_eq!(
-        count_10, 12,
-        "expected constant 12 SQL queries for single-object load with one nested SDT level"
+        count_10, 11,
+        "expected constant 11 SQL queries for single-object load with one nested SDT level"
     );
 }
 
@@ -2541,6 +2560,21 @@ fn make_live_transaction_client(
                 && sql.contains("CompoundEntityId = 500")
             {
                 return Ok("104\t5001\t1".to_string());
+            }
+            if sql.contains("FROM EntityVersion e JOIN (VALUES")
+                && sql.contains("EntityVersionData")
+            {
+                let mut out = String::new();
+                for (ty, id, ver) in parse_values_tuples(sql) {
+                    if ty == 104 && id == 5001 {
+                        out.push_str(&format!(
+                            "{ty}\t{id}\t{ver}\t{}\t{}\t0\t\r\n",
+                            structure_blob.len(),
+                            hex_upper(&structure_blob)
+                        ));
+                    }
+                }
+                return Ok(out);
             }
             if sql.contains("FROM EntityVersion")
                 && sql.contains("EntityVersionData")
@@ -3132,5 +3166,470 @@ fn single_object_readers_use_targeted_model_entity_version_queries_and_preserve_
             .iter()
             .any(|q| q.ends_with("FROM ModelEntityVersion WHERE ModelId = 1")),
         "must never execute an unfiltered ModelEntityVersion scan: {queries:#?}"
+    );
+}
+
+#[test]
+fn load_object_by_name_batches_only_requested_served_parts_via_prefetch_keys() {
+    use std::sync::Mutex;
+
+    let entity_types_raw = InMemoryDatabase::new()
+        .entity_types
+        .into_iter()
+        .map(|et| format!("{}\t{}\t{}", et.entity_type_id, et.name, et.namespace))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let src_blob = encode_blob(&build_token_data_list("msg('hello')"), true).unwrap();
+    let rules_blob = encode_blob(&build_token_data_list("parm(in:&A);"), true).unwrap();
+    let vars_blob = encode_blob("<Variables></Variables>", false).unwrap();
+
+    let make_client = |captured: Arc<Mutex<Vec<String>>>| {
+        let entity_types_raw = entity_types_raw.clone();
+        let src_blob = src_blob.clone();
+        let rules_blob = rules_blob.clone();
+        let vars_blob = vars_blob.clone();
+        UdmClient::from_connection_info(live_test_connection_info()).with_live_sql_hook(
+            move |sql| {
+                captured.lock().unwrap().push(sql.to_string());
+                if sql.contains("FROM EntityType") {
+                    return Ok(entity_types_raw.clone());
+                }
+                if sql.contains("FROM ModelEntityVersion") && sql.contains("EntityGuid") {
+                    return Ok(String::new());
+                }
+                if sql.contains("FROM ModelEntityVersion WHERE ModelId = 1 AND EntityTypeId IN (") {
+                    return Ok("38\t10\t1\tMultiPartProc".to_string());
+                }
+                if sql.contains("FROM EntityVersionComposition") {
+                    // 3 served parts (SOURCE=100, RULES=102, VARIABLES=105) + 1 unserved (Documentation=95).
+                    return Ok("100\t101\t1\n102\t102\t1\n105\t103\t1\n95\t104\t1".to_string());
+                }
+                if sql.contains("FROM EntityVersion") && sql.contains("JOIN (VALUES ") {
+                    let mut out = String::new();
+                    for (ty, id, ver) in parse_values_tuples(sql) {
+                        let blob = match (ty, id) {
+                            (100, 101) => &src_blob,
+                            (102, 102) => &rules_blob,
+                            (105, 103) => &vars_blob,
+                            other => {
+                                return Err(format!(
+                                    "unexpected unrequested/unserved part fetched: {other:?}"
+                                ));
+                            }
+                        };
+                        out.push_str(&format!(
+                            "{ty}\t{id}\t{ver}\t{}\t{}\t0\t\r\n",
+                            blob.len(),
+                            hex_upper(blob)
+                        ));
+                    }
+                    return Ok(out);
+                }
+                if sql.contains("FROM ModelEntityProperty") {
+                    return Ok(String::new());
+                }
+                Err(format!("unexpected SQL in load_object_by_name test: {sql}"))
+            },
+        )
+    };
+
+    // Full read (requested = None): 1 batched EntityVersion query for all 3 served parts, 0 for Documentation.
+    let cap_full = Arc::new(Mutex::new(Vec::new()));
+    let full = UdmReader::new(Arc::new(make_client(Arc::clone(&cap_full))))
+        .load_object_by_name("MultiPartProc", None)
+        .expect("full load")
+        .expect("found");
+    assert_eq!(full.stored_parts, vec!["SOURCE", "RULES", "VARIABLES"]);
+    let full_part_names: Vec<&str> = full
+        .object
+        .source_parts
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert!(full_part_names.contains(&"SOURCE"));
+    assert!(full_part_names.contains(&"RULES"));
+    assert!(full_part_names.contains(&"VARIABLES"));
+    let full_ev_queries: Vec<String> = cap_full
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|q| q.contains("FROM EntityVersion "))
+        .cloned()
+        .collect();
+    assert_eq!(
+        full_ev_queries.len(),
+        1,
+        "expected 1 batched EntityVersion query for 3 served parts (before: 3 sequential): {full_ev_queries:#?}"
+    );
+    let full_keys = parse_values_tuples(&full_ev_queries[0]);
+    assert_eq!(full_keys, vec![(100, 101, 1), (102, 102, 1), (105, 103, 1)]);
+
+    // Partial read (requested = SOURCE, RULES): 1 batched EntityVersion query with ONLY those 2 keys.
+    let cap_partial = Arc::new(Mutex::new(Vec::new()));
+    let requested = vec!["source".to_string(), "rules".to_string()];
+    let partial = UdmReader::new(Arc::new(make_client(Arc::clone(&cap_partial))))
+        .load_object_by_name("MultiPartProc", Some(&requested))
+        .expect("partial load")
+        .expect("found");
+    assert_eq!(partial.stored_parts, vec!["SOURCE", "RULES", "VARIABLES"]);
+    let partial_names: Vec<&str> = partial
+        .object
+        .source_parts
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(partial_names, vec!["SOURCE", "RULES"]);
+    let partial_ev_queries: Vec<String> = cap_partial
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|q| q.contains("FROM EntityVersion "))
+        .cloned()
+        .collect();
+    assert_eq!(
+        partial_ev_queries.len(),
+        1,
+        "expected 1 batched EntityVersion query for 2 requested parts: {partial_ev_queries:#?}"
+    );
+    assert_eq!(
+        parse_values_tuples(&partial_ev_queries[0]),
+        vec![(100, 101, 1), (102, 102, 1)]
+    );
+
+    // Unmatched request: 0 EntityVersion queries.
+    let cap_none = Arc::new(Mutex::new(Vec::new()));
+    let unmatched = vec!["EVENTS".to_string()];
+    let empty = UdmReader::new(Arc::new(make_client(Arc::clone(&cap_none))))
+        .load_object_by_name("MultiPartProc", Some(&unmatched))
+        .expect("unmatched load")
+        .expect("found");
+    assert!(empty.object.source_parts.is_empty());
+    let none_ev_queries: Vec<String> = cap_none
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|q| q.contains("FROM EntityVersion "))
+        .cloned()
+        .collect();
+    assert!(
+        none_ev_queries.is_empty(),
+        "expected 0 EntityVersion queries when no requested part matches: {none_ev_queries:#?}"
+    );
+}
+
+#[test]
+fn read_object_and_read_object_by_name_batch_compositions_and_versions_in_two_queries() {
+    use std::sync::Mutex;
+
+    let entity_types_raw = InMemoryDatabase::new()
+        .entity_types
+        .into_iter()
+        .map(|et| format!("{}\t{}\t{}", et.entity_type_id, et.name, et.namespace))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let webform_blob = encode_blob("<BODY />", true).unwrap();
+    let events_blob = encode_blob(&build_token_data_list("Event Start\nEndEvent"), true).unwrap();
+    let vars_blob = encode_blob("<Variables></Variables>", false).unwrap();
+    let wp_props = "<Properties><Property><Name>Name</Name><Value>WpHome</Value></Property><Property><Name>Description</Name><Value>Home</Value></Property></Properties>";
+
+    let make_client = |captured: Arc<Mutex<Vec<String>>>| {
+        let entity_types_raw = entity_types_raw.clone();
+        let webform_blob = webform_blob.clone();
+        let events_blob = events_blob.clone();
+        let vars_blob = vars_blob.clone();
+        UdmClient::from_connection_info(live_test_connection_info()).with_live_sql_hook(
+            move |sql| {
+                captured.lock().unwrap().push(sql.to_string());
+                if sql.contains("FROM EntityType") {
+                    return Ok(entity_types_raw.clone());
+                }
+                if sql.contains("FROM ModelEntityVersion") && sql.contains("EntityGuid") {
+                    return Ok(String::new());
+                }
+                if sql.contains(
+                    "FROM ModelEntityVersion WHERE ModelId = 1 AND EntityTypeId = 47 AND EntityId = 20",
+                ) {
+                    return Ok("47\t20\t1\tWpHome".to_string());
+                }
+                if sql.contains("FROM ModelEntityVersion WHERE ModelId = 1 AND EntityTypeId IN (") {
+                    return Ok("47\t20\t1\tWpHome".to_string());
+                }
+                if sql.contains("FROM EntityVersionComposition") && sql.contains("JOIN (VALUES ") {
+                    return Ok(
+                        "47\t20\t1\t107\t201\t1\n47\t20\t1\t97\t202\t1\n47\t20\t1\t105\t203\t1"
+                            .to_string(),
+                    );
+                }
+                if sql.contains("FROM EntityVersion") && sql.contains("JOIN (VALUES ") {
+                    let mut out = String::new();
+                    for (ty, id, ver) in parse_values_tuples(sql) {
+                        match (ty, id) {
+                            (47, 20) => {
+                                let props_bytes = wp_props.as_bytes();
+                                out.push_str(&format!(
+                                    "{ty}\t{id}\t{ver}\t0\t\t{}\t{}\r\n",
+                                    props_bytes.len(),
+                                    hex_upper(props_bytes)
+                                ));
+                            }
+                            (107, 201) => out.push_str(&format!(
+                                "{ty}\t{id}\t{ver}\t{}\t{}\t0\t\r\n",
+                                webform_blob.len(),
+                                hex_upper(&webform_blob)
+                            )),
+                            (97, 202) => out.push_str(&format!(
+                                "{ty}\t{id}\t{ver}\t{}\t{}\t0\t\r\n",
+                                events_blob.len(),
+                                hex_upper(&events_blob)
+                            )),
+                            (105, 203) => out.push_str(&format!(
+                                "{ty}\t{id}\t{ver}\t{}\t{}\t0\t\r\n",
+                                vars_blob.len(),
+                                hex_upper(&vars_blob)
+                            )),
+                            other => return Err(format!("unexpected EntityVersion key: {other:?}")),
+                        }
+                    }
+                    return Ok(out);
+                }
+                if sql.contains("FROM ModelCrossReference") {
+                    return Ok(String::new());
+                }
+                Err(format!("unexpected unbatched SQL in WebPanel test: {sql}"))
+            },
+        )
+    };
+
+    for label in ["read_object", "read_object_by_name"] {
+        let cap = Arc::new(Mutex::new(Vec::new()));
+        let reader = UdmReader::new(Arc::new(make_client(Arc::clone(&cap))));
+        let obj = if label == "read_object" {
+            reader.read_object(47, 20).expect("read_object")
+        } else {
+            reader
+                .read_object_by_name("WpHome")
+                .expect("read_object_by_name")
+                .expect("found")
+        };
+        assert!(obj.refusal.is_none(), "{label} refusal: {:?}", obj.refusal);
+        let part_names: Vec<&str> = obj.source_parts.iter().map(|p| p.name.as_str()).collect();
+        assert!(part_names.contains(&"WEBFORM"), "{label}: {part_names:?}");
+        assert!(part_names.contains(&"EVENTS"), "{label}: {part_names:?}");
+        assert!(part_names.contains(&"VARIABLES"), "{label}: {part_names:?}");
+        assert!(
+            part_names.contains(&"WEBPANEL_SETTINGS"),
+            "{label}: {part_names:?}"
+        );
+
+        let queries = cap.lock().unwrap();
+        let comp_queries: Vec<&String> = queries
+            .iter()
+            .filter(|q| q.contains("FROM EntityVersionComposition"))
+            .collect();
+        let ev_queries: Vec<&String> = queries
+            .iter()
+            .filter(|q| q.contains("FROM EntityVersion "))
+            .collect();
+        assert_eq!(
+            comp_queries.len(),
+            1,
+            "{label}: expected 1 batched composition query: {comp_queries:#?}"
+        );
+        assert_eq!(
+            ev_queries.len(),
+            1,
+            "{label}: expected 1 batched EntityVersion query for compound + 3 parts (before: 4 sequential): {ev_queries:#?}"
+        );
+        assert_eq!(
+            parse_values_tuples(ev_queries[0]),
+            vec![(47, 20, 1), (97, 202, 1), (105, 203, 1), (107, 201, 1)]
+        );
+    }
+}
+
+#[test]
+fn single_object_procedure_reads_use_entity_scoped_flag_queries_and_reuse_populated_cache() {
+    use std::sync::Mutex;
+
+    let entity_types_raw = InMemoryDatabase::new()
+        .entity_types
+        .into_iter()
+        .map(|et| format!("{}\t{}\t{}", et.entity_type_id, et.name, et.namespace))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let src_blob = encode_blob(&build_token_data_list("msg('ok')"), true).unwrap();
+
+    let make_client = |captured: Arc<Mutex<Vec<String>>>| {
+        let entity_types_raw = entity_types_raw.clone();
+        let src_blob = src_blob.clone();
+        UdmClient::from_connection_info(live_test_connection_info()).with_live_sql_hook(
+            move |sql| {
+                captured.lock().unwrap().push(sql.to_string());
+                if sql.contains("FROM EntityType") {
+                    return Ok(entity_types_raw.clone());
+                }
+                if sql.contains("EntityVersionData") {
+                    if sql.contains("JOIN (VALUES ") {
+                        let mut out = String::new();
+                        for (ty, id, ver) in parse_values_tuples(sql) {
+                            if ty == 100 {
+                                out.push_str(&format!(
+                                    "{ty}\t{id}\t{ver}\t{}\t{}\t0\t\r\n",
+                                    src_blob.len(),
+                                    hex_upper(&src_blob)
+                                ));
+                            }
+                        }
+                        return Ok(out);
+                    }
+                    if sql.contains("JOIN ModelEntityVersion") {
+                        return Ok(format!(
+                            "100\t101\t1\t{}\t{}\t0\t\r\n100\t111\t1\t{}\t{}\t0\t\r\n",
+                            src_blob.len(),
+                            hex_upper(&src_blob),
+                            src_blob.len(),
+                            hex_upper(&src_blob)
+                        ));
+                    }
+                    return Ok(format!(
+                        "PRESENT\t{}\t{}\t0\t",
+                        src_blob.len(),
+                        hex_upper(&src_blob)
+                    ));
+                }
+                if sql.contains("FROM EntityVersionComposition") {
+                    if sql.contains("JOIN (VALUES ") {
+                        return Ok("38\t10\t1\t100\t101\t1".to_string());
+                    }
+                    if sql.contains("JOIN ModelEntityVersion") {
+                        return Ok("38\t10\t1\t100\t101\t1\n38\t11\t1\t100\t111\t1".to_string());
+                    }
+                    return Ok("100\t101\t1".to_string());
+                }
+                if sql.contains("FROM ModelEntityVersion") && sql.contains("EntityGuid") {
+                    return Ok(String::new());
+                }
+                if sql.contains("ModelParentEntityTypeId") {
+                    return Ok("38\t10\t0\t0\n38\t11\t0\t0".to_string());
+                }
+                if sql.contains(
+                    "FROM ModelEntityVersion WHERE ModelId = 1 AND EntityTypeId = 38 AND EntityId = 10",
+                ) {
+                    return Ok("38\t10\t1\tPTarget".to_string());
+                }
+                if sql.contains("FROM ModelEntityVersion") {
+                    return Ok("38\t10\t1\tPTarget\n38\t11\t1\tPOther".to_string());
+                }
+                if sql.contains("FROM ModelCrossReference") {
+                    return Ok(String::new());
+                }
+                if sql.contains("FROM ModelEntityProperty") {
+                    if sql.contains("Property: IsMain") {
+                        if sql.contains("AND m.EntityId = 10") {
+                            return Ok("10\tTrue".to_string());
+                        }
+                        return Ok("10\tTrue\n11\tFalse".to_string());
+                    }
+                    if sql.contains("Property: GenerateObject") {
+                        if sql.contains("AND m.EntityId = 10") {
+                            return Ok("10\tTrue".to_string());
+                        }
+                        return Ok("10\tTrue\n11\tFalse".to_string());
+                    }
+                }
+                Err(format!("unexpected SQL: {sql}"))
+            },
+        )
+    };
+
+    for mode in ["load_object_by_name", "read_object", "read_object_by_name"] {
+        let cap = Arc::new(Mutex::new(Vec::new()));
+        let reader = UdmReader::new(Arc::new(make_client(Arc::clone(&cap))));
+        let obj = match mode {
+            "load_object_by_name" => {
+                reader
+                    .load_object_by_name("PTarget", None)
+                    .expect("load_object_by_name")
+                    .expect("found")
+                    .object
+            }
+            "read_object" => reader.read_object(38, 10).expect("read_object"),
+            _ => reader
+                .read_object_by_name("PTarget")
+                .expect("read_object_by_name")
+                .expect("found"),
+        };
+        assert_eq!(obj.main, Some(true), "{mode}");
+        assert!(obj.not_generated.is_none(), "{mode}");
+
+        let prop_queries: Vec<String> = cap
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|q| q.contains("FROM ModelEntityProperty"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            prop_queries.len(),
+            2,
+            "{mode}: expected 2 entity-scoped property queries (IsMain + GenerateObject): {prop_queries:#?}"
+        );
+        for query in &prop_queries {
+            assert!(
+                query.contains("AND m.EntityId = 10"),
+                "{mode}: expected entity-scoped ModelEntityProperty query, got: {query}"
+            );
+        }
+    }
+
+    // Regression: read_all_objects loads Procedure flags once per model (no EntityId filter),
+    // and a subsequent single-object read on the same UdmReader reuses the populated OnceLock caches.
+    let cap_all = Arc::new(Mutex::new(Vec::new()));
+    let reader = UdmReader::new(Arc::new(make_client(Arc::clone(&cap_all))));
+    let all = reader.read_all_objects().expect("read_all_objects");
+    assert_eq!(all.len(), 2);
+    let p_target = all.iter().find(|o| o.name == "PTarget").unwrap();
+    let p_other = all.iter().find(|o| o.name == "POther").unwrap();
+    assert_eq!(p_target.main, Some(true));
+    assert!(p_target.not_generated.is_none());
+    assert_eq!(p_other.main, Some(false));
+    assert!(p_other.not_generated.is_some());
+
+    let prop_queries_after_all: Vec<String> = cap_all
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|q| q.contains("FROM ModelEntityProperty"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        prop_queries_after_all.len(),
+        2,
+        "read_all_objects must load IsMain and GenerateObject once per model: {prop_queries_after_all:#?}"
+    );
+    for query in &prop_queries_after_all {
+        assert!(
+            !query.contains("AND m.EntityId ="),
+            "read_all_objects must use model-wide flag query, got: {query}"
+        );
+    }
+
+    // Subsequent single-object read on the same reader hits the populated OnceLock caches (0 extra property SQL).
+    let loaded_again = reader
+        .load_object_by_name("PTarget", None)
+        .expect("load_object_by_name after read_all_objects")
+        .expect("found");
+    assert_eq!(loaded_again.object.main, Some(true));
+    let prop_queries_total = cap_all
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|q| q.contains("FROM ModelEntityProperty"))
+        .count();
+    assert_eq!(
+        prop_queries_total, 2,
+        "single-object read on a reader with populated OnceLock caches must issue 0 extra property queries"
     );
 }

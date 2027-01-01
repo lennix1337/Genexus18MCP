@@ -44,14 +44,15 @@ impl UdmReader {
         is_root: bool,
         resolver: &EntityTypeResolver,
         targets: &BTreeMap<(i32, i32), Target>,
+        flag_scope: ProcedureFlagScope,
     ) -> Result<KbObject, String> {
         let mut object = object_for(record, kind, target_of(targets, record)?, is_root);
 
         // A Procedure the Knowledge Base stores as not generated is not read part by part: its parts
         // cannot make it an error, and the SDK builds nothing for it.
         if kind == ObjectKind::Procedure {
-            object.main = self.main_flag(record.entity_id)?;
-            match self.generate_flag(record.entity_id)?.as_deref() {
+            object.main = self.main_flag(record.entity_id, flag_scope)?;
+            match self.generate_flag(record.entity_id, flag_scope)?.as_deref() {
                 None | Some("True") => {}
                 Some("False") => {
                     object.not_generated = Some(GENERATE_OBJECT_FALSE.into());
