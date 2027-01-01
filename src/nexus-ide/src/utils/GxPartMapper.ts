@@ -29,7 +29,41 @@ export const VALID_TYPES = new Set([
   "Image",
 ]);
 
+const STANDARD_PARTS = new Set([
+  "structure",
+  "source",
+  "rules",
+  "events",
+  "variables",
+  "layout",
+  "indexes",
+]);
+
+const VALID_PARTS_BY_TYPE: Record<string, readonly string[]> = {
+  transaction: ["Structure", "Rules", "Events", "Variables", "Layout", "Indexes"],
+  table: ["Structure", "Indexes"],
+  webpanel: ["Rules", "Events", "Variables", "Layout"],
+  sdpanel: ["Rules", "Events", "Variables", "Layout"],
+  sdt: ["Structure", "Source", "Rules", "Variables"],
+  structureddatatype: ["Structure", "Source", "Rules", "Variables"],
+  procedure: ["Source", "Rules", "Variables"],
+  dataprovider: ["Source", "Rules", "Variables"],
+  dataview: ["Source", "Rules", "Variables"],
+};
+
 export class GxPartMapper {
+  static getValidPartsForType(objectType: string | null | undefined): string[] {
+    if (!objectType) {
+      return [];
+    }
+    const parts = VALID_PARTS_BY_TYPE[objectType.trim().toLowerCase()];
+    return parts ? [...parts] : [];
+  }
+
+  static isStandardPart(partName: string): boolean {
+    return STANDARD_PARTS.has(partName.trim().toLowerCase());
+  }
+
   static stripTypeSuffix(nameWithoutGx: string): string {
     const dotParts = nameWithoutGx.split(".");
     if (dotParts.length > 1) {
