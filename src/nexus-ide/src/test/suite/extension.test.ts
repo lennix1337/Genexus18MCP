@@ -5,7 +5,14 @@ import { createRequire } from "module";
 import * as os from "os";
 import * as path from "path";
 import { GxFileSystemProvider } from "../../gxFileSystem";
-import { hasUsableSearchIndex, readIndexStatus } from "../../extension";
+import {
+  BootstrapKbOptions,
+  finalizeStartedBackend,
+  handleBackendRecovered,
+  hasUsableSearchIndex,
+  readIndexStatus,
+  runTrustedBackendStart,
+} from "../../extension";
 import { GxMcpToolError } from "../../utils/McpErrorFormatter";
 import { GxShadowService } from "../../gxShadowService";
 import { GxTreeProvider } from "../../gxTreeProvider";
@@ -743,5 +750,244 @@ suite("Nexus IDE Extension Test Suite", () => {
       (err: unknown) =>
         err instanceof GxMcpToolError && err.message === "Legacy lifecycle error",
     );
+  });
+
+  test("runTrustedBackendStart does not start backend or bootstrap while workspace is untrusted", async () => {
+    let startCalls = 0;
+    let notifyCalls = 0;
+    let bootstrapCalls = 0;
+    const readyValues: boolean[] = [];
+
+    const result = await runTrustedBackendStart("workspace trust granted", {
+      isWorkspaceTrusted: () => false,
+      startBackend: async () => {
+        startCalls++;
+        return { ok: true, reused: false };
+      },
+      postStart: {
+        notifyServerDefinitionsChanged: () => {
+          notifyCalls++;
+        },
+        refreshDiscoverySnapshot: () => undefined,
+        bootstrapKb: async () => {
+          bootstrapCalls++;
+        },
+        setKbReadyContext: async (ready) => {
+          readyValues.push(ready);
+        },
+        isTestMode: false,
+      },
+    });
+
+    assert.strictEqual(result, false);
+    assert.strictEqual(startCalls, 0);
+    assert.strictEqual(notifyCalls, 0);
+    assert.strictEqual(bootstrapCalls, 0);
+    assert.deepStrictEqual(readyValues, []);
+  });
+
+  test("runTrustedBackendStart bootstraps KB Explorer and sets genexus.kbReady after Workspace Trust grant", async () => {
+    const events: string[] = [];
+    const startInteractiveArgs: boolean[] = [];
+    const bootstrapOptions: BootstrapKbOptions[] = [];
+    const readyValues: boolean[] = [];
+
+    const result = await runTrustedBackendStart("workspace trust granted", {
+      isWorkspaceTrusted: () => true,
+      startBackend: async (interactive) => {
+        startInteractiveArgs.push(interactive);
+        events.push("startBackend");
+        return { ok: true, reused: false };
+      },
+      postStart: {
+        notifyServerDefinitionsChanged: () => {
+          events.push("notifyServerDefinitionsChanged");
+        },
+        refreshDiscoverySnapshot: () => {
+          events.push("refreshDiscoverySnapshot");
+        },
+        bootstrapKb: async (options) => {
+          bootstrapOptions.push(options);
+          events.push("bootstrapKb");
+        },
+        setKbReadyContext: async (ready) => {
+          readyValues.push(ready);
+          events.push(`setKbReady:${ready}`);
+        },
+        isTestMode: false,
+      },
+    });
+
+    assert.strictEqual(result, true);
+    assert.deepStrictEqual(startInteractiveArgs, [true]);
+    assert.deepStrictEqual(bootstrapOptions, [
+      { reason: "workspace trust granted", skipBackendStart: true },
+    ]);
+    assert.deepStrictEqual(readyValues, [true]);
+    assert.deepStrictEqual(events, [
+      "startBackend",
+      "notifyServerDefinitionsChanged",
+      "refreshDiscoverySnapshot",
+      "bootstrapKb",
+      "setKbReady:true",
+    ]);
+
+    const skippedReady: boolean[] = [];
+    let skippedBootstrapCalls = 0;
+    const aborted = await runTrustedBackendStart("workspace trust granted", {
+      isWorkspaceTrusted: () => true,
+      startBackend: async () => ({
+        ok: false,
+        reason: "missing-kb-path",
+        message: "KB path is not configured.",
+      }),
+      postStart: {
+        notifyServerDefinitionsChanged: () => undefined,
+        refreshDiscoverySnapshot: () => undefined,
+        bootstrapKb: async () => {
+          skippedBootstrapCalls++;
+        },
+        setKbReadyContext: async (ready) => {
+          skippedReady.push(ready);
+        },
+        isTestMode: false,
+      },
+    });
+    assert.strictEqual(aborted, false);
+    assert.strictEqual(skippedBootstrapCalls, 0);
+    assert.deepStrictEqual(skippedReady, []);
+  });
+
+  test("finalizeStartedBackend skips live discovery and KB bootstrap in test mode and handles bootstrap errors", async () => {
+    let notifyCalls = 0;
+    let discoveryCalls = 0;
+    let bootstrapCalls = 0;
+    const readyValues: boolean[] = [];
+
+    const skippedInTestMode = await finalizeStartedBackend("startup", {
+      notifyServerDefinitionsChanged: () => {
+        notifyCalls++;
+      },
+      refreshDiscoverySnapshot: () => {
+        discoveryCalls++;
+      },
+      bootstrapKb: async () => {
+        bootstrapCalls++;
+      },
+      setKbReadyContext: async (ready) => {
+        readyValues.push(ready);
+      },
+      isTestMode: true,
+    });
+
+    assert.strictEqual(skippedInTestMode, false);
+    assert.strictEqual(notifyCalls, 1);
+    assert.strictEqual(discoveryCalls, 0);
+    assert.strictEqual(bootstrapCalls, 0);
+    assert.deepStrictEqual(readyValues, []);
+
+    const failedReadyValues: boolean[] = [];
+    const failedBootstrap = await finalizeStartedBackend("startup", {
+      notifyServerDefinitionsChanged: () => {
+        notifyCalls++;
+      },
+      refreshDiscoverySnapshot: () => {
+        discoveryCalls++;
+      },
+      bootstrapKb: async () => {
+        bootstrapCalls++;
+        throw new Error("KB init exploded");
+      },
+      setKbReadyContext: async (ready) => {
+        failedReadyValues.push(ready);
+      },
+      isTestMode: false,
+    });
+
+    assert.strictEqual(failedBootstrap, false);
+    assert.strictEqual(notifyCalls, 2);
+    assert.strictEqual(discoveryCalls, 1);
+    assert.strictEqual(bootstrapCalls, 1);
+    assert.deepStrictEqual(failedReadyValues, []);
+  });
+
+  test("handleBackendRecovered sets genexus.kbReady after successful re-materialization and skips it on failure", async () => {
+    const events: string[] = [];
+    const hydratingTransitions: boolean[] = [];
+    const readyValues: boolean[] = [];
+    const statusMessages: string[] = [];
+
+    const recovered = await handleBackendRecovered({
+      notifyServerDefinitionsChanged: () => events.push("notify"),
+      refreshDiscoverySnapshot: () => events.push("refreshDiscovery"),
+      initKb: async () => {
+        events.push("initKb");
+      },
+      reconnectSync: () => events.push("reconnectSync"),
+      hasMaterializedWorkspaceAsync: async () => false,
+      materializeWorkspace: async () => {
+        events.push("materializeWorkspace");
+      },
+      setWorkspaceHydrating: (hydrating) => {
+        hydratingTransitions.push(hydrating);
+      },
+      refreshTree: () => events.push("refreshTree"),
+      clearDirCache: () => events.push("clearDirCache"),
+      refreshCodeLens: () => events.push("refreshCodeLens"),
+      refreshTests: () => events.push("refreshTests"),
+      setKbReadyContext: async (ready) => {
+        readyValues.push(ready);
+        events.push(`setKbReady:${ready}`);
+      },
+      setStatusBarMessage: (text) => {
+        statusMessages.push(text);
+        events.push("statusBar");
+      },
+      isTestMode: false,
+    });
+
+    assert.strictEqual(recovered, true);
+    assert.deepStrictEqual(hydratingTransitions, [true, false]);
+    assert.deepStrictEqual(readyValues, [true]);
+    assert.deepStrictEqual(statusMessages, ["$(check) GeneXus: Workspace recovered"]);
+    assert.deepStrictEqual(events, [
+      "notify",
+      "refreshDiscovery",
+      "initKb",
+      "reconnectSync",
+      "materializeWorkspace",
+      "refreshTree",
+      "clearDirCache",
+      "refreshCodeLens",
+      "refreshTests",
+      "setKbReady:true",
+      "statusBar",
+    ]);
+
+    const failedHydrating: boolean[] = [];
+    const failedReadyValues: boolean[] = [];
+    const failed = await handleBackendRecovered({
+      notifyServerDefinitionsChanged: () => undefined,
+      refreshDiscoverySnapshot: () => undefined,
+      initKb: async () => undefined,
+      hasMaterializedWorkspaceAsync: async () => false,
+      materializeWorkspace: async () => {
+        throw new Error("Materialization failed");
+      },
+      setWorkspaceHydrating: (hydrating) => {
+        failedHydrating.push(hydrating);
+      },
+      refreshTree: () => undefined,
+      clearDirCache: () => undefined,
+      setKbReadyContext: async (ready) => {
+        failedReadyValues.push(ready);
+      },
+      setStatusBarMessage: () => undefined,
+      isTestMode: true,
+    });
+
+    assert.strictEqual(failed, false);
+    assert.deepStrictEqual(failedHydrating, [true, false]);
+    assert.deepStrictEqual(failedReadyValues, []);
   });
 });

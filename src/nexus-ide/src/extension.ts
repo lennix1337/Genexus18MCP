@@ -12,7 +12,7 @@ import { GxShadowService } from "./gxShadowService";
 import { GxTestController } from "./gxTestController";
 import { GxCodeLensProvider } from "./codeLensProvider";
 
-import { BackendManager } from "./managers/BackendManager";
+import { BackendManager, BackendStartResult } from "./managers/BackendManager";
 import {
   BackendStartError,
   createDefaultPreflightDependencies,
@@ -373,11 +373,134 @@ async function mountMaterializedMirror(
   await pendingMountPromise;
 }
 
-type BootstrapKbOptions = {
+export type BootstrapKbOptions = {
   forceRematerialize?: boolean;
   reason?: string;
   skipBackendStart?: boolean;
 };
+
+export interface PostBackendStartDependencies {
+  notifyServerDefinitionsChanged: () => void;
+  refreshDiscoverySnapshot: () => unknown;
+  bootstrapKb: (options: BootstrapKbOptions) => Promise<void>;
+  setKbReadyContext?: (ready: boolean) => PromiseLike<unknown>;
+  isTestMode?: boolean;
+}
+
+export interface TrustedBackendStartDependencies {
+  isWorkspaceTrusted: () => boolean;
+  startBackend: (interactive: boolean) => Promise<BackendStartResult>;
+  postStart: PostBackendStartDependencies;
+}
+
+export interface BackendRecoveryDependencies {
+  notifyServerDefinitionsChanged: () => void;
+  refreshDiscoverySnapshot: () => unknown;
+  initKb: () => Promise<unknown>;
+  reconnectSync?: () => void;
+  hasMaterializedWorkspaceAsync: () => Promise<boolean>;
+  materializeWorkspace: () => Promise<unknown>;
+  setWorkspaceHydrating: (hydrating: boolean) => void;
+  refreshTree: () => void;
+  clearDirCache: () => void;
+  refreshCodeLens?: () => void;
+  refreshTests?: () => unknown;
+  setKbReadyContext?: (ready: boolean) => PromiseLike<unknown>;
+  setStatusBarMessage?: (text: string, hideAfterTimeout: number) => unknown;
+  isTestMode?: boolean;
+}
+
+export async function finalizeStartedBackend(
+  reason: string,
+  deps: PostBackendStartDependencies,
+): Promise<boolean> {
+  deps.notifyServerDefinitionsChanged();
+  if (deps.isTestMode ?? IS_TEST_MODE) {
+    Logger.info("[Nexus IDE] Test mode: skipping live MCP discovery snapshot.");
+    return false;
+  }
+
+  Logger.info(
+    `[Nexus IDE] Backend started successfully (${reason}). Refreshing MCP discovery snapshot...`,
+  );
+  void deps.refreshDiscoverySnapshot();
+
+  try {
+    await deps.bootstrapKb({
+      reason,
+      skipBackendStart: true,
+    });
+    const setContext =
+      deps.setKbReadyContext ??
+      ((ready: boolean) =>
+        vscode.commands.executeCommand("setContext", CONTEXT_KB_READY, ready));
+    await setContext(true);
+    return true;
+  } catch (kbError) {
+    Logger.error(`[Nexus IDE] KB init failed (${reason}): ${kbError}`);
+    return false;
+  }
+}
+
+export async function runTrustedBackendStart(
+  reason: string,
+  deps: TrustedBackendStartDependencies,
+): Promise<boolean> {
+  if (!deps.isWorkspaceTrusted()) {
+    Logger.info(
+      `[Nexus IDE] Workspace trust is required before starting the backend (${reason}).`,
+    );
+    return false;
+  }
+
+  const startResult = await deps.startBackend(true);
+  if (!startResult.ok) {
+    Logger.warn(
+      `[Nexus IDE] Backend startup was skipped or aborted (${reason}, ${startResult.reason}): ${startResult.message}`,
+    );
+    return false;
+  }
+
+  return finalizeStartedBackend(reason, deps.postStart);
+}
+
+export async function handleBackendRecovered(
+  deps: BackendRecoveryDependencies,
+): Promise<boolean> {
+  Logger.info("[Nexus IDE] Backend recovered. Re-materializing workspace...");
+  deps.notifyServerDefinitionsChanged();
+  if (!(deps.isTestMode ?? IS_TEST_MODE)) {
+    void deps.refreshDiscoverySnapshot();
+  }
+  try {
+    await deps.initKb();
+    deps.reconnectSync?.();
+    if (!(await deps.hasMaterializedWorkspaceAsync())) {
+      deps.setWorkspaceHydrating(true);
+      await deps.materializeWorkspace();
+      deps.setWorkspaceHydrating(false);
+    }
+    deps.refreshTree();
+    deps.clearDirCache();
+    deps.refreshCodeLens?.();
+    void deps.refreshTests?.();
+    const setContext =
+      deps.setKbReadyContext ??
+      ((ready: boolean) =>
+        vscode.commands.executeCommand("setContext", CONTEXT_KB_READY, ready));
+    await setContext(true);
+    const setStatus =
+      deps.setStatusBarMessage ??
+      ((text: string, timeout: number) =>
+        vscode.window.setStatusBarMessage(text, timeout));
+    setStatus("$(check) GeneXus: Workspace recovered", DEFAULT_STATUS_BAR_TIMEOUT);
+    return true;
+  } catch (e) {
+    deps.setWorkspaceHydrating(false);
+    Logger.error(`[Nexus IDE] Re-materialization after recovery failed: ${e}`);
+    return false;
+  }
+}
 
 async function bootstrapKbExplorer(
   context: vscode.ExtensionContext,
@@ -925,52 +1048,42 @@ function initializeExtension(
 
   // Recovery callback: re-materialize workspace when backend restarts
   backendManager.onRecovered = async () => {
-    Logger.info("[Nexus IDE] Backend recovered. Re-materializing workspace...");
-    discoveryManager.notifyServerDefinitionsChanged();
-    if (!IS_TEST_MODE) {
-      void discoveryManager.refreshDiscoverySnapshot();
-    }
-    try {
-      await provider.initKb();
-      activeSyncManager?.reconnect();
-      if (!(await shadowService.hasMaterializedWorkspaceAsync())) {
-        provider.isWorkspaceHydrating = true;
-        await shadowService.materializeWorkspace(provider);
-        provider.isWorkspaceHydrating = false;
-      }
-      treeProvider.refresh();
-      provider.clearDirCache();
-      activeCodeLensProvider?.refresh();
-      void testController.refresh();
-      vscode.window.setStatusBarMessage(
-        "$(check) GeneXus: Workspace recovered",
-        DEFAULT_STATUS_BAR_TIMEOUT,
-      );
-    } catch (e) {
-      provider.isWorkspaceHydrating = false;
-      Logger.error(`[Nexus IDE] Re-materialization after recovery failed: ${e}`);
-    }
+    await handleBackendRecovered({
+      notifyServerDefinitionsChanged: () =>
+        discoveryManager.notifyServerDefinitionsChanged(),
+      refreshDiscoverySnapshot: () =>
+        discoveryManager.refreshDiscoverySnapshot(),
+      initKb: () => provider.initKb(),
+      reconnectSync: () => activeSyncManager?.reconnect(),
+      hasMaterializedWorkspaceAsync: () =>
+        shadowService.hasMaterializedWorkspaceAsync(),
+      materializeWorkspace: () => shadowService.materializeWorkspace(provider),
+      setWorkspaceHydrating: (hydrating) => {
+        provider.isWorkspaceHydrating = hydrating;
+      },
+      refreshTree: () => treeProvider.refresh(),
+      clearDirCache: () => provider.clearDirCache(),
+      refreshCodeLens: () => activeCodeLensProvider?.refresh(),
+      refreshTests: () => testController.refresh(),
+    });
+  };
+
+  const postStartDeps: PostBackendStartDependencies = {
+    notifyServerDefinitionsChanged: () =>
+      discoveryManager.notifyServerDefinitionsChanged(),
+    refreshDiscoverySnapshot: () =>
+      discoveryManager.refreshDiscoverySnapshot(),
+    bootstrapKb: (options) =>
+      bootstrapKbExplorer(context, provider, shadowService, treeProvider, options),
   };
 
   // Start Backend and register discovery tools
   const startTrustedBackend = async (reason: string): Promise<void> => {
-    if (!BackendManager.isWorkspaceTrusted()) {
-      Logger.info(`[Nexus IDE] Workspace trust is required before starting the backend (${reason}).`);
-      return;
-    }
-
-    const startResult = await backendManager.start(provider, true);
-    if (!startResult.ok) {
-      Logger.warn(
-        `[Nexus IDE] Backend startup was skipped or aborted (${reason}, ${startResult.reason}): ${startResult.message}`,
-      );
-      return;
-    }
-
-    discoveryManager.notifyServerDefinitionsChanged();
-    if (!IS_TEST_MODE) {
-      void discoveryManager.refreshDiscoverySnapshot();
-    }
+    await runTrustedBackendStart(reason, {
+      isWorkspaceTrusted: () => BackendManager.isWorkspaceTrusted(),
+      startBackend: (interactive) => backendManager.start(provider, interactive),
+      postStart: postStartDeps,
+    });
   };
 
   if (!BackendManager.isWorkspaceTrusted()) {
@@ -990,25 +1103,7 @@ function initializeExtension(
         );
         return;
       }
-      discoveryManager.notifyServerDefinitionsChanged();
-      if (IS_TEST_MODE) {
-        Logger.info("[Nexus IDE] Test mode: skipping live MCP discovery snapshot.");
-        return;
-      }
-      Logger.info(
-        "[Nexus IDE] Backend started successfully. Refreshing MCP discovery snapshot...",
-      );
-      void discoveryManager.refreshDiscoverySnapshot();
-
-      try {
-        await bootstrapKbExplorer(context, provider, shadowService, treeProvider, {
-          reason: "startup",
-          skipBackendStart: true,
-        });
-        await vscode.commands.executeCommand("setContext", CONTEXT_KB_READY, true);
-      } catch (kbError) {
-        Logger.error(`[Nexus IDE] KB init failed: ${kbError}`);
-      }
+      await finalizeStartedBackend("startup", postStartDeps);
     })
     .catch((e) => Logger.error(`[Nexus IDE] Backend start failed: ${e}`));
 

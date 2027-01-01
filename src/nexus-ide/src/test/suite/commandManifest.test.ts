@@ -454,6 +454,41 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
       explorerWelcome!.contents.includes("nexus-ide.gettingStarted"),
       "viewsWelcome must link to the Getting Started walkthrough",
     );
+
+    const connectMcpMd = fs.readFileSync(
+      path.resolve(extensionRoot, "resources", "walkthroughs", "connect-mcp.md"),
+      "utf8",
+    );
+    assert.strictEqual(
+      /\*\*GeneXus Build\*\*|output channel/i.test(connectMcpMd),
+      false,
+      "connect-mcp.md must not reference the removed 'GeneXus Build' output channel",
+    );
+    assert.ok(
+      connectMcpMd.includes("VS Code Task terminal"),
+      "connect-mcp.md must mention the VS Code Task terminal",
+    );
+    assert.ok(
+      connectMcpMd.includes("Problems"),
+      "connect-mcp.md must mention the Problems panel",
+    );
+
+    const openKbMd = fs.readFileSync(
+      path.resolve(extensionRoot, "resources", "walkthroughs", "open-kb.md"),
+      "utf8",
+    );
+    assert.ok(
+      openKbMd.includes("genexus.kbPath") &&
+        /unset/i.test(openKbMd) &&
+        /already configured/i.test(openKbMd),
+      "open-kb.md must explain Open KB behavior for both unset and configured genexus.kbPath",
+    );
+    assert.ok(
+      step2.description.includes("genexus.kbPath") &&
+        /unset/i.test(step2.description) &&
+        /configured/i.test(step2.description),
+      "openKb walkthrough step description must clarify unset vs configured genexus.kbPath behavior",
+    );
   });
 
   test("CommandManager, extension, and SyncManager contain no mixed Portuguese UI copy", () => {
