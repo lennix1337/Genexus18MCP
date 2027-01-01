@@ -47,6 +47,7 @@ namespace GxMcp.Worker.Tests
 
             Assert.NotEqual(0, result.ExitCode);
             Assert.False(result.Ready);
+            Assert.Contains("[GXPublic] Auto-opening on SdkWorker (STA):", result.Output);
             Assert.Contains("Main FATAL: System.InvalidOperationException", result.Output);
             Assert.Contains("GXMCP_GXPUBLIC_", result.Output);
             Assert.DoesNotContain("notifications/worker/sdk_ready", result.Output);

@@ -497,31 +497,45 @@ namespace GxMcp.Worker
                         binding.ValidateEnvironment(Environment.GetEnvironmentVariable("GX_KB_PATH"));
                 }
 
+                bool isComDriver = GxMcp.Worker.Compatibility.DynamicSdkBridge.IsComDriver;
+                if (isComDriver)
+                {
+                    // GXPublic must open on the same STA that dispatches list/query, not Main's STA.
+                    StartSdkWorker();
+                    if (!_uiReady.WaitOne(10000))
+                        throw new InvalidOperationException("The SDK STA bridge did not start for GXPublic.");
+                }
+
                 if (!string.IsNullOrEmpty(kbPath))
                 {
-                    try {
-                        Logger.Info($"Worker auto-opening KB: {kbPath}");
-                        if (GxMcp.Worker.Compatibility.DynamicSdkBridge.IsComDriver)
+                    if (isComDriver)
+                    {
+                        SdkExecutor.InvokeAsync(() =>
                         {
+                            var thread = Thread.CurrentThread;
+                            Logger.Info($"[GXPublic] Auto-opening on {thread.Name} ({thread.GetApartmentState()}): {kbPath}");
                             if (!GxMcp.Worker.Drivers.ComGxPublicDriver.Instance.OpenKB(kbPath, out string openError))
                             {
                                 _dispatcher.GetKbService().RecordOpenOutcome(kbPath, openError);
                                 throw new InvalidOperationException($"Worker failed to open KB via GXPublic COM: {openError}");
                             }
-                            else
-                            {
-                                _dispatcher.MarkLegacyMetadataIndexReady();
-                                Logger.Info($"Worker connected KB via GXPublic COM successfully: {kbPath}");
-                            }
-                        }
-                        else
+                            _dispatcher.MarkLegacyMetadataIndexReady();
+                            Logger.Info($"Worker connected KB via GXPublic COM successfully: {kbPath}");
+                            return true;
+                        }).GetAwaiter().GetResult();
+                    }
+                    else
+                    {
+                        try
                         {
+                            Logger.Info($"Worker auto-opening KB: {kbPath}");
                             _dispatcher.GetKbService().OpenKB(kbPath);
                         }
-                    } catch (Exception ex) {
-                        if (GxMcp.Worker.Compatibility.DynamicSdkBridge.IsComDriver) throw;
-                        ExceptionRoot.Log("Worker failed to auto-open KB", ex);
-                        _dispatcher.GetKbService().RecordOpenFailure(kbPath, "KbOpenFailed", ExceptionRoot.Message(ex));
+                        catch (Exception ex)
+                        {
+                            ExceptionRoot.Log("Worker failed to auto-open KB", ex);
+                            _dispatcher.GetKbService().RecordOpenFailure(kbPath, "KbOpenFailed", ExceptionRoot.Message(ex));
+                        }
                     }
                 }
 
@@ -617,34 +631,11 @@ namespace GxMcp.Worker
                 }) { IsBackground = true, Name = "HeartbeatReader" };
                 readerThread.Start();
 
-                                // DEDICATED SDK WORKER THREAD (STA with WinForms Bridge)
-                var sdkWorker = new Thread(() => {
-                    Volatile.Write(ref _sdkWorkerThreadId, Thread.CurrentThread.ManagedThreadId);
-                    Logger.Info("SDK Worker Thread started (WinForms Bridge enabled).");
-                    _bridgeForm = new Form { 
-                        ShowInTaskbar = false, 
-                        WindowState = FormWindowState.Minimized,
-                        Visible = false 
-                    };
-                    
-                    // Safety fallback at 1Hz: EnqueueSdkCommand and SdkExecutor already
-                    // wake the UI thread immediately via _bridgeForm.BeginInvoke(DrainSdkCommands).
-                    var pollTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-                    pollTimer.Tick += (s, e) => DrainSdkCommands();
-                    
-                    _bridgeForm.Load += (s, e) => {
-                        pollTimer.Start();
-                        _uiReady.Set();
-                        DrainSdkCommands();
-                        Logger.Debug("WinForms Bridge Ready.");
-                    };
-                    
-                    Application.Run(_bridgeForm);
-                }) { IsBackground = true, Name = "SdkWorker", Priority = ThreadPriority.AboveNormal };
-                sdkWorker.SetApartmentState(ApartmentState.STA);
-                sdkWorker.Start();
-                
-                _uiReady.WaitOne(10000); // Wait for the bridge to come online
+                if (!isComDriver)
+                {
+                    StartSdkWorker();
+                    _uiReady.WaitOne(10000); // Wait for the bridge to come online
+                }
 
                 // DEDICATED STA BACKGROUND TASK THREAD
                 var backgroundWorker = new Thread(() => {
@@ -714,6 +705,7 @@ namespace GxMcp.Worker
                 {
                     Thread.Sleep(50);
                 }
+                if (isComDriver) CloseGxPublicKb();
                 Logger.Info("Worker shutting down safely.");
                 _mtaExecutor?.Dispose();
                 SdkActionQueue.CompleteAdding();
@@ -732,6 +724,57 @@ namespace GxMcp.Worker
                 }
                 catch { }
                 Environment.ExitCode = 1;
+            }
+        }
+
+        private static void StartSdkWorker()
+        {
+            var sdkWorker = new Thread(() =>
+            {
+                Volatile.Write(ref _sdkWorkerThreadId, Thread.CurrentThread.ManagedThreadId);
+                Logger.Info("SDK Worker Thread started (WinForms Bridge enabled).");
+                _bridgeForm = new Form
+                {
+                    ShowInTaskbar = false,
+                    WindowState = FormWindowState.Minimized,
+                    Visible = false
+                };
+
+                // Safety fallback at 1Hz: EnqueueSdkCommand and SdkExecutor already
+                // wake the UI thread immediately via _bridgeForm.BeginInvoke(DrainSdkCommands).
+                var pollTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+                pollTimer.Tick += (s, e) => DrainSdkCommands();
+
+                _bridgeForm.Load += (s, e) =>
+                {
+                    pollTimer.Start();
+                    _uiReady.Set();
+                    DrainSdkCommands();
+                    Logger.Debug("WinForms Bridge Ready.");
+                };
+
+                Application.Run(_bridgeForm);
+            }) { IsBackground = true, Name = "SdkWorker", Priority = ThreadPriority.AboveNormal };
+            sdkWorker.SetApartmentState(ApartmentState.STA);
+            sdkWorker.Start();
+        }
+
+        // Best effort: a read stuck on the SDK STA must not hold soft reload or shutdown.
+        private static void CloseGxPublicKb()
+        {
+            try
+            {
+                var close = SdkExecutor.InvokeAsync(() =>
+                {
+                    GxMcp.Worker.Drivers.ComGxPublicDriver.Instance.CloseKB();
+                    return true;
+                });
+                if (!close.Wait(TimeSpan.FromSeconds(5)))
+                    Logger.Error("[GXPublic] KB close skipped: the SDK STA stayed busy for 5 s.");
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("[GXPublic] KB close failed: " + ExceptionRoot.Message(ex));
             }
         }
 
@@ -996,14 +1039,18 @@ namespace GxMcp.Worker
                             " pendingSdk=" + SdkCommandQueue.Count + " pendingBg=" + BackgroundQueue.Count +
                             " elapsedMs=" + sw.ElapsedMilliseconds);
 
-                // Close KB best-effort. KbService has no explicit Close — releasing the dynamic
-                // reference is the closest we have; the SDK disposes on AppDomain unload.
+                // Close GXPublic on its owner, without asking KbService to open a native KB.
                 try
                 {
-                    var kb = _dispatcher?.GetKbService()?.GetKB();
-                    if (kb != null)
+                    if (GxMcp.Worker.Compatibility.DynamicSdkBridge.IsComDriver)
+                        CloseGxPublicKb();
+                    else
                     {
-                        try { kb.Close(); } catch (Exception closeEx) { Logger.Error("[SoftReload] kb.Close() threw: " + closeEx.Message); }
+                        var kb = _dispatcher?.GetKbService()?.GetKB();
+                        if (kb != null)
+                        {
+                            try { kb.Close(); } catch (Exception closeEx) { Logger.Error("[SoftReload] kb.Close() threw: " + closeEx.Message); }
+                        }
                     }
                 }
                 catch (Exception kbEx) { Logger.Error("[SoftReload] KB close best-effort failed: " + kbEx.Message); }
