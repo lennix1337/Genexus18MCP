@@ -286,40 +286,6 @@ namespace GxMcp.Gateway
                 .Aggregate(new JArray(), (array, item) => { array.Add(item); return array; });
         }
 
-        internal void ResetLifecycleQueueForTest()
-        {
-            List<JobEntry> queuedJobs;
-            lock (_lifecycleQueueLock)
-            {
-                queuedJobs = _lifecycleQueues.Values
-                    .SelectMany(queue => queue)
-                    .Select(id => _jobs.TryGetValue(id, out var job) ? job : null)
-                    .Where(job => job != null)
-                    .Cast<JobEntry>()
-                    .Distinct()
-                    .ToList();
-                foreach (var signal in _lifecycleAdmissionSignals.Values)
-                {
-                    try { signal.TrySetResult(false); } catch { }
-                }
-                _lifecycleAdmissionSignals.Clear();
-                _lifecycleQueues.Clear();
-            }
-
-            foreach (var job in queuedJobs)
-            {
-                lock (job.SyncRoot)
-                {
-                    if (!string.Equals(job.Status, "queued", StringComparison.OrdinalIgnoreCase)) continue;
-                    job.Status = "cancelled";
-                    job.CompletedAt = DateTime.UtcNow;
-                    job.LastUpdatedAt = job.CompletedAt.Value;
-                    job.Summary = "Lifecycle queue reset";
-                }
-                DisposeCts(job.Id);
-            }
-        }
-
         /// <summary>
         /// The running jobs of a Worker scope that already hold a Worker task id: the only
         /// ones whose real state can be asked of the Worker before admitting a new one (#418).
