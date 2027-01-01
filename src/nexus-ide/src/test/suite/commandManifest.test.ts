@@ -130,6 +130,21 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
       undefined,
       "nexus-ide.syncWithKb must remain discoverable in the Command Palette",
     );
+
+    const runReorg = manifest.contributes.commands.find(
+      (entry) => entry.command === "nexus-ide.runReorg",
+    );
+    assert.ok(runReorg, "expected nexus-ide.runReorg in contributes.commands");
+    assert.strictEqual(runReorg!.category, "GeneXus");
+    assert.strictEqual(runReorg!.title, "Run Reorg");
+    const runReorgHiddenRule = (manifest.contributes.menus.commandPalette ?? []).find(
+      (rule) => rule.command === "nexus-ide.runReorg" && rule.when === "false",
+    );
+    assert.strictEqual(
+      runReorgHiddenRule,
+      undefined,
+      "nexus-ide.runReorg must remain discoverable in the Command Palette",
+    );
   });
 
   test("all switchPart commands are hidden from Command Palette while preserved in editor/title", () => {
