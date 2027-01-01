@@ -44,6 +44,7 @@ interface ManifestViewWelcome {
 
 interface PackageManifest {
   contributes: {
+    views?: Record<string, Array<{ id: string; name: string; icon?: string }>>;
     commands: ManifestCommand[];
     viewsWelcome?: ManifestViewWelcome[];
     walkthroughs?: ManifestWalkthrough[];
@@ -82,6 +83,7 @@ interface PackageManifest {
       "editor/context"?: ManifestMenuItem[];
       "editor/title/context"?: ManifestMenuItem[];
       "view/item/context"?: ManifestMenuItem[];
+      "view/title"?: ManifestMenuItem[];
     };
   };
 }
@@ -214,6 +216,7 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
 
     for (const requiredId of [
       "nexus-ide.buildKb",
+      "nexus-ide.searchKbSource",
       "nexus-ide.runTest",
       "nexus-ide.runLinter",
       "nexus-ide.extractProcedure",
@@ -500,5 +503,64 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
         );
       }
     }
+  });
+
+  test("KB Source Search view, welcome content, commands, and view/title actions are properly contributed", () => {
+    const manifest = loadPackageManifest();
+    const genexusViews = manifest.contributes.views?.genexus ?? [];
+    const searchView = genexusViews.find((v) => v.id === "genexusSourceSearch");
+    assert.ok(searchView, "expected genexusSourceSearch view under contributes.views.genexus");
+    assert.strictEqual(searchView!.name, "KB Source Search");
+
+    const searchWelcome = manifest.contributes.viewsWelcome?.find(
+      (w) => w.view === "genexusSourceSearch",
+    );
+    assert.ok(searchWelcome, "expected viewsWelcome entry for genexusSourceSearch");
+    assert.ok(
+      searchWelcome!.contents.includes("command:nexus-ide.searchKbSource"),
+      "genexusSourceSearch viewsWelcome must link to nexus-ide.searchKbSource",
+    );
+
+    const declaredById = new Map(
+      manifest.contributes.commands.map((entry) => [entry.command, entry]),
+    );
+    for (const cmdId of [
+      "nexus-ide.searchKbSource",
+      "nexus-ide.searchKbSource.toggleCaseSensitive",
+      "nexus-ide.searchKbSource.selectScope",
+      "nexus-ide.searchKbSource.selectTypeFilter",
+      "nexus-ide.searchKbSource.cancel",
+      "nexus-ide.searchKbSource.clear",
+    ]) {
+      const decl = declaredById.get(cmdId);
+      assert.ok(decl, `expected '${cmdId}' in contributes.commands`);
+      assert.strictEqual(decl!.category, "GeneXus");
+    }
+
+    const viewTitleMenus = manifest.contributes.menus["view/title"] ?? [];
+    assert.ok(
+      viewTitleMenus.some(
+        (rule) =>
+          rule.command === "nexus-ide.searchKbSource" &&
+          rule.when === "view == genexusExplorer",
+      ),
+      "expected nexus-ide.searchKbSource in KB Explorer view/title",
+    );
+    assert.ok(
+      viewTitleMenus.some(
+        (rule) =>
+          rule.command === "nexus-ide.searchKbSource" &&
+          rule.when === "view == genexusSourceSearch",
+      ),
+      "expected nexus-ide.searchKbSource in KB Source Search view/title",
+    );
+    assert.ok(
+      viewTitleMenus.some(
+        (rule) =>
+          rule.command === "nexus-ide.searchKbSource.cancel" &&
+          rule.when === "view == genexusSourceSearch && genexus.sourceSearchRunning",
+      ),
+      "expected cancel button gated on genexus.sourceSearchRunning",
+    );
   });
 });

@@ -83,6 +83,11 @@
           "icon": "$(file-submodule)"
         },
         {
+          "id": "genexusSourceSearch",
+          "name": "KB Source Search",
+          "icon": "$(search)"
+        },
+        {
           "id": "genexusActions",
           "name": "Action Center",
           "icon": "$(rocket)"
@@ -93,6 +98,10 @@
       {
         "view": "genexusExplorer",
         "contents": "Welcome to Nexus IDE for GeneXus. To start, please open your Knowledge Base.\n[Open KB](command:nexus-ide.openKb)\nNew to Nexus IDE? Follow the [Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22lennix1337.nexus-ide%23nexus-ide.gettingStarted%22)."
+      },
+      {
+        "view": "genexusSourceSearch",
+        "contents": "Search across all Knowledge Base source code (including unopened objects) via MCP.\n[Search KB Source](command:nexus-ide.searchKbSource)"
       }
     ],
     "walkthroughs": [
@@ -352,6 +361,42 @@
         "command": "nexus-ide.indexKb",
         "title": "Index KB",
         "category": "GeneXus"
+      },
+      {
+        "command": "nexus-ide.searchKbSource",
+        "title": "Search KB Source",
+        "category": "GeneXus",
+        "icon": "$(search)"
+      },
+      {
+        "command": "nexus-ide.searchKbSource.toggleCaseSensitive",
+        "title": "Toggle Match Case (KB Source Search)",
+        "category": "GeneXus",
+        "icon": "$(case-sensitive)"
+      },
+      {
+        "command": "nexus-ide.searchKbSource.selectScope",
+        "title": "Filter Part Scope (KB Source Search)",
+        "category": "GeneXus",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "nexus-ide.searchKbSource.selectTypeFilter",
+        "title": "Filter Object Type (KB Source Search)",
+        "category": "GeneXus",
+        "icon": "$(symbol-class)"
+      },
+      {
+        "command": "nexus-ide.searchKbSource.cancel",
+        "title": "Cancel KB Source Search",
+        "category": "GeneXus",
+        "icon": "$(stop-circle)"
+      },
+      {
+        "command": "nexus-ide.searchKbSource.clear",
+        "title": "Clear KB Source Search Results",
+        "category": "GeneXus",
+        "icon": "$(clear-all)"
       },
       {
         "command": "nexus-ide.newObject",
@@ -742,14 +787,49 @@
       ],
       "view/title": [
         {
+          "command": "nexus-ide.searchKbSource",
+          "when": "view == genexusExplorer",
+          "group": "navigation@1"
+        },
+        {
           "command": "nexus-ide.openKb",
           "when": "view == genexusExplorer",
-          "group": "navigation"
+          "group": "navigation@2"
         },
         {
           "command": "nexus-ide.refreshTree",
           "when": "view == genexusExplorer",
-          "group": "navigation"
+          "group": "navigation@3"
+        },
+        {
+          "command": "nexus-ide.searchKbSource",
+          "when": "view == genexusSourceSearch",
+          "group": "navigation@1"
+        },
+        {
+          "command": "nexus-ide.searchKbSource.toggleCaseSensitive",
+          "when": "view == genexusSourceSearch",
+          "group": "navigation@2"
+        },
+        {
+          "command": "nexus-ide.searchKbSource.selectScope",
+          "when": "view == genexusSourceSearch",
+          "group": "navigation@3"
+        },
+        {
+          "command": "nexus-ide.searchKbSource.selectTypeFilter",
+          "when": "view == genexusSourceSearch",
+          "group": "navigation@4"
+        },
+        {
+          "command": "nexus-ide.searchKbSource.cancel",
+          "when": "view == genexusSourceSearch && genexus.sourceSearchRunning",
+          "group": "navigation@5"
+        },
+        {
+          "command": "nexus-ide.searchKbSource.clear",
+          "when": "view == genexusSourceSearch",
+          "group": "navigation@6"
         }
       ],
       "editor/title": [
