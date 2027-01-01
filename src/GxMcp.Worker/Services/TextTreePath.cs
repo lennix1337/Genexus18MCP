@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Worker.Services
 {
@@ -10,26 +9,6 @@ namespace GxMcp.Worker.Services
         internal static string NormalizePath(string value)
         {
             return (value ?? string.Empty).Trim().Replace('\\', '/').Trim('/');
-        }
-
-        internal static bool TryReadNonNegativeOption(JObject args, string name, out int value, out string error)
-        {
-            value = 0;
-            error = null;
-            JToken token = args?[name];
-            if (token == null || token.Type == JTokenType.Null) return true;
-            try { value = token.ToObject<int>(); }
-            catch
-            {
-                error = name + " must be an integer greater than or equal to zero.";
-                return false;
-            }
-            if (value < 0)
-            {
-                error = name + " must be greater than or equal to zero.";
-                return false;
-            }
-            return true;
         }
 
         internal static string BuildObjectTextFileName(int ordinal, string type, string name)

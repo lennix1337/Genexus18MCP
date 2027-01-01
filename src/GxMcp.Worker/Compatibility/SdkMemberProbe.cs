@@ -99,12 +99,5 @@ namespace GxMcp.Worker.Compatibility
                 return null;
             }
         }
-
-        /// <summary>
-        /// Resolves a single no-argument SDK member using the hierarchy-safe
-        /// instance flags.
-        /// </summary>
-        internal static MethodInfo ResolveNoArgs(Type type, string name)
-            => Resolve(type, name, Instance, Type.EmptyTypes);
     }
 }
