@@ -3,22 +3,57 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
-import { GxRenameProvider } from "../../renameProvider";
+import {
+  APPLY_RENAME_CONFIRM_LABEL,
+  GxRenameProvider,
+  extractRenamePreview,
+  formatRenamePreviewMessage,
+  normalizeSubroutineNewName,
+  resolveRenameTarget,
+} from "../../renameProvider";
 import { GxFileSystemProvider } from "../../gxFileSystem";
 import { GxShadowService } from "../../gxShadowService";
 
 const NO_TOKEN = {} as vscode.CancellationToken;
 
-// Attribute rename (the reachable path for the default word pattern, which excludes '&')
-// warns the user with a Yes/No prompt about a reorg check. In a headless test run there is
-// no one to click it, so we stub it out for the duration of each test to avoid hanging.
-async function withStubbedReorgPrompt<T>(fn: () => Promise<T>): Promise<T> {
-  const original = vscode.window.showWarningMessage;
-  (vscode.window as any).showWarningMessage = async () => undefined;
+// Attribute rename warns the user with a Yes/No prompt about a reorg check, and all KB
+// renames show a modal dry-run preview confirmation via showInformationMessage. In a
+// headless test run there is no one to click them, so we stub them for the duration of
+// each test to avoid hanging.
+async function withStubbedRenamePrompts<T>(
+  fn: () => Promise<T>,
+  options?: {
+    confirmDryRun?: boolean;
+    onPreview?: (message: string, detail?: string) => void;
+    onReorgWarning?: (message: string) => void;
+  },
+): Promise<T> {
+  const originalWarning = vscode.window.showWarningMessage;
+  const originalInfo = vscode.window.showInformationMessage;
+  const confirmDryRun = options?.confirmDryRun ?? true;
+
+  (vscode.window as any).showWarningMessage = async (message: string) => {
+    options?.onReorgWarning?.(message);
+    return undefined;
+  };
+  (vscode.window as any).showInformationMessage = async (
+    message: string,
+    optsOrItem?: unknown,
+    ...items: unknown[]
+  ) => {
+    const isModal =
+      optsOrItem && typeof optsOrItem === "object" && (optsOrItem as any).modal === true;
+    if (isModal && items.includes(APPLY_RENAME_CONFIRM_LABEL)) {
+      options?.onPreview?.(message, (optsOrItem as any).detail);
+      return confirmDryRun ? APPLY_RENAME_CONFIRM_LABEL : undefined;
+    }
+    return undefined;
+  };
   try {
     return await fn();
   } finally {
-    (vscode.window as any).showWarningMessage = original;
+    (vscode.window as any).showWarningMessage = originalWarning;
+    (vscode.window as any).showInformationMessage = originalInfo;
   }
 }
 
@@ -37,7 +72,18 @@ suite("GxRenameProvider - editor refresh on rename", () => {
     assert.strictEqual(doc.isDirty, false, "precondition: freshly opened file must not be dirty");
 
     const fsProvider = new GxFileSystemProvider();
-    (fsProvider as any).refactor = async () => ({ message: "Renamed OK" });
+    const refactorCalls: any[] = [];
+    (fsProvider as any).refactor = async (args: any) => {
+      refactorCalls.push(args);
+      if (args.dryRun) {
+        return {
+          status: "ok",
+          code: "DryRun",
+          result: { preview: { action: "RenameVariable", objectName: "Total", oldName: "Total", newName: "NewTotal" } },
+        };
+      }
+      return { message: "Renamed OK" };
+    };
 
     let hydrateCalledWith: vscode.Uri | undefined;
     (shadowService as any).hydrateOpenedFile = async (uri: vscode.Uri) => {
@@ -54,11 +100,14 @@ suite("GxRenameProvider - editor refresh on rename", () => {
     const wordStart = doc.getText().indexOf("Total");
     const position = new vscode.Position(0, wordStart + 1);
 
-    const edit = await withStubbedReorgPrompt(() =>
+    const edit = await withStubbedRenamePrompts(() =>
       provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN),
     );
 
     assert.ok(edit, "expected a WorkspaceEdit to be returned on success");
+    assert.strictEqual(refactorCalls.length, 2, "expected dryRun followed by live refactor");
+    assert.strictEqual(refactorCalls[0].dryRun, true);
+    assert.strictEqual(refactorCalls[1].dryRun, false);
     assert.ok(hydrateCalledWith, "expected hydrateOpenedFile to be invoked to refresh the editor");
     assert.strictEqual(hydrateCalledWith!.toString(), doc.uri.toString());
     assert.ok(fireFileChangeCalledWith, "expected fireFileChange to be invoked so VS Code reloads the content");
@@ -92,7 +141,7 @@ suite("GxRenameProvider - editor refresh on rename", () => {
     const wordStart = doc.getText().indexOf("Total");
     const position = new vscode.Position(0, wordStart + 1);
 
-    const edit = await withStubbedReorgPrompt(() =>
+    const edit = await withStubbedRenamePrompts(() =>
       provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN),
     );
 
@@ -115,8 +164,15 @@ suite("GxRenameProvider - editor refresh on rename", () => {
     assert.strictEqual(doc.isDirty, false, "precondition: freshly opened file must not be dirty at entry");
 
     const fsProvider = new GxFileSystemProvider();
-    (fsProvider as any).refactor = async () => {
-      // Simulate a concurrent edit landing while the KB-side rename is in flight.
+    (fsProvider as any).refactor = async (args: any) => {
+      if (args.dryRun) {
+        return {
+          status: "ok",
+          code: "DryRun",
+          result: { preview: { action: "RenameVariable", objectName: "Total", oldName: "Total", newName: "NewTotal" } },
+        };
+      }
+      // Simulate a concurrent edit landing while the live KB-side rename is in flight.
       const dirtyEdit = new vscode.WorkspaceEdit();
       dirtyEdit.insert(doc.uri, new vscode.Position(0, 0), "// dirty\n");
       await vscode.workspace.applyEdit(dirtyEdit);
@@ -135,28 +191,25 @@ suite("GxRenameProvider - editor refresh on rename", () => {
     };
 
     let warnedAboutDirty = false;
-    const originalShowWarning = vscode.window.showWarningMessage;
-    (vscode.window as any).showWarningMessage = async (message: string) => {
-      if (message.includes("unsaved changes")) {
-        warnedAboutDirty = true;
-      }
-      return undefined;
-    };
+    const provider = new GxRenameProvider(fsProvider, shadowService);
+    const wordStart = doc.getText().indexOf("Total");
+    const position = new vscode.Position(0, wordStart + 1);
 
-    try {
-      const provider = new GxRenameProvider(fsProvider, shadowService);
-      const wordStart = doc.getText().indexOf("Total");
-      const position = new vscode.Position(0, wordStart + 1);
+    const edit = await withStubbedRenamePrompts(
+      () => provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN),
+      {
+        onReorgWarning: (message) => {
+          if (message.includes("unsaved changes")) {
+            warnedAboutDirty = true;
+          }
+        },
+      },
+    );
 
-      const edit = await provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN);
-
-      assert.ok(edit, "expected a WorkspaceEdit to still be returned on success");
-      assert.strictEqual(hydrateCalled, false, "hydrateOpenedFile must NOT be invoked for a dirty document");
-      assert.strictEqual(fireFileChangeCalled, false, "fireFileChange must NOT be invoked for a dirty document");
-      assert.ok(warnedAboutDirty, "expected the user to be warned that the dirty document was skipped");
-    } finally {
-      (vscode.window as any).showWarningMessage = originalShowWarning;
-    }
+    assert.ok(edit, "expected a WorkspaceEdit to still be returned on success");
+    assert.strictEqual(hydrateCalled, false, "hydrateOpenedFile must NOT be invoked for a dirty document");
+    assert.strictEqual(fireFileChangeCalled, false, "fireFileChange must NOT be invoked for a dirty document");
+    assert.ok(warnedAboutDirty, "expected the user to be warned that the dirty document was skipped");
   });
 });
 
@@ -171,33 +224,37 @@ suite("GxRenameProvider - pre-rename dirty document guard", () => {
 
     const fsProvider = new GxFileSystemProvider();
     let refactorCalled = false;
-    (fsProvider as any).refactor = async () => {
+    (fsProvider as any).refactor = async (args: any) => {
       refactorCalled = true;
+      if (args.dryRun) {
+        return {
+          status: "ok",
+          code: "DryRun",
+          result: { preview: { action: "RenameVariable", objectName: "Total", oldName: "Total", newName: "NewTotal" } },
+        };
+      }
       return { message: "Renamed OK" };
     };
     (fsProvider as any).fireFileChange = () => {};
     (shadowService as any).hydrateOpenedFile = async () => true;
 
     let warningShown = false;
-    const originalShowWarning = vscode.window.showWarningMessage;
-    (vscode.window as any).showWarningMessage = async () => {
-      warningShown = true;
-      return undefined;
-    };
+    const provider = new GxRenameProvider(fsProvider, shadowService);
+    const wordStart = doc.getText().indexOf("Total");
+    const position = new vscode.Position(0, wordStart + 1);
 
-    try {
-      const provider = new GxRenameProvider(fsProvider, shadowService);
-      const wordStart = doc.getText().indexOf("Total");
-      const position = new vscode.Position(0, wordStart + 1);
+    const edit = await withStubbedRenamePrompts(
+      () => provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN),
+      {
+        onReorgWarning: () => {
+          warningShown = true;
+        },
+      },
+    );
 
-      const edit = await provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN);
-
-      assert.ok(edit, "expected a WorkspaceEdit to be returned on success");
-      assert.strictEqual(refactorCalled, true, "expected refactor to be called for a clean document");
-      assert.strictEqual(warningShown, false, "expected no prompt for a clean document");
-    } finally {
-      (vscode.window as any).showWarningMessage = originalShowWarning;
-    }
+    assert.ok(edit, "expected a WorkspaceEdit to be returned on success");
+    assert.strictEqual(refactorCalled, true, "expected refactor to be called for a clean document");
+    assert.strictEqual(warningShown, false, "expected no dirty-doc prompt for a clean document");
   });
 
   test("dirty document + user cancels: refactor is never called and undefined is returned", async () => {
@@ -221,21 +278,16 @@ suite("GxRenameProvider - pre-rename dirty document guard", () => {
     (fsProvider as any).fireFileChange = () => {};
     (shadowService as any).hydrateOpenedFile = async () => true;
 
-    const originalShowWarning = vscode.window.showWarningMessage;
-    (vscode.window as any).showWarningMessage = async () => undefined; // simulates dismiss/cancel
+    const provider = new GxRenameProvider(fsProvider, shadowService);
+    const wordStart = doc.getText().indexOf("Total");
+    const position = doc.positionAt(wordStart + 1);
 
-    try {
-      const provider = new GxRenameProvider(fsProvider, shadowService);
-      const wordStart = doc.getText().indexOf("Total");
-      const position = doc.positionAt(wordStart + 1);
+    const result = await withStubbedRenamePrompts(() =>
+      provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN),
+    );
 
-      const result = await provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN);
-
-      assert.strictEqual(result, undefined, "expected undefined to be returned when the user cancels");
-      assert.strictEqual(refactorCalled, false, "expected refactor NOT to be called when the user cancels");
-    } finally {
-      (vscode.window as any).showWarningMessage = originalShowWarning;
-    }
+    assert.strictEqual(result, undefined, "expected undefined to be returned when the user cancels");
+    assert.strictEqual(refactorCalled, false, "expected refactor NOT to be called when the user cancels");
   });
 
   test("dirty document + user saves: document.save() is called before refactor, then refactor proceeds", async () => {
@@ -252,15 +304,38 @@ suite("GxRenameProvider - pre-rename dirty document guard", () => {
 
     const fsProvider = new GxFileSystemProvider();
     const callOrder: string[] = [];
-    (fsProvider as any).refactor = async () => {
-      callOrder.push("refactor");
+    (fsProvider as any).refactor = async (args: any) => {
+      callOrder.push(args.dryRun ? "dryRun" : "live");
+      if (args.dryRun) {
+        return {
+          status: "ok",
+          code: "DryRun",
+          result: { preview: { action: "RenameVariable", objectName: "Total", oldName: "Total", newName: "NewTotal" } },
+        };
+      }
       return { message: "Renamed OK" };
     };
     (fsProvider as any).fireFileChange = () => {};
     (shadowService as any).hydrateOpenedFile = async () => true;
 
     const originalShowWarning = vscode.window.showWarningMessage;
+    const originalShowInfo = vscode.window.showInformationMessage;
     (vscode.window as any).showWarningMessage = async () => "Save and Rename";
+    (vscode.window as any).showInformationMessage = async (
+      _message: string,
+      optsOrItem?: unknown,
+      ...items: unknown[]
+    ) => {
+      if (
+        optsOrItem &&
+        typeof optsOrItem === "object" &&
+        (optsOrItem as any).modal === true &&
+        items.includes(APPLY_RENAME_CONFIRM_LABEL)
+      ) {
+        return APPLY_RENAME_CONFIRM_LABEL;
+      }
+      return undefined;
+    };
 
     try {
       const provider = new GxRenameProvider(fsProvider, shadowService);
@@ -271,15 +346,16 @@ suite("GxRenameProvider - pre-rename dirty document guard", () => {
 
       assert.ok(result, "expected a WorkspaceEdit to be returned once the save+rename proceeds");
       assert.strictEqual(doc.isDirty, false, "expected document.save() to have persisted the edit");
-      assert.deepStrictEqual(callOrder, ["refactor"], "expected refactor to be called after the save");
+      assert.deepStrictEqual(callOrder, ["dryRun", "live"], "expected dryRun then live refactor after save");
     } finally {
       (vscode.window as any).showWarningMessage = originalShowWarning;
+      (vscode.window as any).showInformationMessage = originalShowInfo;
     }
   });
 });
 
 suite("GxRenameProvider - routes to the correct server action based on token kind", () => {
-  test("renaming a variable ('&Total') sends action: 'RenameVariable' to the server", async () => {
+  test("renaming a variable ('&Total') sends action: 'RenameVariable' with dryRun first", async () => {
     // VS Code's default word pattern excludes '&', so the word range only ever covers
     // "Total" — detection must come from the character preceding the range, not the word
     // text itself. This is the exact bug: before the fix, isVariable was always false here.
@@ -293,9 +369,16 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
     (fsProvider as any).fireFileChange = () => {};
     (shadowService as any).hydrateOpenedFile = async () => true;
 
-    let receivedArgs: any;
+    const receivedCalls: any[] = [];
     (fsProvider as any).refactor = async (args: any) => {
-      receivedArgs = args;
+      receivedCalls.push(args);
+      if (args.dryRun) {
+        return {
+          status: "ok",
+          code: "DryRun",
+          result: { preview: { action: "RenameVariable", objectName: "Total", oldName: "Total", newName: "NewTotal" } },
+        };
+      }
       return { message: "Renamed OK" };
     };
 
@@ -303,14 +386,20 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
     const wordStart = doc.getText().indexOf("Total");
     const position = new vscode.Position(0, wordStart + 1);
 
-    await provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN);
+    await withStubbedRenamePrompts(() =>
+      provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN),
+    );
 
-    assert.ok(receivedArgs, "expected provider.refactor to have been called");
-    assert.strictEqual(receivedArgs.action, "RenameVariable");
-    assert.strictEqual(receivedArgs.target, "Total");
+    assert.strictEqual(receivedCalls.length, 2, "expected dryRun and live refactor calls");
+    assert.strictEqual(receivedCalls[0].action, "RenameVariable");
+    assert.strictEqual(receivedCalls[0].target, "Total");
+    assert.strictEqual(receivedCalls[0].dryRun, true);
+    assert.strictEqual(receivedCalls[1].action, "RenameVariable");
+    assert.strictEqual(receivedCalls[1].target, "Total");
+    assert.strictEqual(receivedCalls[1].dryRun, false);
   });
 
-  test("renaming a non-variable token (e.g. an attribute) sends action: 'RenameAttribute' to the server", async () => {
+  test("renaming an Attribute resolves via queryObjects, sends RenameAttribute with dryRun first, and offers Reorg prompt", async () => {
     const shadowRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-rename-route-attr-"));
     const shadowService = new GxShadowService("http://127.0.0.1:1", shadowRoot);
     const filePath = path.join(shadowRoot, "AttributeBlue.gx");
@@ -320,24 +409,322 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
     const fsProvider = new GxFileSystemProvider();
     (fsProvider as any).fireFileChange = () => {};
     (shadowService as any).hydrateOpenedFile = async () => true;
+    (fsProvider as any).queryObjects = async () => ({
+      results: [{ name: "AttributeBlue", type: "Attribute" }],
+    });
 
-    let receivedArgs: any;
+    const receivedCalls: any[] = [];
     (fsProvider as any).refactor = async (args: any) => {
-      receivedArgs = args;
+      receivedCalls.push(args);
+      if (args.dryRun) {
+        return {
+          status: "ok",
+          code: "DryRun",
+          result: {
+            preview: {
+              from: "AttributeBlue",
+              to: "AttributeGreen",
+              type: "Attribute",
+              references: [
+                { object: "CustomerTrn", part: "Source", source: "tokenizer", line: 4, column: 2, location: "known" },
+              ],
+              referenceCount: 1,
+            },
+          },
+        };
+      }
       return { message: "Renamed OK" };
     };
 
+    const reorgWarnings: string[] = [];
     const provider = new GxRenameProvider(fsProvider, shadowService);
     const wordStart = doc.getText().indexOf("AttributeBlue");
     const position = new vscode.Position(0, wordStart + 1);
 
-    await withStubbedReorgPrompt(() =>
-      provider.provideRenameEdits(doc, position, "AttributeGreen", NO_TOKEN),
+    await withStubbedRenamePrompts(
+      () => provider.provideRenameEdits(doc, position, "AttributeGreen", NO_TOKEN),
+      {
+        onReorgWarning: (msg) => reorgWarnings.push(msg),
+      },
     );
 
-    assert.ok(receivedArgs, "expected provider.refactor to have been called");
-    assert.strictEqual(receivedArgs.action, "RenameAttribute");
-    assert.strictEqual(receivedArgs.target, "AttributeBlue");
+    assert.strictEqual(receivedCalls.length, 2, "expected dryRun and live refactor calls");
+    assert.strictEqual(receivedCalls[0].action, "RenameAttribute");
+    assert.strictEqual(receivedCalls[0].target, "AttributeBlue");
+    assert.strictEqual(receivedCalls[0].dryRun, true);
+    assert.strictEqual(receivedCalls[1].action, "RenameAttribute");
+    assert.strictEqual(receivedCalls[1].target, "AttributeBlue");
+    assert.strictEqual(receivedCalls[1].dryRun, false);
+    assert.ok(
+      reorgWarnings.some((w) => /Reorg/i.test(w)),
+      "expected Reorg prompt to be shown after Attribute rename",
+    );
+  });
+
+  for (const objectType of ["Procedure", "WebPanel", "Transaction", "SDT"]) {
+    test(`renaming a ${objectType} sends action: 'RenameObject' with type='${objectType}', dryRun first, and NO Reorg prompt`, async () => {
+      const shadowRoot = fs.mkdtempSync(path.join(os.tmpdir(), `nexus-ide-rename-route-${objectType}-`));
+      try {
+        const shadowService = new GxShadowService("http://127.0.0.1:1", shadowRoot);
+        const filePath = path.join(shadowRoot, "CallerProc.gx");
+        fs.writeFileSync(filePath, `Target${objectType}.Call()`);
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+
+        const fsProvider = new GxFileSystemProvider();
+        (fsProvider as any).fireFileChange = () => {};
+        (shadowService as any).hydrateOpenedFile = async () => true;
+        (fsProvider as any).queryObjects = async () => ({
+          status: "ok",
+          result: {
+            results: [
+              { name: `Target${objectType}Extra`, type: "Procedure" },
+              { name: `Target${objectType}`, type: objectType },
+            ],
+          },
+        });
+
+        const receivedCalls: any[] = [];
+        (fsProvider as any).refactor = async (args: any) => {
+          receivedCalls.push(args);
+          if (args.dryRun) {
+            return {
+              status: "ok",
+              code: "DryRun",
+              result: {
+                preview: {
+                  from: `Target${objectType}`,
+                  to: `Renamed${objectType}`,
+                  type: objectType,
+                  references: [
+                    { object: "CallerProc", part: "Source", source: "tokenizer", line: 1, column: 1, location: "known" },
+                  ],
+                  referenceCount: 1,
+                },
+              },
+            };
+          }
+          return { status: "ok", code: "ObjectRenamed", result: { affectedObjects: 1 } };
+        };
+
+        const reorgWarnings: string[] = [];
+        let previewMessage = "";
+        let previewDetail = "";
+        const provider = new GxRenameProvider(fsProvider, shadowService);
+        const position = new vscode.Position(0, 2);
+
+        const edit = await withStubbedRenamePrompts(
+          () => provider.provideRenameEdits(doc, position, `Renamed${objectType}`, NO_TOKEN),
+          {
+            onPreview: (msg, detail) => {
+              previewMessage = msg;
+              previewDetail = detail ?? "";
+            },
+            onReorgWarning: (msg) => reorgWarnings.push(msg),
+          },
+        );
+
+        assert.ok(edit, "expected WorkspaceEdit on RenameObject confirmation");
+        assert.strictEqual(receivedCalls.length, 2);
+        assert.deepStrictEqual(receivedCalls[0], {
+          action: "RenameObject",
+          target: `Target${objectType}`,
+          newName: `Renamed${objectType}`,
+          type: objectType,
+          dryRun: true,
+        });
+        assert.deepStrictEqual(receivedCalls[1], {
+          action: "RenameObject",
+          target: `Target${objectType}`,
+          newName: `Renamed${objectType}`,
+          type: objectType,
+          dryRun: false,
+        });
+        assert.ok(previewMessage.includes(objectType), `expected preview headline to include ${objectType}`);
+        assert.ok(previewDetail.includes("CallerProc"), "expected preview detail to include caller object");
+        assert.ok(previewDetail.includes("line 1, col 1"), "expected preview detail to include line/col");
+        assert.strictEqual(
+          reorgWarnings.some((w) => /Reorg/i.test(w)),
+          false,
+          `Reorg prompt must NOT be shown for ${objectType} rename`,
+        );
+      } finally {
+        fs.rmSync(shadowRoot, { recursive: true, force: true });
+      }
+    });
+  }
+
+  test("prompts with QuickPick when multiple KB object types share the same name and routes to chosen type", async () => {
+    const shadowRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-rename-disambig-"));
+    try {
+      const shadowService = new GxShadowService("http://127.0.0.1:1", shadowRoot);
+      const filePath = path.join(shadowRoot, "Caller.gx");
+      fs.writeFileSync(filePath, "Customer.Call()");
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+
+      const fsProvider = new GxFileSystemProvider();
+      (fsProvider as any).fireFileChange = () => {};
+      (shadowService as any).hydrateOpenedFile = async () => true;
+      (fsProvider as any).queryObjects = async () => ({
+        results: [
+          { name: "Customer", type: "Transaction", description: "Customer Transaction" },
+          { name: "Customer", type: "WebPanel", description: "Customer WebPanel" },
+        ],
+      });
+
+      const receivedCalls: any[] = [];
+      (fsProvider as any).refactor = async (args: any) => {
+        receivedCalls.push(args);
+        if (args.dryRun) {
+          return {
+            status: "ok",
+            code: "DryRun",
+            result: { preview: { from: "Customer", to: "ClientPanel", type: "WebPanel", references: [] } },
+          };
+        }
+        return { status: "ok", code: "ObjectRenamed" };
+      };
+
+      const quickPickLabels: string[] = [];
+      const originalQuickPick = vscode.window.showQuickPick;
+      (vscode.window as any).showQuickPick = async (items: any[]) => {
+        quickPickLabels.push(...items.map((item) => item.label));
+        return items.find((item) => item.label === "WebPanel");
+      };
+
+      try {
+        const provider = new GxRenameProvider(fsProvider, shadowService);
+        const edit = await withStubbedRenamePrompts(() =>
+          provider.provideRenameEdits(doc, new vscode.Position(0, 2), "ClientPanel", NO_TOKEN),
+        );
+
+        assert.ok(edit);
+        assert.deepStrictEqual(quickPickLabels, ["Transaction", "WebPanel"]);
+        assert.strictEqual(receivedCalls.length, 2);
+        assert.strictEqual(receivedCalls[0].action, "RenameObject");
+        assert.strictEqual(receivedCalls[0].type, "WebPanel");
+        assert.strictEqual(receivedCalls[0].dryRun, true);
+        assert.strictEqual(receivedCalls[1].type, "WebPanel");
+        assert.strictEqual(receivedCalls[1].dryRun, false);
+      } finally {
+        (vscode.window as any).showQuickPick = originalQuickPick;
+      }
+    } finally {
+      fs.rmSync(shadowRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("cancelling QuickPick disambiguation aborts before calling dryRun or live refactor", async () => {
+    const shadowRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-rename-disambig-cancel-"));
+    try {
+      const shadowService = new GxShadowService("http://127.0.0.1:1", shadowRoot);
+      const filePath = path.join(shadowRoot, "Caller.gx");
+      fs.writeFileSync(filePath, "Customer.Call()");
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+
+      const fsProvider = new GxFileSystemProvider();
+      (fsProvider as any).queryObjects = async () => ({
+        results: [
+          { name: "Customer", type: "Transaction" },
+          { name: "Customer", type: "WebPanel" },
+        ],
+      });
+
+      let refactorCalled = false;
+      (fsProvider as any).refactor = async () => {
+        refactorCalled = true;
+        return { status: "ok" };
+      };
+
+      const originalQuickPick = vscode.window.showQuickPick;
+      (vscode.window as any).showQuickPick = async () => undefined;
+
+      try {
+        const provider = new GxRenameProvider(fsProvider, shadowService);
+        const edit = await withStubbedRenamePrompts(() =>
+          provider.provideRenameEdits(doc, new vscode.Position(0, 2), "ClientPanel", NO_TOKEN),
+        );
+
+        assert.strictEqual(edit, undefined);
+        assert.strictEqual(refactorCalled, false, "refactor must not be called when QuickPick is cancelled");
+      } finally {
+        (vscode.window as any).showQuickPick = originalQuickPick;
+      }
+    } finally {
+      fs.rmSync(shadowRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("dismissing dry-run preview cancels with zero live mutations and zero editor refreshes", async () => {
+    const shadowRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-rename-dryrun-cancel-"));
+    try {
+      const shadowService = new GxShadowService("http://127.0.0.1:1", shadowRoot);
+      const filePath = path.join(shadowRoot, "Caller.gx");
+      fs.writeFileSync(filePath, "CustomerName = 'Ada'");
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+
+      const fsProvider = new GxFileSystemProvider();
+      (fsProvider as any).queryObjects = async () => ({
+        results: [{ name: "CustomerName", type: "Attribute" }],
+      });
+
+      const receivedCalls: any[] = [];
+      (fsProvider as any).refactor = async (args: any) => {
+        receivedCalls.push(args);
+        return {
+          status: "ok",
+          code: "DryRun",
+          result: {
+            preview: {
+              from: "CustomerName",
+              to: "ClientFullName",
+              type: "Attribute",
+              references: [
+                { object: "CustomerTrn", part: "Source", source: "sdk", location: "unknown" },
+                { object: "InvoiceProc", part: "Source", source: "tokenizer", line: 10, column: 5, location: "known" },
+              ],
+              referenceCount: 2,
+            },
+          },
+        };
+      };
+
+      let hydrateCalled = false;
+      (shadowService as any).hydrateOpenedFile = async () => {
+        hydrateCalled = true;
+        return true;
+      };
+      let fireFileChangeCalled = false;
+      (fsProvider as any).fireFileChange = () => {
+        fireFileChangeCalled = true;
+      };
+
+      let capturedDetail = "";
+      const provider = new GxRenameProvider(fsProvider, shadowService);
+      const edit = await withStubbedRenamePrompts(
+        () => provider.provideRenameEdits(doc, new vscode.Position(0, 2), "ClientFullName", NO_TOKEN),
+        {
+          confirmDryRun: false,
+          onPreview: (_msg, detail) => {
+            capturedDetail = detail ?? "";
+          },
+        },
+      );
+
+      assert.strictEqual(edit, undefined, "expected undefined when user dismisses preview");
+      assert.strictEqual(receivedCalls.length, 1, "expected ONLY the dryRun call and zero live mutations");
+      assert.strictEqual(receivedCalls[0].dryRun, true);
+      assert.strictEqual(hydrateCalled, false);
+      assert.strictEqual(fireFileChangeCalled, false);
+      assert.ok(capturedDetail.includes("Affected objects (2)"), "expected affected object count");
+      assert.ok(capturedDetail.includes("CustomerTrn"), "expected SDK caller object in preview");
+      assert.ok(capturedDetail.includes("InvoiceProc (Source): line 10, col 5"), "expected known line/col in preview");
+      assert.ok(
+        /Warning:.*unknown line locations/i.test(capturedDetail),
+        "expected SDK unknown-location warning in preview detail",
+      );
+    } finally {
+      fs.rmSync(shadowRoot, { recursive: true, force: true });
+    }
   });
 
   test("formats canonical McpResponse.Err with message and hint without [object Object] on rename failure", async () => {
@@ -376,7 +763,7 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
       const wordStart = doc.getText().indexOf("Total");
       const position = new vscode.Position(0, wordStart + 1);
 
-      const edit = await withStubbedReorgPrompt(() =>
+      const edit = await withStubbedRenamePrompts(() =>
         provider.provideRenameEdits(doc, position, "123Bad", NO_TOKEN),
       );
 
@@ -404,22 +791,33 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
       (fsProvider as any).fireFileChange = () => {};
       (shadowService as any).hydrateOpenedFile = async () => true;
 
-      let receivedArgs: any;
+      const receivedCalls: any[] = [];
       (fsProvider as any).refactor = async (args: any) => {
-        receivedArgs = args;
+        receivedCalls.push(args);
+        if (args.dryRun) {
+          return {
+            status: "ok",
+            code: "DryRun",
+            result: { preview: { action: "RenameVariable", objectName: "Total", oldName: "Total", newName: "NewTotal" } },
+          };
+        }
         return { message: "Renamed OK" };
       };
 
       const provider = new GxRenameProvider(fsProvider, shadowService);
       const position = new vscode.Position(0, 0); // cursor directly on '&'
 
-      const edit = await provider.provideRenameEdits(doc, position, "&NewTotal", NO_TOKEN);
+      const edit = await withStubbedRenamePrompts(() =>
+        provider.provideRenameEdits(doc, position, "&NewTotal", NO_TOKEN),
+      );
 
       assert.ok(edit, "expected WorkspaceEdit on valid variable rename");
-      assert.ok(receivedArgs, "expected provider.refactor to be called");
-      assert.strictEqual(receivedArgs.action, "RenameVariable");
-      assert.strictEqual(receivedArgs.target, "Total");
-      assert.strictEqual(receivedArgs.newName, "NewTotal");
+      assert.strictEqual(receivedCalls.length, 2);
+      assert.strictEqual(receivedCalls[0].action, "RenameVariable");
+      assert.strictEqual(receivedCalls[0].target, "Total");
+      assert.strictEqual(receivedCalls[0].newName, "NewTotal");
+      assert.strictEqual(receivedCalls[0].dryRun, true);
+      assert.strictEqual(receivedCalls[1].dryRun, false);
     } finally {
       fs.rmSync(shadowRoot, { recursive: true, force: true });
     }
@@ -455,6 +853,247 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
     assert.strictEqual(keywordResult, undefined);
     assert.strictEqual(commentResult, undefined);
     assert.strictEqual(refactorCalled, false);
+  });
+
+  test("GxFileSystemProvider.refactor forwards dryRun and type to genexus_refactor", async () => {
+    const fsProvider = new GxFileSystemProvider();
+    let calledTool = "";
+    let calledArgs: any;
+    (fsProvider as any).callMcpTool = async (tool: string, args: any) => {
+      calledTool = tool;
+      calledArgs = args;
+      return { status: "ok" };
+    };
+
+    await fsProvider.refactor({
+      action: "RenameObject",
+      target: "OldProc",
+      newName: "NewProc",
+      type: "Procedure",
+      dryRun: true,
+    });
+
+    assert.strictEqual(calledTool, "genexus_refactor");
+    assert.deepStrictEqual(calledArgs, {
+      action: "RenameObject",
+      target: "OldProc",
+      newName: "NewProc",
+      type: "Procedure",
+      dryRun: true,
+    });
+  });
+});
+
+suite("GxRenameProvider - local subroutine rename and Refactor Preview", () => {
+  async function openGxDoc(content: string): Promise<vscode.TextDocument> {
+    return vscode.workspace.openTextDocument({ language: "genexus", content });
+  }
+
+  test("prepareRename accepts quoted and unquoted Sub and Do subroutine names", async () => {
+    const content = [
+      "Do 'CalcTotal'",
+      'Do "CalcTotal"',
+      "Do CalcTotal",
+      "Sub 'CalcTotal'",
+      "    &Total = 1",
+      "EndSub",
+    ].join("\n");
+    const doc = await openGxDoc(content);
+    const provider = new GxRenameProvider(new GxFileSystemProvider());
+
+    const doSingle = provider.prepareRename(doc, new vscode.Position(0, 6), NO_TOKEN);
+    assert.strictEqual(doSingle.placeholder, "CalcTotal");
+    assert.strictEqual(doc.getText(doSingle.range), "CalcTotal");
+
+    const doDouble = provider.prepareRename(doc, new vscode.Position(1, 6), NO_TOKEN);
+    assert.strictEqual(doDouble.placeholder, "CalcTotal");
+    assert.strictEqual(doc.getText(doDouble.range), "CalcTotal");
+
+    const doUnquoted = provider.prepareRename(doc, new vscode.Position(2, 5), NO_TOKEN);
+    assert.strictEqual(doUnquoted.placeholder, "CalcTotal");
+    assert.strictEqual(doc.getText(doUnquoted.range), "CalcTotal");
+
+    const subSingle = provider.prepareRename(doc, new vscode.Position(3, 7), NO_TOKEN);
+    assert.strictEqual(subSingle.placeholder, "CalcTotal");
+    assert.strictEqual(doc.getText(subSingle.range), "CalcTotal");
+
+    const resolved = resolveRenameTarget(doc, new vscode.Position(3, 7));
+    assert.strictEqual(resolved.ok, true);
+    if (resolved.ok) {
+      assert.strictEqual(resolved.kind, "subroutine");
+      assert.strictEqual(resolved.isVariable, false);
+    }
+  });
+
+  test("renaming Sub 'CalcTotal' or Do 'CalcTotal' returns a WorkspaceEdit for all local Sub/Do sites without touching strings/comments or calling MCP", async () => {
+    const content = [
+      "Do 'CalcTotal'",
+      'Do "calctotal"',
+      "Do CalcTotal",
+      "&Msg = 'CalcTotal'",
+      "// Do 'CalcTotal'",
+      "Sub 'CalcTotal'",
+      "    &Total = 1",
+      "EndSub",
+    ].join("\n");
+    const doc = await openGxDoc(content);
+
+    const fsProvider = new GxFileSystemProvider();
+    let mcpCalled = false;
+    (fsProvider as any).refactor = async () => {
+      mcpCalled = true;
+      return { status: "ok" };
+    };
+    (fsProvider as any).queryObjects = async () => {
+      mcpCalled = true;
+      return { results: [] };
+    };
+
+    const provider = new GxRenameProvider(fsProvider);
+    const capturedMetadata: Array<vscode.WorkspaceEditEntryMetadata | undefined> = [];
+    const originalReplace = vscode.WorkspaceEdit.prototype.replace;
+    vscode.WorkspaceEdit.prototype.replace = function (
+      uri: vscode.Uri,
+      range: vscode.Range,
+      newText: string,
+      metadata?: vscode.WorkspaceEditEntryMetadata,
+    ) {
+      capturedMetadata.push(metadata);
+      return originalReplace.call(this, uri, range, newText, metadata);
+    };
+
+    let edit: vscode.WorkspaceEdit | undefined;
+    try {
+      // Simulate user typing quoted `'ComputeTotal'` in F2 input box
+      edit = await provider.provideRenameEdits(
+        doc,
+        new vscode.Position(0, 6),
+        "'ComputeTotal'",
+        NO_TOKEN,
+      );
+    } finally {
+      vscode.WorkspaceEdit.prototype.replace = originalReplace;
+    }
+
+    assert.ok(edit, "expected a populated WorkspaceEdit for local subroutine rename");
+    assert.strictEqual(mcpCalled, false, "local subroutine rename must NOT call MCP");
+
+    const textEdits = edit!.get(doc.uri);
+    assert.strictEqual(textEdits.length, 4, "expected exactly 3 Do calls + 1 Sub declaration");
+    assert.deepStrictEqual(
+      textEdits.map((te) => te.range.start.line),
+      [0, 1, 2, 5],
+    );
+    for (const te of textEdits) {
+      assert.strictEqual(te.newText, "ComputeTotal");
+    }
+
+    // Verify every edit requests VS Code's native Refactor Preview confirmation
+    assert.strictEqual(capturedMetadata.length, 4);
+    for (const meta of capturedMetadata) {
+      assert.strictEqual(meta?.needsConfirmation, true, "expected needsConfirmation: true for Refactor Preview");
+      assert.ok(meta?.label.includes("CalcTotal") && meta?.label.includes("ComputeTotal"));
+    }
+
+    // Apply the resulting TextEdits without confirmation metadata to verify exact output lines
+    const plainEdit = new vscode.WorkspaceEdit();
+    for (const te of textEdits) {
+      plainEdit.replace(doc.uri, te.range, te.newText);
+    }
+    const applied = await vscode.workspace.applyEdit(plainEdit);
+    assert.strictEqual(applied, true);
+    const updatedLines = doc.getText().split(/\r?\n/);
+    assert.strictEqual(updatedLines[0], "Do 'ComputeTotal'");
+    assert.strictEqual(updatedLines[1], 'Do "ComputeTotal"');
+    assert.strictEqual(updatedLines[2], "Do ComputeTotal");
+    assert.strictEqual(updatedLines[3], "&Msg = 'CalcTotal'", "general string literal must remain untouched");
+    assert.strictEqual(updatedLines[4], "// Do 'CalcTotal'", "comment must remain untouched");
+    assert.strictEqual(updatedLines[5], "Sub 'ComputeTotal'");
+  });
+
+  test("rejects Sub/Do keywords, Do Case, Do While, and string literals outside Sub/Do", async () => {
+    const content = [
+      "Sub 'CalcTotal'",
+      "Do Case",
+      "Do While &i < 10",
+      "&Text = 'CalcTotal'",
+      "// Sub 'CalcTotal'",
+    ].join("\n");
+    const doc = await openGxDoc(content);
+    const provider = new GxRenameProvider(new GxFileSystemProvider());
+
+    // Keyword `Sub` itself
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(0, 1), NO_TOKEN),
+      /keyword/i,
+    );
+    // `Case` in `Do Case`
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(1, 4), NO_TOKEN),
+      /keyword/i,
+    );
+    // `While` in `Do While`
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(2, 4), NO_TOKEN),
+      /keyword/i,
+    );
+    // String literal outside Sub/Do
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(3, 11), NO_TOKEN),
+      /comment|string/i,
+    );
+    // Commented Sub
+    assert.throws(
+      () => provider.prepareRename(doc, new vscode.Position(4, 10), NO_TOKEN),
+      /comment|string/i,
+    );
+  });
+
+  test("normalizeSubroutineNewName strips matching quotes and rejects blank input", () => {
+    assert.strictEqual(normalizeSubroutineNewName("'ComputeTotal'"), "ComputeTotal");
+    assert.strictEqual(normalizeSubroutineNewName('"ComputeTotal"'), "ComputeTotal");
+    assert.strictEqual(normalizeSubroutineNewName("  ComputeTotal  "), "ComputeTotal");
+    assert.strictEqual(normalizeSubroutineNewName("''"), undefined);
+    assert.strictEqual(normalizeSubroutineNewName("   "), undefined);
+  });
+
+  test("extractRenamePreview and formatRenamePreviewMessage surface known locations and unknown SDK warnings", () => {
+    const summary = extractRenamePreview(
+      {
+        status: "ok",
+        code: "DryRun",
+        result: {
+          preview: {
+            from: "CalcInvoice",
+            to: "ComputeInvoice",
+            type: "Procedure",
+            references: [
+              { object: "OrderPanel", part: "Source", source: "sdk", location: "unknown" },
+              { object: "BillingProc", part: "Source", source: "tokenizer", line: 42, column: 8, location: "known" },
+            ],
+            referenceCount: 2,
+          },
+        },
+      },
+      {
+        action: "RenameObject",
+        targetKind: "Procedure",
+        oldName: "CalcInvoice",
+        newName: "ComputeInvoice",
+        objectType: "Procedure",
+      },
+    );
+
+    assert.strictEqual(summary.targetKind, "Procedure");
+    assert.deepStrictEqual(summary.affectedObjects, ["OrderPanel", "BillingProc"]);
+    assert.strictEqual(summary.knownLocations.length, 1);
+    assert.deepStrictEqual(summary.unknownLocationObjects, ["OrderPanel"]);
+
+    const formatted = formatRenamePreviewMessage(summary);
+    assert.strictEqual(formatted.message, "Rename Procedure 'CalcInvoice' to 'ComputeInvoice'?");
+    assert.ok(formatted.detail.includes("Affected objects (2)"));
+    assert.ok(formatted.detail.includes("BillingProc (Source): line 42, col 8"));
+    assert.ok(formatted.detail.includes("Warning: 1 SDK caller(s) reported unknown line locations (OrderPanel)"));
   });
 });
 

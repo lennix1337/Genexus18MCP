@@ -1412,6 +1412,8 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
       target?: string;
       newName?: string;
       objectName?: string;
+      type?: string;
+      dryRun?: boolean;
       code?: string;
       procedureName?: string;
     },
