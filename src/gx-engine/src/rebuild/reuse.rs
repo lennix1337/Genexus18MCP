@@ -43,7 +43,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt::Write as _,
     fs,
-    io::Write as _,
     path::{Component, Path, PathBuf},
     sync::{
         OnceLock,
@@ -781,16 +780,7 @@ impl<'a> Session<'a> {
         fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
         let bytes = serde_json::to_vec(manifest).map_err(|error| error.to_string())?;
         let path = dir.join(MANIFEST_FILE);
-        let temp = dir.join(format!("{MANIFEST_FILE}.tmp.{}", std::process::id()));
-        let staged = fs::File::create(&temp).and_then(|mut file| {
-            file.write_all(&bytes)?;
-            file.sync_all()
-        });
-        if let Err(error) = staged.and_then(|()| fs::rename(&temp, &path)) {
-            let _ = fs::remove_file(&temp);
-            return Err(error.to_string());
-        }
-        Ok(())
+        crate::atomic_file::write_bytes(&path, &bytes).map_err(|error| error.to_string())
     }
 
     /// Leaves no record: the next run reuses nothing.

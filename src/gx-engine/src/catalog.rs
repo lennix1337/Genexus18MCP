@@ -8,10 +8,9 @@ mod native;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 
 const FORMAT_VERSION: u32 = 1;
 pub(crate) const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
@@ -24,8 +23,6 @@ const MAX_SOURCE_PARTS: usize = 128;
 pub const MAX_SOURCE_PART_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REFERENCES_PER_OBJECT: usize = 1024;
 const MAX_REFERENCES: usize = 65_536;
-
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Stable, opaque identity independent of an object's mutable name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -599,10 +596,7 @@ impl Catalog {
     pub fn save_snapshot_atomic(&self, path: impl AsRef<Path>) -> Result<(), String> {
         let path = path.as_ref();
         let bytes = self.snapshot_text()?;
-        atomic_write_with(path, bytes.as_bytes(), |file, contents| {
-            file.write_all(contents)
-        })
-        .map_err(|error| {
+        crate::atomic_file::write_bytes(path, bytes.as_bytes()).map_err(|error| {
             format!(
                 "could not atomically save catalog snapshot '{}': {error}",
                 path.display()
@@ -649,10 +643,7 @@ impl Catalog {
     pub fn save_atomic(&self, path: impl AsRef<Path>) -> Result<(), String> {
         let path = path.as_ref();
         let bytes = self.to_json()?;
-        atomic_write_with(path, bytes.as_bytes(), |file, contents| {
-            file.write_all(contents)
-        })
-        .map_err(|error| {
+        crate::atomic_file::write_bytes(path, bytes.as_bytes()).map_err(|error| {
             format!(
                 "could not atomically save catalog '{}': {error}",
                 path.display()
@@ -1014,53 +1005,9 @@ fn read_catalog_text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|error| format!("catalog file is not UTF-8: {error}"))
 }
 
-fn atomic_write_with(
-    path: &Path,
-    contents: &[u8],
-    write_contents: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
-) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let file_name = path.file_name().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "destination has no file name")
-    })?;
-
-    let (temp_path, mut temp_file) = create_temp(parent, file_name)?;
-    let result = (|| {
-        write_contents(&mut temp_file, contents)?;
-        temp_file.sync_all()?;
-        drop(temp_file);
-        fs::rename(&temp_path, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    result
-}
-
-fn create_temp(parent: &Path, file_name: &std::ffi::OsStr) -> io::Result<(PathBuf, File)> {
-    for _ in 0..32 {
-        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let mut temp_name = file_name.to_os_string();
-        temp_name.push(format!(".tmp.{}.{}", std::process::id(), sequence));
-        let path = parent.join(temp_name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate a unique sibling temporary file",
-    ))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::atomic_write_with;
+    use crate::atomic_file::write_with;
     use std::fs;
     use std::io::{self, Write};
     use std::path::PathBuf;
@@ -1084,7 +1031,7 @@ mod tests {
         let target = dir.join("catalog.json");
         fs::write(&target, b"previous valid catalog").expect("seed destination");
 
-        let error = atomic_write_with(&target, b"new catalog", |file, _| {
+        let error = write_with(&target, |file| {
             file.write_all(b"partial temporary data")?;
             Err(io::Error::other("injected write failure"))
         })
