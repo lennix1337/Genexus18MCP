@@ -543,10 +543,11 @@ suite("KB Source Search (genexus_search_source)", () => {
         return vscode.Uri.file(mirrorFile);
       };
 
+      const expectedMirrorFsPath = vscode.Uri.file(mirrorFile).fsPath.toLowerCase();
       let hydratedOnDisk = false;
       const fakeShadowService = {
         isPlaceholder: (fsPath: string) =>
-          fsPath === mirrorFile && !hydratedOnDisk,
+          fsPath.toLowerCase() === expectedMirrorFsPath && !hydratedOnDisk,
         hydrateOpenedFile: async (uri: vscode.Uri) => {
           events.push(`hydrate:${path.basename(uri.fsPath)}`);
           const realLines = Array.from({ length: 30 }, (_, idx) => `// line ${idx + 1}`);
