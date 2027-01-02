@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Artech.Architecture.Common.Objects;
 using GxMcp.Worker.Models;
 using GxMcp.Worker.Services;
@@ -36,6 +37,25 @@ namespace GxMcp.Worker.Helpers
             if (rawEntityKey is string s) return s;
             try { return rawEntityKey.ToString(); }
             catch { return null; }
+        }
+
+        /// <summary>
+        /// Projects each reference to its target key, reading the key inside a per-item guard: a reference
+        /// whose key getter throws is skipped instead of aborting the whole enumeration.
+        /// </summary>
+        internal static IEnumerable<TKey> SelectTargetKeys<TReference, TKey>(
+            IEnumerable<TReference> references,
+            Func<TReference, TKey> selectKey)
+        {
+            if (references == null || selectKey == null) yield break;
+
+            foreach (var reference in references)
+            {
+                TKey key;
+                try { key = selectKey(reference); }
+                catch { continue; }
+                yield return key;
+            }
         }
 
         internal static string GetQualifiedName(SearchIndex.IndexEntry entry)
