@@ -83,6 +83,36 @@ namespace GxMcp.Worker.Tests
             CheckSignaledChild(releaseBeforeTimeout: false);
         }
 
+        private static string CompileSignaledChild(string directory)
+        {
+            const string source = @"
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+
+static class Child
+{
+    static void Main()
+    {
+        var ready = EventWaitHandle.OpenExisting(Environment.GetEnvironmentVariable(""GXMCP_TEST_READY""));
+        var release = EventWaitHandle.OpenExisting(Environment.GetEnvironmentVariable(""GXMCP_TEST_RELEASE""));
+        File.WriteAllText(Environment.GetEnvironmentVariable(""GXMCP_TEST_PID""), Process.GetCurrentProcess().Id.ToString());
+        ready.Set();
+        if (release.WaitOne(30000)) File.WriteAllText(Environment.GetEnvironmentVariable(""GXMCP_TEST_MARKER""), ""completed"");
+    }
+}";
+            var executable = Path.Combine(directory, "child.exe");
+            using (var compiler = new Microsoft.CSharp.CSharpCodeProvider())
+            {
+                var options = new System.CodeDom.Compiler.CompilerParameters { GenerateExecutable = true, OutputAssembly = executable };
+                options.ReferencedAssemblies.Add("System.dll");
+                var result = compiler.CompileAssemblyFromSource(options, source);
+                Assert.False(result.Errors.HasErrors, string.Join(Environment.NewLine, System.Linq.Enumerable.Cast<object>(result.Errors)));
+            }
+            return executable;
+        }
+
         private static void CheckSignaledChild(bool releaseBeforeTimeout)
         {
             var id = Guid.NewGuid().ToString("N");
@@ -97,17 +127,10 @@ namespace GxMcp.Worker.Tests
             {
                 // The direct child identifies itself before waiting. This proves the kill
                 // against that process, without sleeping and hoping a marker appears later.
-                var script = "$ErrorActionPreference='Stop'; " +
-                    "$ready=[Threading.EventWaitHandle]::OpenExisting($env:GXMCP_TEST_READY); " +
-                    "$release=[Threading.EventWaitHandle]::OpenExisting($env:GXMCP_TEST_RELEASE); " +
-                    "[IO.File]::WriteAllText($env:GXMCP_TEST_PID,[string]$PID); " +
-                    "$null=$ready.Set(); " +
-                    "if($release.WaitOne(30000)){[IO.File]::WriteAllText($env:GXMCP_TEST_MARKER,'completed')}";
-                var executable = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
-                var arguments = "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-                // The launch budget also covers PowerShell startup, so both cases need one the child
-                // can reach its wait within; a loaded machine takes seconds to start it.
-                var task = Task.Run(() => ProcessLauncher.Run(executable, arguments, directory,
+                // Compiled here, outside the launch budget: that budget also covers the child's
+                // startup, and PowerShell took more than 10 s of it on a loaded machine.
+                var executable = CompileSignaledChild(directory);
+                var task = Task.Run(() => ProcessLauncher.Run(executable, string.Empty, directory,
                     10000, environment: new Dictionary<string, string>
                     {
                         ["GXMCP_TEST_READY"] = readyName,
