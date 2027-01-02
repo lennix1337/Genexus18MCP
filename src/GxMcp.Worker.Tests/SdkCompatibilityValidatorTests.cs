@@ -140,6 +140,132 @@ namespace GxMcp.Worker.Tests
         private static string GeneXusAssembly => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Artech.Common.dll");
 
         [Theory]
+        [InlineData(null, "")]
+        [InlineData("", "")]
+        [InlineData(" ; , ", "")]
+        [InlineData("560B7A861F66753B", "560b7a861f66753b")]
+        [InlineData(" 0123456789abcdef ; \"560b7a861f66753b\",0123456789ABCDEF", "0123456789abcdef|560b7a861f66753b")]
+        public void TryParsePublicKeyTokens_AcceptsHexTokensInAnyCaseAndDropsDuplicates(string raw, string expected)
+        {
+            Assert.True(SdkCompatibilityValidator.TryParsePublicKeyTokens(raw, out string[] tokens, out string invalid));
+            Assert.Null(invalid);
+            Assert.Equal(expected, string.Join("|", tokens));
+        }
+
+        [Theory]
+        [InlineData("560b7a861f66753", "560b7a861f66753")] // 15 characters
+        [InlineData("560b7a861f66753b0", "560b7a861f66753b0")] // 17 characters
+        [InlineData("0123456789abcdef, zzzzzzzzzzzzzzzz", "zzzzzzzzzzzzzzzz")]
+        [InlineData("*", "*")]
+        public void TryParsePublicKeyTokens_RefusesAnythingThatIsNotA16HexToken(string raw, string expectedInvalid)
+        {
+            Assert.False(SdkCompatibilityValidator.TryParsePublicKeyTokens(raw, out string[] tokens, out string invalid));
+            Assert.Empty(tokens);
+            Assert.Equal(expectedInvalid, invalid);
+        }
+
+        [Fact]
+        public void HasTrustedStrongName_TrustsAnOperatorTokenOnlyWhileTheStrongNameVerifies()
+        {
+            string token = SdkCompatibilityValidator.ReadPublicKeyToken(GeneXusAssembly);
+            Assert.Matches("^[0-9a-f]{16}$", token);
+            var none = new string[0];
+
+            // The key is trusted only where a list names it: the built-in one or the operator's.
+            Assert.False(SdkCompatibilityValidator.HasTrustedStrongName(GeneXusAssembly, none, none));
+            Assert.False(SdkCompatibilityValidator.HasTrustedStrongName(GeneXusAssembly, none, new[] { "0123456789abcdef" }));
+            Assert.True(SdkCompatibilityValidator.HasTrustedStrongName(GeneXusAssembly, none, new[] { token }));
+            Assert.True(SdkCompatibilityValidator.HasTrustedStrongName(GeneXusAssembly, new[] { token }, none));
+
+            // Listing the token does not excuse a file whose bytes no longer match its strong name.
+            string tampered = Path.Combine(Path.GetTempPath(), "gxmcp-tampered-" + Guid.NewGuid().ToString("N") + ".dll");
+            try
+            {
+                var bytes = File.ReadAllBytes(GeneXusAssembly);
+                bytes[4096] ^= 0xFF;
+                File.WriteAllBytes(tampered, bytes);
+                Assert.False(SdkCompatibilityValidator.HasTrustedStrongName(tampered, none, new[] { token }));
+            }
+            finally
+            {
+                try { File.Delete(tampered); } catch { }
+            }
+
+            // A file without a strong name has no token to trust.
+            Assert.Equal("none", SdkCompatibilityValidator.ReadPublicKeyToken(typeof(SdkCompatibilityValidatorTests).Assembly.Location));
+            Assert.False(SdkCompatibilityValidator.HasTrustedStrongName(typeof(SdkCompatibilityValidatorTests).Assembly.Location, none, new[] { "none" }));
+        }
+
+        [Fact]
+        public void Validate_ReportsTheRefusedPublicKeyTokenSoTheOperatorCanDecide()
+        {
+            using (var fixture = new SdkFixture("18.0.10.184260", "supported"))
+            {
+                File.Copy(GeneXusAssembly, Path.Combine(fixture.Root, "Artech.Architecture.Common.dll"), true);
+                var result = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => "18.0.10.184260", _ => SdkSignatureStatus.Untrusted);
+
+                Assert.False(result.IsCompatible);
+                Assert.Contains("authenticode=failed publicKeyToken=" + SdkCompatibilityValidator.ReadPublicKeyToken(GeneXusAssembly), result.Diagnostic);
+            }
+        }
+
+        // A strong-named assembly with no Authenticode whose key is not in the built-in list stands in
+        // for a hotfix signed with a new key. The real verifier runs: nothing is injected.
+        private static string ForeignStrongNamedAssembly => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Antlr3.Runtime.dll");
+
+        [Theory]
+        [InlineData(null, false)]
+        [InlineData("0123456789abcdef", false)] // another key does not cover this file
+        [InlineData("0123456789abcdef;{TOKEN}", true)]
+        public void Validate_AcceptsAnUnknownStrongNameKeyOnlyWhenTheOperatorListsIt(string configured, bool accepted)
+        {
+            string token = SdkCompatibilityValidator.ReadPublicKeyToken(ForeignStrongNamedAssembly);
+            Assert.Matches("^[0-9a-f]{16}$", token);
+            using (var fixture = new SdkFixture("18.0.10.184260", "supported"))
+            {
+                File.Copy(ForeignStrongNamedAssembly, Path.Combine(fixture.Root, "Artech.Architecture.Common.dll"), true);
+                var result = SdkCompatibilityValidator.Validate(
+                    fixture.Root, fixture.Manifest, _ => "18.0.10.184260", null, configured?.Replace("{TOKEN}", token.ToUpperInvariant()));
+
+                Assert.Equal(accepted, result.IsCompatible);
+                Assert.Contains("GXMCP_SDK_FINGERPRINT_DRIFT", result.Diagnostic);
+                if (accepted)
+                    Assert.Contains("authenticode=unsigned publicKeyToken=" + token + " trust=operator", result.Diagnostic);
+                else
+                    Assert.Contains("authenticode=failed publicKeyToken=" + token, result.Diagnostic);
+            }
+        }
+
+        [Fact]
+        public void Validate_DoesNotMarkABuiltInKeyAsOperatorTrust()
+        {
+            string token = SdkCompatibilityValidator.ReadPublicKeyToken(GeneXusAssembly);
+            using (var fixture = new SdkFixture("18.0.10.184260", "supported"))
+            {
+                File.Copy(GeneXusAssembly, Path.Combine(fixture.Root, "Artech.Architecture.Common.dll"), true);
+                var result = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => "18.0.10.184260", null, token);
+
+                Assert.True(result.IsCompatible);
+                Assert.Contains("authenticode=unsigned", result.Diagnostic);
+                Assert.DoesNotContain("trust=operator", result.Diagnostic);
+            }
+        }
+
+        [Fact]
+        public void Validate_RefusesAMalformedOperatorTokenInsteadOfIgnoringIt()
+        {
+            using (var fixture = new SdkFixture("18.0.10.184260", "supported"))
+            {
+                var result = SdkCompatibilityValidator.Validate(fixture.Root, fixture.Manifest, _ => "18.0.10.184260", null, "560b7a861f66753b,not-a-token");
+
+                Assert.False(result.IsCompatible);
+                Assert.Equal("GXMCP_SDK_TRUST_CONFIG_INVALID", result.Code);
+                Assert.Contains("entry=not-a-token", result.Diagnostic);
+                Assert.Contains("variable=" + SdkCompatibilityValidator.OperatorPublicKeyTokensVariable, result.Diagnostic);
+            }
+        }
+
+        [Theory]
         [InlineData(@"\\attacker\share\gx")]
         [InlineData("//attacker/share/gx")]
         public void Validate_RejectsUncSdkPath(string uncPath)

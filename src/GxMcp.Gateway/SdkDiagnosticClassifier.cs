@@ -28,6 +28,7 @@ namespace GxMcp.Gateway
             "GXMCP_SDK_MANIFEST_INVALID",
             "GXMCP_SDK_ANCHOR_MISSING",
             "GXMCP_SDK_ASSEMBLY_MISSING",
+            "GXMCP_SDK_TRUST_CONFIG_INVALID",
             UnknownSdkCode
         };
 
@@ -41,9 +42,12 @@ namespace GxMcp.Gateway
         // Drift is informational, except for the file the Worker could not trust: that line refuses startup.
         private const string RefusedDriftMarker = "authenticode=failed";
 
+        // The marker only refuses the drift line that carries it: an accepted drift next to an
+        // unrelated line that mentions the marker is still informational.
         private static bool IsRefusedDrift(string? diagnostic)
-            => diagnostic != null && diagnostic.Contains(RefusedDriftMarker, StringComparison.OrdinalIgnoreCase)
-                && ExtractCodes(diagnostic).Contains("GXMCP_SDK_FINGERPRINT_DRIFT", StringComparer.OrdinalIgnoreCase);
+            => diagnostic != null && diagnostic.Split('\n').Any(line =>
+                line.Contains(RefusedDriftMarker, StringComparison.OrdinalIgnoreCase)
+                && line.Contains("GXMCP_SDK_FINGERPRINT_DRIFT", StringComparison.OrdinalIgnoreCase));
 
         /// <summary>
         /// Extracts every GXMCP_SDK_ token that appears in the diagnostic, in order,

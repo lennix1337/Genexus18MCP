@@ -10,6 +10,9 @@ namespace GxMcp.Gateway.Tests
         [InlineData("GXMCP_SDK_COMPATIBLE version=18.0.16\nGXMCP_SDK_FINGERPRINT_DRIFT path=Artech.dll")]
         [InlineData("GXMCP_SDK_LEGACY_COMPATIBLE version=10.3")]
         [InlineData("GXMCP_SDK_FINGERPRINT_DRIFT path=Artech.dll")]
+        [InlineData("GXMCP_SDK_FINGERPRINT_DRIFT path=Artech.dll authenticode=unsigned publicKeyToken=0123456789abcdef trust=operator")]
+        // The refusal marker on another line does not turn an accepted drift into a refusal.
+        [InlineData("GXMCP_SDK_FINGERPRINT_DRIFT path=Artech.dll authenticode=unsigned\n[Worker Log] earlier start reported authenticode=failed")]
         public void InformationalSdkDiagnosticsAreNotFatal(string diagnostic)
         {
             Assert.False(SdkDiagnosticClassifier.IsFatalDiagnostic(diagnostic));
@@ -20,6 +23,8 @@ namespace GxMcp.Gateway.Tests
         [InlineData("GXMCP_SDK_VERSION_MISMATCH expectedMajors=17 actualVersion=19.0")]
         [InlineData("GXMCP_SDK_COMPATIBLE version=18.0.16\nGXMCP_SDK_ASSEMBLY_MISSING path=Artech.dll")]
         [InlineData("[Worker Log] [ERROR] GXMCP_SDK_FINGERPRINT_DRIFT path=GeneXus.dll actualSha256=ab authenticode=failed")]
+        [InlineData("GXMCP_SDK_FINGERPRINT_DRIFT path=Artech.dll authenticode=unsigned\nGXMCP_SDK_FINGERPRINT_DRIFT path=GeneXus.dll authenticode=failed publicKeyToken=0123456789abcdef")]
+        [InlineData("GXMCP_SDK_TRUST_CONFIG_INVALID variable=GXMCP_TRUSTED_SDK_KEY_TOKENS entry=not-a-token")]
         public void FatalSdkDiagnosticsRemainFatal(string diagnostic)
         {
             Assert.True(SdkDiagnosticClassifier.IsFatalDiagnostic(diagnostic));

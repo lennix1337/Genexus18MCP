@@ -362,6 +362,7 @@ An object whose SDK read fails on two consecutive attempts is recorded in `readF
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `GXMCP_VERSION_CATALOG` | Optional absolute path to an alternate `gx-versions.json` catalog. Use this only for controlled validation or packaging; the published Gateway and Worker load the catalog copied into their `config` directory. | bundled `config/gx-versions.json` |
+| `GXMCP_TRUSTED_SDK_KEY_TOKENS` | Extra strong-name public key tokens the Worker trusts when a GeneXus assembly differs from the SDK manifest and carries no Authenticode signature: 16 hexadecimal characters each, separated by comma or semicolon. Use it when a GeneXus hotfix or a customer-specific build is signed with a key the Worker does not know yet; the refused token is printed in `GXMCP_SDK_FINGERPRINT_DRIFT ... publicKeyToken=...`. The strong name is still verified. A malformed entry refuses startup with `GXMCP_SDK_TRUST_CONFIG_INVALID`. Set it in the environment of the MCP client that launches the Gateway. See [`sdk-compatibility.md`](sdk-compatibility.md). | unset (built-in GeneXus tokens only) |
 | `GXMCP_SYNC_LOG` | Set to `1` to also append every log line synchronously (crash forensics). | off |
 | `GXMCP_LEGACY_TOOL_ALIASES` | Set to `0` to opt out of legacy tool-name aliases (de-advertised tools reachable by old names). | aliases on |
 | `GXMCP_RESILIENT_SPEC` | Set to `1` to opt into the resilient specifier path (slower; opt-in). | off |
