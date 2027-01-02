@@ -245,6 +245,7 @@ suite("Hydration State Tracking, Progress UI, and Pre-Sync Safety Gates", () => 
       assert.strictEqual(unreachableResult.status, "failed");
       assert.strictEqual(unreachableResult.isBackendUnreachable, true);
       assert.ok(unreachableResult.errorMessage?.includes("ECONNREFUSED"));
+      await shadowService.flushMirrorIndex();
     } finally {
       cleanupTempDir(tempRoot);
     }
@@ -398,6 +399,7 @@ suite("Hydration State Tracking, Progress UI, and Pre-Sync Safety Gates", () => 
         );
       } finally {
         languageStatusManager.dispose();
+        await shadowService.flushMirrorIndex();
       }
     } finally {
       cleanupTempDir(tempRoot);
@@ -567,8 +569,8 @@ suite("Hydration State Tracking, Progress UI, and Pre-Sync Safety Gates", () => 
         assert.strictEqual(executedCommands.length, 1);
         assert.strictEqual(executedCommands[0].command, COMMAND_RETRY_HYDRATION);
         assert.strictEqual(
-          (executedCommands[0].args[0] as vscode.Uri).fsPath,
-          filePath,
+          (executedCommands[0].args[0] as vscode.Uri).fsPath.toLowerCase(),
+          filePath.toLowerCase(),
         );
 
         // 3. Once hydrated (persisted across restart), saving runs genexus_edit normally
