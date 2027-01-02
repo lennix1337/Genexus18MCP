@@ -568,7 +568,7 @@ suite("Hydration State Tracking, Progress UI, and Pre-Sync Safety Gates", () => 
         assert.strictEqual(executedCommands[0].command, COMMAND_RETRY_HYDRATION);
         assert.strictEqual(
           (executedCommands[0].args[0] as vscode.Uri).fsPath,
-          filePath,
+          vscode.Uri.file(filePath).fsPath,
         );
 
         // 3. Once hydrated (persisted across restart), saving runs genexus_edit normally

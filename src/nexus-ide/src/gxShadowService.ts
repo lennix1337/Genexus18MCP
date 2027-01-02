@@ -1071,6 +1071,15 @@ export class GxShadowService {
         ? `${info.type}:${info.name}`
         : info.name;
 
+    // A failed re-read leaves the loaded source on disk: it must stay saveable.
+    const previousState = this.getHydrationState(uri.fsPath);
+    const hasLoadedSource =
+      previousState === "hydrated" ||
+      (previousState === undefined &&
+        fs.existsSync(uri.fsPath) &&
+        !this.isPlaceholder(uri.fsPath));
+    const failedState: PersistedHydrationState = hasLoadedSource ? "hydrated" : "failed";
+
     this.setHydrationState(uri.fsPath, "hydrating", { persist: false });
 
     try {
@@ -1101,7 +1110,7 @@ export class GxShadowService {
           errorSource,
         );
         Logger.warn(`[GxShadow] ${errorMessage}`);
-        this.setHydrationState(uri.fsPath, "failed", { persist: true });
+        this.setHydrationState(uri.fsPath, failedState, { persist: true });
         return {
           status: "failed",
           ok: false,
@@ -1139,7 +1148,7 @@ export class GxShadowService {
         error,
       );
       Logger.warn(`[GxShadow] ${errorMessage}`);
-      this.setHydrationState(uri.fsPath, "failed", { persist: true });
+      this.setHydrationState(uri.fsPath, failedState, { persist: true });
       return {
         status: "failed",
         ok: false,

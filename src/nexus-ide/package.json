@@ -663,6 +663,10 @@
     "menus": {
       "commandPalette": [
         {
+          "command": "nexus-ide.retryHydration",
+          "when": "false"
+        },
+        {
           "command": "nexus-ide.switchPart.Structure",
           "when": "false"
         },
