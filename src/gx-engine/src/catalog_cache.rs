@@ -21,11 +21,10 @@
 //! A snapshot keeps each object's parts and references in the order the KB reader produced them, so a
 //! build from the snapshot is the same build as one from the live read (not re-sorted on load).
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::catalog::{Catalog, MAX_CATALOG_BYTES};
 use crate::udm::client::UdmClient;
@@ -155,7 +154,13 @@ pub fn publish_snapshot(
     let snapshot = catalog.snapshot_text()?;
     let envelope = encode_envelope(&key_text(kb_dir, key), &snapshot);
     let path = snapshot_path(cache_dir, kb_dir);
-    publish_file(&path, envelope.as_bytes(), observe)?;
+    let staged = crate::atomic_file::stage_bytes(&path, envelope.as_bytes())
+        .map_err(|error| format!("cannot write the cache snapshot: {error}"))?;
+    observe(PublishStage::TempWritten);
+    staged
+        .publish()
+        .map_err(|error| format!("cannot replace the cache snapshot: {error}"))?;
+    observe(PublishStage::Renamed);
     for legacy in legacy_paths(cache_dir, kb_dir) {
         let _ = fs::remove_file(legacy);
     }
@@ -245,57 +250,6 @@ fn read_bounded(path: &Path) -> Result<Option<String>, String> {
     String::from_utf8(bytes)
         .map(Some)
         .map_err(|error| format!("the cache snapshot is not UTF-8: {error}"))
-}
-
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-/// Writes `bytes` to a temporary file beside `path`, then renames it over `path`. A failed write or rename
-/// removes the temporary file and leaves `path` as it was.
-fn publish_file(
-    path: &Path,
-    bytes: &[u8],
-    observe: &mut dyn FnMut(PublishStage),
-) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .ok_or("the cache snapshot path has no file name")?;
-    let (temp_path, mut temp_file) = create_temp(parent, name)?;
-    let staged = temp_file
-        .write_all(bytes)
-        .and_then(|()| temp_file.sync_all());
-    drop(temp_file);
-    if let Err(error) = staged {
-        let _ = fs::remove_file(&temp_path);
-        return Err(format!("cannot write the cache snapshot: {error}"));
-    }
-    observe(PublishStage::TempWritten);
-    if let Err(error) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(format!("cannot replace the cache snapshot: {error}"));
-    }
-    observe(PublishStage::Renamed);
-    Ok(())
-}
-
-fn create_temp(parent: &Path, name: &std::ffi::OsStr) -> Result<(PathBuf, File), String> {
-    for _ in 0..32 {
-        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let mut temp_name = name.to_os_string();
-        temp_name.push(format!(".tmp.{}.{}", std::process::id(), sequence));
-        let path = parent.join(temp_name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(format!("cannot create a temporary cache snapshot: {error}"));
-            }
-        }
-    }
-    Err("cannot find a free temporary cache snapshot name".to_string())
 }
 
 /// FNV-1a, 64 bit: a stable file-name digest. Not a security measure; the envelope's key text is the check.

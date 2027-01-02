@@ -390,6 +390,12 @@
         "icon": "$(zap)"
       },
       {
+        "command": "nexus-ide.runReorg",
+        "title": "Run Reorg",
+        "category": "GeneXus",
+        "icon": "$(database)"
+      },
+      {
         "command": "nexus-ide.generateDiagram",
         "title": "Generate Diagram (Mermaid)",
         "category": "GeneXus",
@@ -464,6 +470,21 @@
         "title": "Reveal in KB Explorer",
         "category": "GeneXus",
         "icon": "$(target)"
+      },
+      {
+        "command": "nexus-ide.switchPart",
+        "title": "Switch Object Part...",
+        "category": "GeneXus"
+      },
+      {
+        "command": "nexus-ide.switchPartNext",
+        "title": "Switch to Next Part",
+        "category": "GeneXus"
+      },
+      {
+        "command": "nexus-ide.switchPartPrevious",
+        "title": "Switch to Previous Part",
+        "category": "GeneXus"
       },
       {
         "command": "nexus-ide.switchPart.Structure",
@@ -657,6 +678,18 @@
         {
           "command": "nexus-ide.revealInExplorer",
           "when": "resourceLangId == genexus"
+        },
+        {
+          "command": "nexus-ide.switchPart",
+          "when": "resourceLangId == genexus"
+        },
+        {
+          "command": "nexus-ide.switchPartNext",
+          "when": "resourceLangId == genexus"
+        },
+        {
+          "command": "nexus-ide.switchPartPrevious",
+          "when": "resourceLangId == genexus"
         }
       ],
       "view/item/context": [
@@ -835,6 +868,68 @@
         }
       ]
     },
+    "keybindings": [
+      {
+        "command": "nexus-ide.switchPart",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPartNext",
+        "key": "ctrl+alt+pagedown",
+        "mac": "cmd+alt+pagedown",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPartPrevious",
+        "key": "ctrl+alt+pageup",
+        "mac": "cmd+alt+pageup",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Source",
+        "key": "ctrl+alt+g s",
+        "mac": "cmd+alt+g s",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Rules",
+        "key": "ctrl+alt+g r",
+        "mac": "cmd+alt+g r",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Events",
+        "key": "ctrl+alt+g e",
+        "mac": "cmd+alt+g e",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Variables",
+        "key": "ctrl+alt+g v",
+        "mac": "cmd+alt+g v",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Structure",
+        "key": "ctrl+alt+g t",
+        "mac": "cmd+alt+g t",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Layout",
+        "key": "ctrl+alt+g l",
+        "mac": "cmd+alt+g l",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Indexes",
+        "key": "ctrl+alt+g i",
+        "mac": "cmd+alt+g i",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      }
+    ],
     "configuration": {
       "title": "GeneXus Nexus IDE",
       "properties": {

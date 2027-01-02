@@ -65,9 +65,7 @@ impl UdmClient {
         };
         let text = serde_json::to_string(&mock).map_err(|error| error.to_string())?;
         // Written beside the file and renamed over it, so a reader never sees half a store.
-        let staged = kb_dir.join(format!("{MOCK_KB_FILE}.tmp"));
-        std::fs::write(&staged, text)
-            .and_then(|()| std::fs::rename(&staged, kb_dir.join(MOCK_KB_FILE)))
+        crate::atomic_file::write_bytes(&kb_dir.join(MOCK_KB_FILE), text.as_bytes())
             .map_err(|error| format!("cannot write the mock Knowledge Base: {error}"))
     }
 }

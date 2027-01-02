@@ -1254,7 +1254,6 @@ namespace GxMcp.Worker.Services
         // EditDirtyTracker + IndexCacheService; tests inject a fake.
         private IFastIncrementalDecision _fastIncrementalDecision;
         public void SetFastIncrementalDecision(IFastIncrementalDecision d) { _fastIncrementalDecision = d; }
-        internal IFastIncrementalDecision GetFastIncrementalDecisionForTest() => _fastIncrementalDecision;
 
         public BuildService()
         {

@@ -12,6 +12,7 @@
 )]
 
 pub mod analyze;
+mod atomic_file;
 pub mod backend;
 pub mod build;
 pub mod catalog;

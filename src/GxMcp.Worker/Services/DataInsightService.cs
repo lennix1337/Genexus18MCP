@@ -4,6 +4,7 @@ using System.Linq;
 using Artech.Architecture.Common.Objects;
 using Artech.Genexus.Common.Objects;
 using Artech.Genexus.Common.Parts;
+using GxMcp.Worker.Helpers;
 using Newtonsoft.Json.Linq;
 
 namespace GxMcp.Worker.Services
@@ -303,7 +304,10 @@ namespace GxMcp.Worker.Services
 
                 var tableSchemas = new JObject();
                 var tableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                
+                var resolvedTables = new Dictionary<string, Table>(StringComparer.OrdinalIgnoreCase);
+                var tableRefKeys = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                dynamic kb = null;
+
                 // Get Tables used via Navigation Report
                 string navJson = _navigationService.GetNavigation(target);
                 if (!navJson.Contains("\"error\""))
@@ -323,19 +327,33 @@ namespace GxMcp.Worker.Services
                 // Fallback: Check Direct References
                 if (tableNames.Count == 0)
                 {
-                    foreach (var reference in obj.GetReferences())
+                    kb = _kbService.GetKB();
+                    var index = _objectService.GetLoadedIndexOrNull();
+                    var rawReferences = obj.GetReferences();
+                    if (rawReferences != null)
                     {
-                        try {
-                            dynamic kb = _kbService.GetKB();
-                            var refObj = kb.DesignModel.Objects.Get(reference.To);
-                            if (refObj is Table tblRef) tableNames.Add(tblRef.Name);
-                        } catch {}
+                        CollectFallbackTables(
+                            rawReferences.Select(r => (object)r?.To),
+                            (rawKey, keyText) => ReferenceEdgeResolver.ResolveMetadata(index, kb, rawKey, keyText),
+                            tableNames,
+                            resolvedTables,
+                            tableRefKeys);
                     }
                 }
 
                 foreach (var tblName in tableNames)
                 {
-                    var tbl = _objectService.FindObject(tblName) as Table;
+                    if (!resolvedTables.TryGetValue(tblName, out var tbl) || tbl == null)
+                    {
+                        if (tableRefKeys.TryGetValue(tblName, out var rawKey) && kb != null && rawKey != null)
+                        {
+                            try { tbl = kb.DesignModel.Objects.Get((dynamic)rawKey) as Table; } catch { }
+                        }
+                        if (tbl == null)
+                        {
+                            tbl = _objectService.FindObject(tblName, "Table") as Table;
+                        }
+                    }
                     if (tbl != null) tableSchemas[tblName] = GetTableStructure(tbl);
                 }
                 result["dataSchema"] = tableSchemas;
@@ -350,6 +368,45 @@ namespace GxMcp.Worker.Services
                     message: ex.Message,
                     hint: "Check that the KB is open and the object is accessible.",
                     target: target);
+            }
+        }
+
+        internal static void CollectFallbackTables<TKey>(
+            IEnumerable<TKey> targetKeys,
+            Func<TKey, string, ResolvedReferenceEdge> resolveMetadata,
+            ISet<string> tableNames,
+            IDictionary<string, Table> resolvedTables,
+            IDictionary<string, TKey> tableRefKeys)
+        {
+            if (targetKeys == null || resolveMetadata == null || tableNames == null) return;
+
+            var seenRefKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var rawKey in targetKeys)
+            {
+                try
+                {
+                    if (rawKey == null) continue;
+                    string refKey = ReferenceEdgeResolver.SafeKeyText(rawKey);
+                    if (!string.IsNullOrEmpty(refKey) && !seenRefKeys.Add(refKey)) continue;
+
+                    var edge = resolveMetadata(rawKey, refKey);
+                    if (edge == null || string.IsNullOrEmpty(edge.Name)) continue;
+
+                    bool isTable = string.Equals(edge.Type, "Table", StringComparison.OrdinalIgnoreCase)
+                        || edge.SdkObject is Table;
+                    if (!isTable) continue;
+
+                    tableNames.Add(edge.Name);
+                    if (edge.SdkObject is Table sdkTable && resolvedTables != null && !resolvedTables.ContainsKey(edge.Name))
+                    {
+                        resolvedTables[edge.Name] = sdkTable;
+                    }
+                    else if (tableRefKeys != null && !tableRefKeys.ContainsKey(edge.Name))
+                    {
+                        tableRefKeys[edge.Name] = rawKey;
+                    }
+                }
+                catch { }
             }
         }
 

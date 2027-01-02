@@ -11,6 +11,7 @@ import { GxShadowService } from "../../gxShadowService";
 import { CommandManager } from "../../managers/CommandManager";
 import { KbIndexingOptions } from "../../managers/KbIndexingController";
 import { GxReferenceProvider } from "../../referenceProvider";
+import { GxPartMapper } from "../../utils/GxPartMapper";
 import { GxUriParser } from "../../utils/GxUriParser";
 
 interface FakeOutputChannel extends vscode.OutputChannel {
@@ -77,7 +78,8 @@ function createCommandHarness(options?: {
   cancellationToken?: vscode.CancellationToken;
   kbIndexingOptions?: Partial<KbIndexingOptions>;
   inputBoxResults?: Array<string | undefined>;
-  quickPickResult?: string;
+  quickPickResult?: any;
+  quickPickSelector?: (items: any[], opts?: vscode.QuickPickOptions) => any;
   shadowService?: GxShadowService;
 }): CommandHarness {
   const commands = new Map<string, (...args: any[]) => any>();
@@ -169,7 +171,15 @@ function createCommandHarness(options?: {
     }
     return options?.inputBoxResult;
   };
-  (vscode.window as any).showQuickPick = async () => options?.quickPickResult;
+  (vscode.window as any).showQuickPick = async (
+    items: any[],
+    opts?: vscode.QuickPickOptions,
+  ) => {
+    if (options?.quickPickSelector) {
+      return options.quickPickSelector(items, opts);
+    }
+    return options?.quickPickResult;
+  };
 
   if (options && "activeTextEditor" in options) {
     Object.defineProperty(vscode.window, "activeTextEditor", {
@@ -1802,6 +1812,234 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
       (vscode.window as any).createOutputChannel = origCreateOutputChannel;
       (vscode.workspace as any).openTextDocument = origOpenTextDocument;
       (vscode.window as any).showTextDocument = origShowTextDocument;
+    }
+  });
+});
+
+suite("CommandManager - part QuickPick, cycling, and GxPartMapper valid parts", () => {
+  test("GxPartMapper.getValidPartsForType matches object-type rules and returns empty for unsupported types", () => {
+    assert.deepStrictEqual(GxPartMapper.getValidPartsForType("Transaction"), [
+      "Structure",
+      "Rules",
+      "Events",
+      "Variables",
+      "Layout",
+      "Indexes",
+    ]);
+    assert.deepStrictEqual(GxPartMapper.getValidPartsForType("Table"), [
+      "Structure",
+      "Indexes",
+    ]);
+    assert.deepStrictEqual(GxPartMapper.getValidPartsForType("WebPanel"), [
+      "Rules",
+      "Events",
+      "Variables",
+      "Layout",
+    ]);
+    assert.deepStrictEqual(GxPartMapper.getValidPartsForType("SDPanel"), [
+      "Rules",
+      "Events",
+      "Variables",
+      "Layout",
+    ]);
+    assert.deepStrictEqual(GxPartMapper.getValidPartsForType("SDT"), [
+      "Structure",
+      "Source",
+      "Rules",
+      "Variables",
+    ]);
+    assert.deepStrictEqual(GxPartMapper.getValidPartsForType("StructuredDataType"), [
+      "Structure",
+      "Source",
+      "Rules",
+      "Variables",
+    ]);
+    assert.deepStrictEqual(GxPartMapper.getValidPartsForType("Procedure"), [
+      "Source",
+      "Rules",
+      "Variables",
+    ]);
+    assert.deepStrictEqual(GxPartMapper.getValidPartsForType("DataProvider"), [
+      "Source",
+      "Rules",
+      "Variables",
+    ]);
+    assert.deepStrictEqual(GxPartMapper.getValidPartsForType("procedure"), [
+      "Source",
+      "Rules",
+      "Variables",
+    ]);
+
+    // Defensive copy check
+    const procParts = GxPartMapper.getValidPartsForType("Procedure");
+    procParts.push("Mutated");
+    assert.deepStrictEqual(GxPartMapper.getValidPartsForType("Procedure"), [
+      "Source",
+      "Rules",
+      "Variables",
+    ]);
+
+    // Unsupported or empty types
+    for (const unsupported of ["Attribute", "Domain", "ExternalObject", "Image", "", null, undefined]) {
+      assert.deepStrictEqual(GxPartMapper.getValidPartsForType(unsupported), []);
+    }
+  });
+
+  test("nexus-ide.switchPart shows QuickPick with active-part indicator, switches on selection with editor focus, and exits cleanly on cancel", async () => {
+    const activeUri = vscode.Uri.parse("gxkb18:/Procedure/CalcTax.gx");
+    const seenItems: any[][] = [];
+    const seenOpts: Array<vscode.QuickPickOptions | undefined> = [];
+    let selectPart: string | undefined = "Rules";
+
+    const harness = createCommandHarness({
+      activeTextEditor: {
+        document: { uri: activeUri },
+      } as unknown as vscode.TextEditor,
+      quickPickSelector: (items, opts) => {
+        seenItems.push(items);
+        seenOpts.push(opts);
+        if (!selectPart) return undefined;
+        return items.find((item) => item.partName === selectPart);
+      },
+    });
+
+    try {
+      const handler = harness.commands.get("nexus-ide.switchPart")!;
+      await handler();
+
+      assert.strictEqual(seenItems.length, 1);
+      assert.deepStrictEqual(
+        seenItems[0].map((item) => item.partName),
+        ["Source", "Rules", "Variables"],
+      );
+      assert.ok(
+        seenItems[0][0].label.includes("$(check)") && seenItems[0][0].description === "Active",
+        "active Source part must be marked in QuickPick",
+      );
+      assert.strictEqual(seenItems[0][1].description, undefined);
+      assert.ok(seenOpts[0]?.placeHolder?.includes("CalcTax"));
+
+      const openCalls = harness.executedCommands.filter((c) => c.command === "vscode.open");
+      assert.strictEqual(openCalls.length, 1);
+      assert.strictEqual(
+        (openCalls[0].args[0] as vscode.Uri).toString(),
+        "gxkb18:/Procedure/CalcTax.Rules.gx",
+      );
+      assert.strictEqual(
+        openCalls[0].args[1]?.preserveFocus,
+        false,
+        "switching text parts must keep editor focus active",
+      );
+      assert.strictEqual(harness.errorMessages.length, 0);
+
+      // Cancelled QuickPick -> no-op
+      selectPart = undefined;
+      await handler();
+      assert.strictEqual(
+        harness.executedCommands.filter((c) => c.command === "vscode.open").length,
+        1,
+      );
+      assert.strictEqual(harness.errorMessages.length, 0);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("nexus-ide.switchPartNext and switchPartPrevious cycle through valid parts with wraparound", async () => {
+    let activeUri = vscode.Uri.parse("gxkb18:/Procedure/CalcTax.gx");
+    const harness = createCommandHarness({
+      activeTextEditor: {
+        get document() {
+          return { uri: activeUri };
+        },
+      } as unknown as vscode.TextEditor,
+    });
+
+    try {
+      const nextHandler = harness.commands.get("nexus-ide.switchPartNext")!;
+      const prevHandler = harness.commands.get("nexus-ide.switchPartPrevious")!;
+
+      // Forward: Source -> Rules -> Variables -> Source (wraparound)
+      await nextHandler();
+      let openCalls = harness.executedCommands.filter((c) => c.command === "vscode.open");
+      assert.strictEqual((openCalls[0].args[0] as vscode.Uri).toString(), "gxkb18:/Procedure/CalcTax.Rules.gx");
+
+      activeUri = openCalls[0].args[0] as vscode.Uri;
+      await nextHandler();
+      openCalls = harness.executedCommands.filter((c) => c.command === "vscode.open");
+      assert.strictEqual((openCalls[1].args[0] as vscode.Uri).toString(), "gxkb18:/Procedure/CalcTax.Variables.gx");
+
+      activeUri = openCalls[1].args[0] as vscode.Uri;
+      await nextHandler();
+      openCalls = harness.executedCommands.filter((c) => c.command === "vscode.open");
+      assert.strictEqual((openCalls[2].args[0] as vscode.Uri).toString(), "gxkb18:/Procedure/CalcTax.gx");
+
+      // Backward: Source -> Variables (wraparound) -> Rules -> Source
+      activeUri = openCalls[2].args[0] as vscode.Uri;
+      await prevHandler();
+      openCalls = harness.executedCommands.filter((c) => c.command === "vscode.open");
+      assert.strictEqual((openCalls[3].args[0] as vscode.Uri).toString(), "gxkb18:/Procedure/CalcTax.Variables.gx");
+
+      activeUri = openCalls[3].args[0] as vscode.Uri;
+      await prevHandler();
+      openCalls = harness.executedCommands.filter((c) => c.command === "vscode.open");
+      assert.strictEqual((openCalls[4].args[0] as vscode.Uri).toString(), "gxkb18:/Procedure/CalcTax.Rules.gx");
+
+      assert.strictEqual(harness.errorMessages.length, 0);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("part commands exit cleanly without errors when no GeneXus editor is active, type is unsupported, or part is invalid for type", async () => {
+    let quickPickCalls = 0;
+    const harness = createCommandHarness({
+      activeTextEditor: undefined,
+      visibleTextEditors: [],
+      quickPickSelector: () => {
+        quickPickCalls += 1;
+        return undefined;
+      },
+    });
+
+    const origGetActive = GxUriParser.getActiveGxUri;
+    try {
+      // 1. No active GeneXus editor
+      GxUriParser.getActiveGxUri = () => null;
+      await harness.commands.get("nexus-ide.switchPart")!();
+      await harness.commands.get("nexus-ide.switchPartNext")!();
+      await harness.commands.get("nexus-ide.switchPartPrevious")!();
+      await harness.commands.get("nexus-ide.switchPart.Rules")!();
+
+      assert.strictEqual(quickPickCalls, 0);
+      assert.strictEqual(harness.executedCommands.length, 0);
+      assert.strictEqual(harness.errorMessages.length, 0);
+      assert.strictEqual(harness.warnMessages.length, 0);
+
+      // 2. Unsupported object type (Domain)
+      GxUriParser.getActiveGxUri = () => vscode.Uri.parse("gxkb18:/Domain/CountryCode.gx");
+      await harness.commands.get("nexus-ide.switchPart")!();
+      await harness.commands.get("nexus-ide.switchPartNext")!();
+      await harness.commands.get("nexus-ide.switchPartPrevious")!();
+
+      assert.strictEqual(quickPickCalls, 0);
+      assert.strictEqual(harness.executedCommands.length, 0);
+      assert.strictEqual(harness.errorMessages.length, 0);
+
+      // The new picker and cycling do not disable an existing toolbar command.
+      await harness.commands.get("nexus-ide.switchPart.Source")!();
+      assert.strictEqual(harness.executedCommands.length, 1);
+      assert.strictEqual(harness.executedCommands[0].command, "vscode.open");
+      harness.executedCommands.length = 0;
+
+      // 3. Direct part shortcut invalid for active object type (Events on a Procedure)
+      GxUriParser.getActiveGxUri = () => vscode.Uri.parse("gxkb18:/Procedure/CalcTax.gx");
+      await harness.commands.get("nexus-ide.switchPart.Events")!();
+      assert.strictEqual(harness.executedCommands.length, 0);
+      assert.strictEqual(harness.errorMessages.length, 0);
+    } finally {
+      GxUriParser.getActiveGxUri = origGetActive;
+      harness.restore();
     }
   });
 });

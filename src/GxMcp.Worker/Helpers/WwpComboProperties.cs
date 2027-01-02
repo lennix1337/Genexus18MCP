@@ -85,9 +85,6 @@ namespace GxMcp.Worker.Helpers
             return All.FirstOrDefault(d => d.Aliases.Any(a => Normalize(a) == normalized));
         }
 
-        internal static Definition FindBySdkName(string sdkName) =>
-            All.FirstOrDefault(d => string.Equals(d.SdkName, sdkName, StringComparison.Ordinal));
-
         /// <summary>
         /// The supported property a caller most likely meant by an unknown key: the key
         /// contains (or is contained in) a supported name once punctuation and case are
