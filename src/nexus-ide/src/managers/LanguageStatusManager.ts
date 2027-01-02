@@ -3,6 +3,7 @@ import {
   COMMAND_INDEX_KB,
   COMMAND_OPEN_KB,
   COMMAND_RESTART_BACKEND,
+  COMMAND_RETRY_HYDRATION,
   COMMAND_SHOW_OUTPUT,
   CONFIG_KB_PATH,
   CONFIG_SECTION,
@@ -32,6 +33,13 @@ export interface IndexingStatusReporter {
   reportIndexingError(message: string): void;
 }
 
+export interface HydrationStatusReporter {
+  reportHydrationStarted(targetLabel: string, uri?: vscode.Uri): void;
+  reportHydrationCompleted(uri?: vscode.Uri): void;
+  reportHydrationFailed(targetLabel: string, message: string, uri?: vscode.Uri): void;
+  clearHydrationStatus(uri?: vscode.Uri): void;
+}
+
 export interface LanguageStatusManagerOptions {
   isWorkspaceTrusted?: () => boolean;
   getConfiguredKbPath?: () => string;
@@ -43,7 +51,14 @@ type IndexingState =
   | { state: "running"; processed: number; total: number; statusText?: string; message?: string }
   | { state: "error"; message: string };
 
-export class LanguageStatusManager implements vscode.Disposable, IndexingStatusReporter {
+type HydrationUiState =
+  | { state: "idle" }
+  | { state: "hydrating"; targetLabel: string; uriKey?: string }
+  | { state: "failed"; targetLabel: string; message: string; uriKey?: string; uri?: vscode.Uri };
+
+export class LanguageStatusManager
+  implements vscode.Disposable, IndexingStatusReporter, HydrationStatusReporter
+{
   public readonly backendStatusItem: vscode.LanguageStatusItem;
   public readonly kbContextStatusItem: vscode.LanguageStatusItem;
 
@@ -53,6 +68,7 @@ export class LanguageStatusManager implements vscode.Disposable, IndexingStatusR
 
   private backendStatus: BackendStatusEvent;
   private indexingState: IndexingState = { state: "idle" };
+  private hydrationState: HydrationUiState = { state: "idle" };
   private activeContext: ActiveGxContext | undefined;
   private activeKbPath: string;
   private disposed = false;
@@ -233,6 +249,60 @@ export class LanguageStatusManager implements vscode.Disposable, IndexingStatusR
     this.renderBackendStatus();
   }
 
+  public reportHydrationStarted(targetLabel: string, uri?: vscode.Uri): void {
+    if (this.disposed) {
+      return;
+    }
+
+    this.hydrationState = {
+      state: "hydrating",
+      targetLabel: targetLabel || "GeneXus object",
+      uriKey: uri?.toString(),
+    };
+    this.renderKbContextStatus();
+  }
+
+  public reportHydrationCompleted(uri?: vscode.Uri): void {
+    if (this.disposed) {
+      return;
+    }
+
+    if (
+      uri &&
+      this.hydrationState.state !== "idle" &&
+      this.hydrationState.uriKey &&
+      this.hydrationState.uriKey !== uri.toString()
+    ) {
+      return;
+    }
+
+    this.hydrationState = { state: "idle" };
+    this.renderKbContextStatus();
+  }
+
+  public reportHydrationFailed(
+    targetLabel: string,
+    message: string,
+    uri?: vscode.Uri,
+  ): void {
+    if (this.disposed) {
+      return;
+    }
+
+    this.hydrationState = {
+      state: "failed",
+      targetLabel: targetLabel || "GeneXus object",
+      message: message || "Failed to load object from KB.",
+      uriKey: uri?.toString(),
+      uri,
+    };
+    this.renderKbContextStatus();
+  }
+
+  public clearHydrationStatus(uri?: vscode.Uri): void {
+    this.reportHydrationCompleted(uri);
+  }
+
   public ensureNotBusy(): void {
     if (this.disposed) {
       return;
@@ -240,6 +310,11 @@ export class LanguageStatusManager implements vscode.Disposable, IndexingStatusR
 
     if (this.indexingState.state === "running") {
       this.indexingState = { state: "idle" };
+    }
+    if (this.hydrationState.state === "hydrating") {
+      this.hydrationState = { state: "idle" };
+      this.kbContextStatusItem.busy = false;
+      this.renderKbContextStatus();
     }
     if (this.backendStatus.kind === "starting") {
       this.backendStatus = this.resolveInitialBackendStatus(undefined);
@@ -494,6 +569,38 @@ export class LanguageStatusManager implements vscode.Disposable, IndexingStatusR
       item.severity = vscode.LanguageStatusSeverity.Warning;
       item.text = "KB Context Unavailable";
       item.detail = "Workspace trust is required";
+      return;
+    }
+
+    if (this.hydrationState.state === "hydrating") {
+      item.severity = vscode.LanguageStatusSeverity.Information;
+      item.busy = true;
+      item.text = `Loading ${this.hydrationState.targetLabel}...`;
+      item.detail = "Hydrating GeneXus object from KB";
+      item.command = {
+        command: COMMAND_SHOW_OUTPUT,
+        title: "Show Output",
+        tooltip: "Open GeneXus Nexus IDE output log",
+      };
+      return;
+    }
+
+    if (
+      this.hydrationState.state === "failed" &&
+      (!this.activeContext?.uri ||
+        !this.hydrationState.uriKey ||
+        this.activeContext.uri.toString() === this.hydrationState.uriKey)
+    ) {
+      item.severity = vscode.LanguageStatusSeverity.Error;
+      item.busy = false;
+      item.text = `Failed to load ${this.hydrationState.targetLabel}`;
+      item.detail = this.hydrationState.message;
+      item.command = {
+        command: COMMAND_RETRY_HYDRATION,
+        title: "Retry",
+        tooltip: "Retry loading GeneXus object from KB",
+        arguments: this.hydrationState.uri ? [this.hydrationState.uri] : undefined,
+      };
       return;
     }
 

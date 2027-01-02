@@ -13,15 +13,22 @@ import {
   getListObjectsPageMeta,
   sortBrowseEntries,
 } from "./gxFileSystem";
-import { GxUriParser, MirrorIndexEntry } from "./utils/GxUriParser";
+import {
+  GxUriParser,
+  HydrationState,
+  MirrorIndexEntry,
+  PersistedHydrationState,
+  isPersistedHydrationState,
+} from "./utils/GxUriParser";
 import { GxGatewayClient } from "./infra/GxGatewayClient";
 import {
+  McpErrorPayload,
   extractMcpError,
   formatMcpErrorMessage,
   hasMcpError,
   throwIfMcpError,
 } from "./utils/McpErrorFormatter";
-import { ROOT_PARENT_NAME } from "./constants";
+import { COMMAND_RETRY_HYDRATION, ROOT_PARENT_NAME } from "./constants";
 import {
   CancellationInput,
   isAbortError,
@@ -43,9 +50,67 @@ export const DEFAULT_MATERIALIZATION_CONCURRENCY = 32;
 export const DEFAULT_INDEX_FLUSH_DEBOUNCE_MS = 150;
 const EVENT_LOOP_YIELD_BUDGET_MS = 4;
 
+export { HydrationState, PersistedHydrationState };
+
+export type HydrationResultStatus = "hydrated" | "failed" | "skipped";
+
+export interface HydrationResult {
+  status: HydrationResultStatus;
+  ok: boolean;
+  target?: string;
+  objectName?: string;
+  objectType?: string;
+  part?: string;
+  errorMessage?: string;
+  errorCode?: string;
+  errorPayload?: McpErrorPayload;
+  isTimeout?: boolean;
+  isBackendUnreachable?: boolean;
+  rawError?: unknown;
+}
+
+export type SyncToKbStatus = "synced" | "blocked" | "skipped" | "error";
+
 export interface GxShadowServiceOptions {
   materializationConcurrency?: number;
   indexFlushDebounceMs?: number;
+}
+
+function isHydrationTimeoutError(error: unknown, payload: McpErrorPayload): boolean {
+  const combined = [
+    error instanceof Error ? error.message : typeof error === "string" ? error : "",
+    payload.code ?? "",
+    payload.error ?? "",
+    payload.message ?? "",
+    payload.details ?? "",
+  ]
+    .join(" ")
+    .toLowerCase();
+  return (
+    combined.includes("timeout") ||
+    combined.includes("timed out") ||
+    combined.includes("etimedout")
+  );
+}
+
+function isBackendUnreachableError(error: unknown, payload: McpErrorPayload): boolean {
+  const combined = [
+    error instanceof Error ? error.message : typeof error === "string" ? error : "",
+    payload.code ?? "",
+    payload.error ?? "",
+    payload.message ?? "",
+    payload.details ?? "",
+  ]
+    .join(" ")
+    .toLowerCase();
+  return (
+    combined.includes("econnrefused") ||
+    combined.includes("econnreset") ||
+    combined.includes("enotfound") ||
+    combined.includes("fetch failed") ||
+    combined.includes("socket hang up") ||
+    combined.includes("unable to connect")
+  );
 }
 
 const PATH_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
@@ -168,6 +233,7 @@ export class GxShadowService {
   private _gateway: GxGatewayClient;
   private _fileHashes = new Map<string, string>();
   private _fileContentCache = new Map<string, string>();
+  private _hydrationStates = new Map<string, HydrationState>();
   private readonly MAX_HASHES = 500;
   private readonly _materializationConcurrency: number;
   private readonly _indexFlushDebounceMs: number;
@@ -348,6 +414,77 @@ export class GxShadowService {
     await this.writeAtomicFileAsync(this.getFormatMarkerPath(), payload, signal);
   }
 
+  private normalizeHydrationKey(filePath: string): string {
+    return path.resolve(filePath).toLowerCase();
+  }
+
+  private tryToRelativeShadowPath(targetPath: string): string | null {
+    const resolvedRoot = path.resolve(this._shadowRoot);
+    const resolvedTarget = path.resolve(targetPath);
+    const rootWithSep = resolvedRoot.endsWith(path.sep)
+      ? resolvedRoot
+      : resolvedRoot + path.sep;
+    if (
+      resolvedTarget.toLowerCase() !== resolvedRoot.toLowerCase() &&
+      !resolvedTarget.toLowerCase().startsWith(rootWithSep.toLowerCase())
+    ) {
+      return null;
+    }
+    return path.relative(resolvedRoot, resolvedTarget).replace(/\\/g, "/");
+  }
+
+  public getHydrationState(filePath: string): HydrationState | undefined {
+    const key = this.normalizeHydrationKey(filePath);
+    const inMemory = this._hydrationStates.get(key);
+    if (inMemory !== undefined) {
+      return inMemory;
+    }
+
+    const relativePath = this.tryToRelativeShadowPath(filePath);
+    if (!relativePath) {
+      return undefined;
+    }
+
+    const indexed = GxUriParser.getMirrorEntryByPath(relativePath);
+    if (indexed && isPersistedHydrationState(indexed.hydrationState)) {
+      this._hydrationStates.set(key, indexed.hydrationState);
+      return indexed.hydrationState;
+    }
+
+    return undefined;
+  }
+
+  public setHydrationState(
+    filePath: string,
+    state: HydrationState,
+    options?: { persist?: boolean },
+  ): void {
+    const key = this.normalizeHydrationKey(filePath);
+    this._hydrationStates.set(key, state);
+
+    if (options?.persist === false || state === "hydrating") {
+      return;
+    }
+
+    const relativePath = this.tryToRelativeShadowPath(filePath);
+    if (!relativePath) {
+      return;
+    }
+
+    if (GxUriParser.updateMirrorEntryHydrationState(relativePath, state)) {
+      this.scheduleMirrorIndexFlush();
+    }
+  }
+
+  public isHydrated(filePath: string): boolean {
+    return this.getHydrationState(filePath) === "hydrated";
+  }
+
+  public canSyncToKB(filePath: string): boolean {
+    const state = this.getHydrationState(filePath);
+    return state === undefined || state === "hydrated";
+  }
+
   private toRelativeShadowPath(targetPath: string): string {
     return path.relative(this._shadowRoot, targetPath).replace(/\\/g, "/");
   }
@@ -356,8 +493,9 @@ export class GxShadowService {
     filePath: string,
     obj: { name: string; type: string; parentPath?: string; path?: string },
     part = "Source",
+    hydrationState?: PersistedHydrationState,
   ): MirrorIndexEntry {
-    return {
+    const entry: MirrorIndexEntry = {
       type: obj.type,
       name: obj.name,
       part,
@@ -365,6 +503,10 @@ export class GxShadowService {
       parentPath: obj.parentPath,
       containerPath: obj.path,
     };
+    if (hydrationState !== undefined) {
+      entry.hydrationState = hydrationState;
+    }
+    return entry;
   }
 
   private async writeAtomicFileAsync(
@@ -404,15 +546,41 @@ export class GxShadowService {
     await this.writeAtomicFileAsync(shadowPath, buffer);
   }
 
-  private async writePlaceholderFile(filePath: string, content: string): Promise<void> {
+  private async writePlaceholderFile(filePath: string, content: string): Promise<boolean> {
     try {
       await fs.promises.writeFile(filePath, content, { encoding: "utf8", flag: "wx" });
+      return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
-        return;
+        return false;
       }
       throw error;
     }
+  }
+
+  private resolveMaterializedHydrationState(
+    filePath: string,
+    createdPlaceholder: boolean,
+    previousStates: ReadonlyMap<string, PersistedHydrationState>,
+  ): PersistedHydrationState {
+    if (createdPlaceholder) {
+      this._hydrationStates.set(this.normalizeHydrationKey(filePath), "unhydrated");
+      return "unhydrated";
+    }
+
+    const relativeKey = this.toRelativeShadowPath(filePath).toLowerCase();
+    const previous = previousStates.get(relativeKey);
+    const resolved: PersistedHydrationState =
+      previous === "hydrated"
+        ? "hydrated"
+        : previous === "unhydrated" || previous === "failed"
+          ? "unhydrated"
+          : this.isPlaceholder(filePath)
+            ? "unhydrated"
+            : "hydrated";
+
+    this._hydrationStates.set(this.normalizeHydrationKey(filePath), resolved);
+    return resolved;
   }
 
   private enqueueMirrorIndexWrite(task: () => Promise<void>): Promise<void> {
@@ -775,9 +943,17 @@ export class GxShadowService {
       return null;
     }
 
+    let createdPlaceholder = false;
     if (!fs.existsSync(newFilePath)) {
       this.writeTrackedFile(newFilePath, this.buildPlaceholder(obj, part));
+      createdPlaceholder = true;
     }
+
+    const hydrationState: PersistedHydrationState =
+      createdPlaceholder || this.isPlaceholder(newFilePath)
+        ? "unhydrated"
+        : "hydrated";
+    this.setHydrationState(newFilePath, hydrationState, { persist: false });
 
     GxUriParser.registerMirrorEntry(
       this.buildIndexEntry(
@@ -789,6 +965,7 @@ export class GxShadowService {
           path: siblingEntry.containerPath,
         },
         part,
+        hydrationState,
       ),
     );
     this.scheduleMirrorIndexFlush();
@@ -864,44 +1041,120 @@ export class GxShadowService {
     uri: vscode.Uri,
     provider: GxFileSystemProvider,
     currentText?: string,
-  ): Promise<boolean> {
+  ): Promise<HydrationResult> {
     if (uri.scheme !== "file") {
-      return false;
+      return {
+        status: "skipped",
+        ok: false,
+        errorMessage: "Only mirror file URIs can be hydrated.",
+      };
     }
 
     const info = this.resolveHydrationTarget(uri, currentText);
     if (!info?.name) {
+      const errorMessage = formatMcpErrorMessage(
+        "Failed to load object from KB:",
+        `Unable to resolve GeneXus object metadata for ${path.basename(uri.fsPath)}.`,
+      );
       Logger.warn(`[GxShadow] Unable to resolve hydration target for ${uri.fsPath}`);
-      return false;
+      this.setHydrationState(uri.fsPath, "failed", { persist: true });
+      return {
+        status: "failed",
+        ok: false,
+        errorMessage,
+      };
     }
 
+    const part = info.part || "Source";
     const target =
       info.type && TYPE_SUFFIX[info.type]
         ? `${info.type}:${info.name}`
         : info.name;
 
-    const result = await provider.callMcpTool(
-      "genexus_read",
-      {
-        name: target,
-        part: info.part || "Source",
-      },
-      90000,
-    );
+    this.setHydrationState(uri.fsPath, "hydrating", { persist: false });
 
-    if (!result || typeof result.source !== "string") {
-      Logger.warn(
-        `[GxShadow] genexus_read returned no source for ${target} (${info.part || "Source"})`,
+    try {
+      const result = await provider.callMcpTool(
+        "genexus_read",
+        {
+          name: target,
+          part,
+        },
+        90000,
       );
-      return false;
+
+      if (hasMcpError(result) || !result || typeof result.source !== "string") {
+        const errorSource = hasMcpError(result)
+          ? result
+          : result && typeof result === "object"
+            ? {
+                ...(result as Record<string, unknown>),
+                error:
+                  (result as Record<string, unknown>).error ??
+                  (result as Record<string, unknown>).message ??
+                  "KB read returned no source content.",
+              }
+            : "KB read returned no source content.";
+        const errorPayload = extractMcpError(errorSource);
+        const errorMessage = formatMcpErrorMessage(
+          `Failed to load ${target} (${part}):`,
+          errorSource,
+        );
+        Logger.warn(`[GxShadow] ${errorMessage}`);
+        this.setHydrationState(uri.fsPath, "failed", { persist: true });
+        return {
+          status: "failed",
+          ok: false,
+          target,
+          objectName: info.name,
+          objectType: info.type,
+          part,
+          errorMessage,
+          errorCode: errorPayload.code,
+          errorPayload,
+          isTimeout: isHydrationTimeoutError(errorSource, errorPayload),
+          isBackendUnreachable: isBackendUnreachableError(errorSource, errorPayload),
+          rawError: result,
+        };
+      }
+
+      const text = result.isBase64
+        ? Buffer.from(result.source, "base64").toString("utf8")
+        : result.source;
+
+      this.writeTrackedFile(uri.fsPath, text);
+      this.setHydrationState(uri.fsPath, "hydrated", { persist: true });
+      return {
+        status: "hydrated",
+        ok: true,
+        target,
+        objectName: info.name,
+        objectType: info.type,
+        part,
+      };
+    } catch (error) {
+      const errorPayload = extractMcpError(error);
+      const errorMessage = formatMcpErrorMessage(
+        `Failed to load ${target} (${part}):`,
+        error,
+      );
+      Logger.warn(`[GxShadow] ${errorMessage}`);
+      this.setHydrationState(uri.fsPath, "failed", { persist: true });
+      return {
+        status: "failed",
+        ok: false,
+        target,
+        objectName: info.name,
+        objectType: info.type,
+        part,
+        errorMessage,
+        errorCode: errorPayload.code,
+        errorPayload,
+        isTimeout: isHydrationTimeoutError(error, errorPayload),
+        isBackendUnreachable: isBackendUnreachableError(error, errorPayload),
+        rawError: error,
+      };
     }
-
-    const text = result.isBase64
-      ? Buffer.from(result.source, "base64").toString("utf8")
-      : result.source;
-
-    this.writeTrackedFile(uri.fsPath, text);
-    return true;
   }
 
   public async materializeWorkspace(
@@ -1141,6 +1394,7 @@ export class GxShadowService {
     onFilePrepared: (label: string) => void,
     reportProgress: (currentParent: string) => void,
     rootWasCreated: boolean,
+    previousHydrationStates: ReadonlyMap<string, PersistedHydrationState>,
     signal?: AbortSignal,
   ): Promise<void> {
     const childrenByParent = new Map<string, CatalogEntry[]>();
@@ -1349,8 +1603,16 @@ export class GxShadowService {
           return;
         }
         throwIfCancelled(signal);
-        await this.writePlaceholderFile(filePath, this.buildPlaceholder(task.child));
-        indexEntries.push(this.buildIndexEntry(filePath, task.child));
+        const createdPlaceholder = await this.writePlaceholderFile(
+          filePath,
+          this.buildPlaceholder(task.child),
+        );
+        const hydrationState = this.resolveMaterializedHydrationState(
+          filePath,
+          createdPlaceholder,
+          previousHydrationStates,
+        );
+        indexEntries.push(this.buildIndexEntry(filePath, task.child, "Source", hydrationState));
         onFilePrepared(task.progressLabel);
       },
       { signal },
@@ -1369,6 +1631,15 @@ export class GxShadowService {
 
       const indexEntries: MirrorIndexEntry[] = [];
       const containerEntries: ContainerIndexEntry[] = [];
+      const previousHydrationStates = new Map<string, PersistedHydrationState>();
+      for (const existing of GxUriParser.getMirrorIndexSnapshot()) {
+        if (isPersistedHydrationState(existing.hydrationState)) {
+          previousHydrationStates.set(
+            existing.path.replace(/\\/g, "/").toLowerCase(),
+            existing.hydrationState,
+          );
+        }
+      }
       let directoriesCreated = 0;
       let filesPrepared = 0;
 
@@ -1480,8 +1751,16 @@ export class GxShadowService {
                 return;
               }
               throwIfCancelled(signal);
-              await this.writePlaceholderFile(filePath, this.buildPlaceholder(child));
-              indexEntries.push(this.buildIndexEntry(filePath, child));
+              const createdPlaceholder = await this.writePlaceholderFile(
+                filePath,
+                this.buildPlaceholder(child),
+              );
+              const hydrationState = this.resolveMaterializedHydrationState(
+                filePath,
+                createdPlaceholder,
+                previousHydrationStates,
+              );
+              indexEntries.push(this.buildIndexEntry(filePath, child, "Source", hydrationState));
               onFilePrepared(progressLabel);
             },
             { signal },
@@ -1514,6 +1793,7 @@ export class GxShadowService {
           onFilePrepared,
           reportProgress,
           rootWasCreated,
+          previousHydrationStates,
           signal,
         );
       } else {
@@ -1540,6 +1820,7 @@ export class GxShadowService {
 
   public async resetMirrorWorkspaceAsync(): Promise<void> {
     await this.cancelPendingMirrorIndexFlushAsync();
+    this._hydrationStates.clear();
     GxUriParser.clearMirrorIndex();
 
     let entries: fs.Dirent[];
@@ -1606,6 +1887,7 @@ export class GxShadowService {
       }
 
       await this.writeTrackedFileAsync(shadowPath, content);
+      this.setHydrationState(shadowPath, "hydrated", { persist: false });
       if (info.type) {
         const relativeShadowPath = this.toRelativeShadowPath(shadowPath);
         const existingEntry = GxUriParser.getMirrorEntry(info.type, info.name, part);
@@ -1627,9 +1909,17 @@ export class GxShadowService {
                 path: existingEntry?.containerPath ?? info.containerPath,
               },
               part,
+              "hydrated",
             ),
           );
           this.scheduleMirrorIndexFlush();
+        } else if (
+          existingEntry.hydrationState === "unhydrated" ||
+          existingEntry.hydrationState === "failed"
+        ) {
+          if (GxUriParser.updateMirrorEntryHydrationState(relativeShadowPath, "hydrated")) {
+            this.scheduleMirrorIndexFlush();
+          }
         }
       }
       return shadowPath;
@@ -1747,6 +2037,7 @@ export class GxShadowService {
           path: entry.containerPath,
         },
         entry.part,
+        entry.hydrationState,
       );
       const key = `${normalized.type}:${normalized.name}:${normalized.part}`.toLowerCase();
 
@@ -1951,13 +2242,45 @@ export class GxShadowService {
     return segments.join(" | ");
   }
 
-  public async syncToKB(filePath: string): Promise<void> {
+  public async syncToKB(filePath: string): Promise<SyncToKbStatus> {
     try {
+      const hydrationState = this.getHydrationState(filePath);
+      if (hydrationState === "hydrating") {
+        Logger.debug(
+          `[Shadow Service] Skipping KB sync while mirror file is hydrating: ${filePath}`,
+        );
+        return "blocked";
+      }
+
       const content = fs.readFileSync(filePath, "utf8");
-      if (content.startsWith(PLACEHOLDER_PREFIX)) return;
+      if (content.startsWith(PLACEHOLDER_PREFIX)) {
+        return "blocked";
+      }
+
+      if (hydrationState === "unhydrated" || hydrationState === "failed") {
+        const info = GxUriParser.parse(vscode.Uri.file(filePath));
+        const objectLabel = info?.name
+          ? `${info.name}${info.part && info.part !== "Source" ? ` (${info.part})` : ""}`
+          : path.basename(filePath);
+        Logger.warn(
+          `[Shadow Service] Blocked KB sync for ${hydrationState} mirror file: ${filePath}`,
+        );
+        const selection = await vscode.window.showWarningMessage(
+          `Blocked saving ${objectLabel} to GeneXus KB because this mirror file has not finished loading from the KB. Load the real source from the KB to avoid overwriting it.`,
+          "Load from KB",
+          "Dismiss",
+        );
+        if (selection === "Load from KB") {
+          await vscode.commands.executeCommand(
+            COMMAND_RETRY_HYDRATION,
+            vscode.Uri.file(filePath),
+          );
+        }
+        return "blocked";
+      }
 
       const info = GxUriParser.parse(vscode.Uri.file(filePath));
-      if (!info?.name) return;
+      if (!info?.name) return "skipped";
 
       const objectTarget =
         info.type && TYPE_SUFFIX[info.type]
@@ -1988,6 +2311,7 @@ export class GxShadowService {
       }
 
       this._fileContentCache.set(filePath, content);
+      return "synced";
     } catch (e) {
       Logger.error(`[Shadow Service] SyncToKB failed for ${filePath}: ${e}`);
       const info = GxUriParser.parse(vscode.Uri.file(filePath));
@@ -2001,6 +2325,7 @@ export class GxShadowService {
       vscode.window.showErrorMessage(
         this.formatShadowSyncError(filePath, fallbackTarget, fallbackPart, e),
       );
+      return "error";
     }
   }
 

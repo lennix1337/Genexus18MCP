@@ -217,8 +217,12 @@ export type GxSourceSearchFileSystem = Pick<
 
 export type GxSourceSearchShadowService = Pick<
   GxShadowService,
-  "isPlaceholder" | "hydrateOpenedFile"
->;
+  "isPlaceholder"
+> & {
+  hydrateOpenedFile: (
+    ...args: Parameters<GxShadowService["hydrateOpenedFile"]>
+  ) => Promise<unknown>;
+};
 
 export class GxSourceSearchProvider
   implements vscode.TreeDataProvider<GxSourceSearchNode>, vscode.Disposable

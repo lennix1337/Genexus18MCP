@@ -30,8 +30,10 @@ export class ShadowManager {
     this.watcher.onDidChange(async (uri) => {
       if (this.shadowService.shouldIgnore(uri.fsPath)) return;
 
-      await this.shadowService.syncToKB(uri.fsPath);
-      await this.diagnosticProvider.refreshAll();
+      const status = await this.shadowService.syncToKB(uri.fsPath);
+      if (status === "synced") {
+        await this.diagnosticProvider.refreshAll();
+      }
     });
 
     this.watcher.onDidCreate(async (uri) => {
