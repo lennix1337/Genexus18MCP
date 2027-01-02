@@ -10,6 +10,8 @@ import { formatMcpErrorMessage } from "./utils/McpErrorFormatter";
 import { Logger } from "./utils/Logger";
 
 export const GX_TASK_TYPE = "genexus";
+export const BUILD_POLL_WAIT_SECONDS = 30;
+export const MIN_UNCHANGED_POLL_DELAY_MS = 500;
 
 export type GxBuildTaskAction =
   | "build_all"
@@ -126,6 +128,27 @@ function isRunningStatus(status: string): boolean {
 
 function isSuccessStatus(status: string): boolean {
   return /^(succeeded|success)$/i.test(status);
+}
+
+function isReorgRequiredStatus(status: string): boolean {
+  return /^reorgrequired$/i.test(status);
+}
+
+function delayWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function isAbortError(error: unknown): boolean {
@@ -278,12 +301,14 @@ export class GxBuildTerminal implements vscode.Pseudoterminal {
     let lastPhase: string | undefined;
     let lastTailLines: string[] = [];
 
-    const streamProgress = (rawResult: unknown): void => {
+    const streamProgress = (rawResult: unknown): boolean => {
+      let progressed = false;
       const payload = readStatusPayload(rawResult);
       const phase = extractPhaseText(payload);
       if (phase && phase !== lastPhase) {
         lastPhase = phase;
         this.writeLine(`[Phase] ${phase}`);
+        progressed = true;
       }
 
       const tailLines = extractTailLines(payload);
@@ -292,8 +317,12 @@ export class GxBuildTerminal implements vscode.Pseudoterminal {
         for (const line of delta) {
           this.writeLine(line);
         }
+        if (delta.length > 0) {
+          progressed = true;
+        }
         lastTailLines = tailLines;
       }
+      return progressed;
     };
 
     this.abortController = new AbortController();
@@ -332,10 +361,13 @@ export class GxBuildTerminal implements vscode.Pseudoterminal {
       streamProgress(rawResult);
 
       while (!this.cancelled && this.activeJobId && isRunningStatus(status)) {
+        const pollStartedAt = Date.now();
+        const prevSnapshot = lastSnapshot;
         const pollArgs: Record<string, unknown> = {
           action: "status",
           job_id: this.activeJobId,
           until: "change",
+          wait_seconds: BUILD_POLL_WAIT_SECONDS,
         };
         if (lastSnapshot) {
           pollArgs.since = lastSnapshot;
@@ -355,8 +387,21 @@ export class GxBuildTerminal implements vscode.Pseudoterminal {
 
         payload = readStatusPayload(rawResult);
         status = extractStatusText(payload);
-        lastSnapshot = extractSnapshot(rawResult) ?? lastSnapshot;
-        streamProgress(rawResult);
+        const nextSnapshot = extractSnapshot(rawResult);
+        lastSnapshot = nextSnapshot ?? lastSnapshot;
+        const progressed = streamProgress(rawResult);
+
+        const unchangedSnapshot =
+          nextSnapshot === undefined || nextSnapshot === prevSnapshot;
+        if (isRunningStatus(status) && !progressed && unchangedSnapshot) {
+          const elapsedMs = Date.now() - pollStartedAt;
+          if (elapsedMs < MIN_UNCHANGED_POLL_DELAY_MS) {
+            await delayWithAbort(
+              MIN_UNCHANGED_POLL_DELAY_MS - elapsedMs,
+              this.abortController.signal,
+            );
+          }
+        }
       }
 
       if (this.cancelled) {
@@ -368,6 +413,46 @@ export class GxBuildTerminal implements vscode.Pseudoterminal {
         rawResult,
         resolvedTarget,
       );
+
+      if (isReorgRequiredStatus(status)) {
+        const summaryText = stringifyGatewayResult(
+          payload?.summary ?? payload?.message ?? payload?.output ?? payload?.Output,
+        );
+        if (summaryText) {
+          this.writeLine(`[GeneXus] ${summaryText}`);
+        }
+        const environment = this.definition.environment?.trim();
+        const nextStep = environment
+          ? `Reorganization applies to the active environment. Select '${environment}' before running "GeneXus: Run Reorg".`
+          : 'Run "GeneXus: Run Reorg" and retry the build.';
+        this.writeLine(
+          `[GeneXus] ${this.definition.action}${targetSuffix} requires database reorganization. ${nextStep}`,
+        );
+        const notificationMessage =
+          summaryText ||
+          "GeneXus Knowledge Base requires database reorganization before continuing.";
+        if (environment) {
+          void vscode.window.showWarningMessage(`${notificationMessage} ${nextStep}`);
+        } else {
+          void Promise.resolve(
+            vscode.window.showWarningMessage(notificationMessage, "Run Reorg"),
+          )
+            .then(async (selection) => {
+              if (selection === "Run Reorg") {
+                await vscode.commands.executeCommand("nexus-ide.runReorg");
+              }
+            })
+            .catch((error) => {
+              Logger.error(`[Nexus IDE] Failed to handle Reorg prompt: ${error}`);
+            });
+        }
+
+        const rawExitCode = payload?.ExitCode ?? payload?.exitCode;
+        const exitCode =
+          typeof rawExitCode === "number" && rawExitCode !== 0 ? rawExitCode : 1;
+        this.finish(exitCode);
+        return;
+      }
 
       const failureMessage = getGatewayFailureMessage("GeneXus build failed", rawResult);
       const succeeded = !failureMessage && isSuccessStatus(status);

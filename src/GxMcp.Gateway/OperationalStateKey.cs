@@ -24,7 +24,6 @@ namespace GxMcp.Gateway
 
         internal string Token => StateScopeId + "-" + Hash(KbId) + "-g" + Generation.ToString(CultureInfo.InvariantCulture);
         internal string JournalKey(string item) => Token + "|journal|" + (item ?? string.Empty);
-        internal string ReceiptKey(string item) => Token + "|receipt|" + (item ?? string.Empty);
         internal string SnapshotKey(string item) => Token + "|snapshot|" + (item ?? string.Empty);
         internal string JobKey(string item) => Token + "|job|" + (item ?? string.Empty);
 

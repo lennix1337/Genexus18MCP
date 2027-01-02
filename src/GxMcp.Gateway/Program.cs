@@ -98,7 +98,6 @@ namespace GxMcp.Gateway
             }
         }
         internal static WorkerPool? GetWorkerPool() => _workerPool;
-        internal static KbResolver? GetKbResolver() => _kbResolver;
         internal static void StartWorkerForTest(Configuration config) => StartWorker(config);
 
         internal static Task<string> AddPendingRequestForTest(string id, string workerAlias, WorkerProcess? worker = null)
@@ -454,13 +453,6 @@ namespace GxMcp.Gateway
         // Bytes in the current log file, tracked under _logLock so the rotation check does
         // not stat the file on every line.
         private static long _logBytes;
-        private static readonly string[] _defaultLocalOrigins = new[]
-        {
-            "http://localhost",
-            "http://127.0.0.1",
-            "https://localhost",
-            "https://127.0.0.1"
-        };
 
         private static readonly object _logLock = new object();
         private static readonly System.Threading.SemaphoreSlim _stdoutGate = new System.Threading.SemaphoreSlim(1, 1);

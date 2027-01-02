@@ -188,59 +188,5 @@ namespace GxMcp.Worker.Compatibility
             }
             return null;
         }
-
-        internal static object ResolveObjectDynamic(object model, Guid typeGuid, string moduleName, string objectName)
-        {
-            if (model == null || string.IsNullOrWhiteSpace(objectName)) return null;
-
-            Type qnameType = FindType("Artech.Architecture.Common.Objects.QualifiedName");
-            var objectsProp = model.GetType().GetProperty("Objects", MethodFlags);
-            var objects = objectsProp?.GetValue(model, null);
-            if (objects == null) return null;
-
-            var objectsType = objects.GetType();
-
-            if (qnameType != null)
-            {
-                try
-                {
-                    object qname = null;
-                    if (!string.IsNullOrWhiteSpace(moduleName))
-                    {
-                        var twoArgCtor = qnameType.GetConstructor(new[] { typeof(string), typeof(string) });
-                        if (twoArgCtor != null) qname = twoArgCtor.Invoke(new object[] { moduleName, objectName });
-                    }
-                    if (qname == null)
-                    {
-                        var oneArgCtor = qnameType.GetConstructor(new[] { typeof(string) });
-                        if (oneArgCtor != null) qname = oneArgCtor.Invoke(new object[] { objectName });
-                    }
-
-                    if (qname != null)
-                    {
-                        var getByQname = objectsType.GetMethod("Get", new[] { typeof(Guid), qnameType });
-                        if (getByQname != null)
-                        {
-                            var res = getByQname.Invoke(objects, new object[] { typeGuid, qname });
-                            if (res != null) return res;
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            // Fallback for Ev1 / Ev2 without QualifiedName
-            try
-            {
-                var getByString = objectsType.GetMethod("Get", new[] { typeof(Guid), typeof(string) });
-                if (getByString != null)
-                {
-                    return getByString.Invoke(objects, new object[] { typeGuid, objectName });
-                }
-            }
-            catch { }
-
-            return null;
-        }
     }
 }
