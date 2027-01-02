@@ -1,7 +1,7 @@
 import * as path from "path";
 import * as vscode from "vscode";
 import { GxFileSystemProvider, TYPE_SUFFIX } from "../gxFileSystem";
-import { GxShadowService, HydrationResult } from "../gxShadowService";
+import { GxShadowService } from "../gxShadowService";
 import { GxTreeProvider, GxTreeItem } from "../gxTreeProvider";
 import {
   GxBuildDiagnosticProvider,
@@ -2108,6 +2108,7 @@ export class CommandManager {
     }
 
     let refreshErrorMessage: string | undefined;
+    let refreshErrorFallback: string | undefined;
     for (const doc of docs) {
       if (doc.isDirty) {
         vscode.window.showWarningMessage(
@@ -2116,31 +2117,23 @@ export class CommandManager {
         continue;
       }
 
-      let refreshed = true;
       if (doc.uri.scheme === "file" && this.shadowService) {
-        const result: HydrationResult | boolean =
-          await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
-        if (typeof result === "boolean") {
-          refreshed = result;
-          if (!refreshed && !refreshErrorMessage) {
-            refreshErrorMessage = `Failed to refresh '${doc.uri.fsPath}' after extraction.`;
-          }
-        } else {
-          refreshed = result.status === "hydrated";
-          if (!refreshed && !refreshErrorMessage) {
-            refreshErrorMessage =
-              result.errorMessage || `Failed to refresh '${doc.uri.fsPath}' after extraction.`;
+        const result = await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+        if (result.status !== "hydrated") {
+          if (result.errorMessage) {
+            refreshErrorMessage ??= result.errorMessage;
+          } else {
+            refreshErrorFallback ??= `Failed to refresh '${doc.uri.fsPath}' after extraction.`;
           }
         }
       }
 
-      if (refreshed) {
-        this.provider.fireFileChange(doc.uri);
-      }
+      this.provider.fireFileChange(doc.uri);
     }
 
-    if (refreshErrorMessage) {
-      vscode.window.showErrorMessage(refreshErrorMessage);
+    const refreshMessage = refreshErrorMessage ?? refreshErrorFallback;
+    if (refreshMessage) {
+      vscode.window.showErrorMessage(refreshMessage);
     }
   }
 }

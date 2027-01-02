@@ -1148,7 +1148,7 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
     const hydratedUris: string[] = [];
     (shadowService as any).hydrateOpenedFile = async (uri: vscode.Uri) => {
       hydratedUris.push(uri.toString());
-      return true;
+      return { status: "hydrated", ok: true };
     };
 
     const shadowSelection = new vscode.Selection(0, 0, 0, 22);
@@ -1292,6 +1292,60 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
       assert.ok(!errHarness.errorMessages[0].includes("[object Object]"));
     } finally {
       errHarness.restore();
+    }
+  });
+
+  test("nexus-ide.extractProcedure shows the KB read error once when refresh fails and still fires file changes", async () => {
+    const shadowRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-extract-refresh-err-"));
+    const shadowService = new GxShadowService("http://127.0.0.1:1", shadowRoot);
+    const filePath = path.join(shadowRoot, "InvoiceCalc.gx");
+    const rulesPath = path.join(shadowRoot, "InvoiceCalc.Rules.gx");
+    fs.writeFileSync(filePath, "&Total = &Qty * &Price");
+    fs.writeFileSync(rulesPath, "Rules");
+    const shadowDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+    const rulesDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(rulesPath));
+    assert.strictEqual(shadowDoc.isDirty, false);
+    assert.strictEqual(rulesDoc.isDirty, false);
+
+    (shadowService as any).hydrateOpenedFile = async (uri: vscode.Uri) => {
+      if (uri.fsPath === rulesPath) {
+        return {
+          status: "failed",
+          ok: false,
+          errorMessage: "KB read failed for InvoiceCalc.Rules: Object locked",
+        };
+      }
+      return { status: "failed", ok: false };
+    };
+
+    const shadowSelection = new vscode.Selection(0, 0, 0, 22);
+    const shadowEditor = {
+      document: shadowDoc,
+      selection: shadowSelection,
+    } as unknown as vscode.TextEditor;
+
+    const harness = createCommandHarness({
+      activeTextEditor: shadowEditor,
+      visibleTextEditors: [shadowEditor],
+      inputBoxResult: "CalculateTotalError",
+      shadowService,
+    });
+    try {
+      const firedUris: string[] = [];
+      (harness.fsProvider as any).fireFileChange = (uri: vscode.Uri) => {
+        firedUris.push(uri.toString());
+      };
+      (harness.fsProvider as any).callMcpTool = async () => ({ status: "ok" });
+
+      await harness.commands.get("nexus-ide.extractProcedure")!();
+
+      assert.deepStrictEqual(harness.errorMessages, [
+        "KB read failed for InvoiceCalc.Rules: Object locked",
+      ]);
+      assert.deepStrictEqual(firedUris, [shadowDoc.uri.toString(), rulesDoc.uri.toString()]);
+    } finally {
+      harness.restore();
+      fs.rmSync(shadowRoot, { recursive: true, force: true });
     }
   });
 

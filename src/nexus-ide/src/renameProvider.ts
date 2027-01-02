@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { GxUriParser } from './utils/GxUriParser';
 import { GxFileSystemProvider } from './gxFileSystem';
-import { GxShadowService, HydrationResult } from './gxShadowService';
+import { GxShadowService } from './gxShadowService';
 import { formatMcpErrorMessage, hasMcpError, throwIfMcpError } from './utils/McpErrorFormatter';
 import { unwrapMcpResponsePayload } from './utils/McpResponseEnvelope';
 import { isVariableToken, stripVariablePrefix } from './utils/GxVariableToken';
@@ -789,6 +789,7 @@ export class GxRenameProvider implements vscode.RenameProvider {
         });
 
         let refreshErrorMessage: string | undefined;
+        let refreshErrorFallback: string | undefined;
         for (const doc of docs) {
             if (doc.isDirty) {
                 vscode.window.showWarningMessage(
@@ -797,31 +798,23 @@ export class GxRenameProvider implements vscode.RenameProvider {
                 continue;
             }
 
-            let refreshed = true;
             if (doc.uri.scheme === 'file' && this.shadowService) {
-                const result: HydrationResult | boolean =
-                    await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
-                if (typeof result === 'boolean') {
-                    refreshed = result;
-                    if (!refreshed && !refreshErrorMessage) {
-                        refreshErrorMessage = `Failed to refresh '${doc.uri.fsPath}' after rename.`;
-                    }
-                } else {
-                    refreshed = result.status === 'hydrated';
-                    if (!refreshed && !refreshErrorMessage) {
-                        refreshErrorMessage =
-                            result.errorMessage || `Failed to refresh '${doc.uri.fsPath}' after rename.`;
+                const result = await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+                if (result.status !== 'hydrated') {
+                    if (result.errorMessage) {
+                        refreshErrorMessage ??= result.errorMessage;
+                    } else {
+                        refreshErrorFallback ??= `Failed to refresh '${doc.uri.fsPath}' after rename.`;
                     }
                 }
             }
 
-            if (refreshed) {
-                this.provider.fireFileChange(doc.uri);
-            }
+            this.provider.fireFileChange(doc.uri);
         }
 
-        if (refreshErrorMessage) {
-            vscode.window.showErrorMessage(refreshErrorMessage);
+        const refreshMessage = refreshErrorMessage ?? refreshErrorFallback;
+        if (refreshMessage) {
+            vscode.window.showErrorMessage(refreshMessage);
         }
     }
 }

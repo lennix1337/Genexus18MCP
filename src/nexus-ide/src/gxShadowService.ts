@@ -2269,15 +2269,19 @@ export class GxShadowService {
         } catch (error) {
           Logger.debug(`[Shadow Service] Failed to read hydrating file ${filePath}: ${error}`);
         }
-        const saveKey = contentHash ?? "";
-        if (this._hydratingSaveWarnings.get(warningKey) !== saveKey) {
-          this._hydratingSaveWarnings.set(warningKey, saveKey);
+        if (
+          contentHash === undefined ||
+          this._hydratingSaveWarnings.get(warningKey) !== contentHash
+        ) {
+          if (contentHash !== undefined) {
+            this._hydratingSaveWarnings.set(warningKey, contentHash);
+          }
           const info = GxUriParser.parse(vscode.Uri.file(filePath));
           const objectLabel = info?.name
             ? `${info.name}${info.part && info.part !== "Source" ? ` (${info.part})` : ""}`
             : path.basename(filePath);
           void vscode.window.showWarningMessage(
-            `Blocked saving ${objectLabel} to GeneXus KB because this mirror file is still loading from the KB. The save did not reach the KB and the pending reload will overwrite the local file; wait for loading to finish, then reapply your changes and save again.`,
+            `Blocked saving ${objectLabel} to GeneXus KB because this mirror file is still loading from the KB. The save did not reach the KB and a successful reload can overwrite the local file; wait for loading to finish, then reapply your changes and save again.`,
           );
         }
         return "blocked";
