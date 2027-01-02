@@ -113,8 +113,5 @@ namespace GxMcp.Gateway
 
         internal static bool IsGatewayId(string? value)
             => !string.IsNullOrWhiteSpace(value) && GatewayId.IsMatch(value);
-
-        internal static bool IsWorkerTaskId(string? value)
-            => !string.IsNullOrWhiteSpace(value) && WorkerTaskId.IsMatch(value);
     }
 }
