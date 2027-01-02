@@ -2021,11 +2021,16 @@ suite("CommandManager - part QuickPick, cycling, and GxPartMapper valid parts", 
       await harness.commands.get("nexus-ide.switchPart")!();
       await harness.commands.get("nexus-ide.switchPartNext")!();
       await harness.commands.get("nexus-ide.switchPartPrevious")!();
-      await harness.commands.get("nexus-ide.switchPart.Source")!();
 
       assert.strictEqual(quickPickCalls, 0);
       assert.strictEqual(harness.executedCommands.length, 0);
       assert.strictEqual(harness.errorMessages.length, 0);
+
+      // The new picker and cycling do not disable an existing toolbar command.
+      await harness.commands.get("nexus-ide.switchPart.Source")!();
+      assert.strictEqual(harness.executedCommands.length, 1);
+      assert.strictEqual(harness.executedCommands[0].command, "vscode.open");
+      harness.executedCommands.length = 0;
 
       // 3. Direct part shortcut invalid for active object type (Events on a Procedure)
       GxUriParser.getActiveGxUri = () => vscode.Uri.parse("gxkb18:/Procedure/CalcTax.gx");
