@@ -14,8 +14,18 @@ export interface GxUriInfo {
   containerPath?: string;
 }
 
+export type HydrationState = "unhydrated" | "hydrating" | "hydrated" | "failed";
+export type PersistedHydrationState = "unhydrated" | "hydrated" | "failed";
+
+export function isPersistedHydrationState(
+  value: unknown,
+): value is PersistedHydrationState {
+  return value === "unhydrated" || value === "hydrated" || value === "failed";
+}
+
 export type MirrorIndexEntry = GxUriInfo & {
   path: string;
+  hydrationState?: PersistedHydrationState;
 };
 
 export class GxUriParser {
@@ -206,6 +216,9 @@ export class GxUriParser {
       ...entry,
       path: normalizedPath,
     };
+    if (!isPersistedHydrationState(normalizedEntry.hydrationState)) {
+      delete normalizedEntry.hydrationState;
+    }
 
     this._mirrorIndexByPath.set(normalizedPathKey, normalizedEntry);
     this._mirrorIndexByObject.set(objectKey, normalizedPath);
@@ -229,6 +242,32 @@ export class GxUriParser {
     }
 
     return this._mirrorIndexByPath.get(relativePath.toLowerCase()) || null;
+  }
+
+  static getMirrorEntryByPath(relativePath: string): MirrorIndexEntry | null {
+    const normalizedPathKey = this.normalizeRelativePath(relativePath).toLowerCase();
+    return this._mirrorIndexByPath.get(normalizedPathKey) || null;
+  }
+
+  static updateMirrorEntryHydrationState(
+    relativePath: string,
+    state: PersistedHydrationState,
+  ): boolean {
+    const normalizedPathKey = this.normalizeRelativePath(relativePath).toLowerCase();
+    const existing = this._mirrorIndexByPath.get(normalizedPathKey);
+    if (!existing) {
+      return false;
+    }
+    if (existing.hydrationState === state) {
+      return false;
+    }
+    existing.hydrationState = state;
+    const typeNameKey = this.getTypeNameKey(existing.type, existing.name);
+    const sibling = this._mirrorIndexByTypeName.get(typeNameKey);
+    if (sibling && sibling.path.toLowerCase() === normalizedPathKey) {
+      sibling.hydrationState = state;
+    }
+    return true;
   }
 
   static findMirrorSibling(type: string, name: string): MirrorIndexEntry | null {

@@ -20,6 +20,7 @@ export const COMMAND_PREFIX = "nexus-ide";
 export const COMMAND_OPEN_KB = "nexus-ide.openKb";
 export const COMMAND_INDEX_KB = "nexus-ide.indexKb";
 export const COMMAND_RESTART_BACKEND = "nexus-ide.restartBackend";
+export const COMMAND_RETRY_HYDRATION = "nexus-ide.retryHydration";
 export const COMMAND_SHOW_OUTPUT = "nexus-ide.showOutput";
 export const COMMAND_SEARCH_KB_SOURCE = "nexus-ide.searchKbSource";
 export const COMMAND_SEARCH_KB_SOURCE_TOGGLE_CASE =

@@ -21,6 +21,7 @@ import {
   runInteractiveKbPreflight,
 } from "./managers/KbPreflight";
 import { KbIndexingOptions, runKbIndexing } from "./managers/KbIndexingController";
+import { HydrationController } from "./managers/HydrationController";
 import { ShadowManager } from "./managers/ShadowManager";
 import { ContextManager } from "./managers/ContextManager";
 import { CommandManager } from "./managers/CommandManager";
@@ -37,6 +38,7 @@ import { throwIfMcpError } from "./utils/McpErrorFormatter";
 import { Logger } from "./utils/Logger";
 import { 
   COMMAND_RESTART_BACKEND,
+  COMMAND_RETRY_HYDRATION,
   COMMAND_SEARCH_KB_SOURCE,
   COMMAND_SEARCH_KB_SOURCE_CANCEL,
   COMMAND_SEARCH_KB_SOURCE_CLEAR,
@@ -134,6 +136,7 @@ let activeTestController: GxTestController | undefined;
 let activeCodeLensProvider: GxCodeLensProvider | undefined;
 let activeLanguageStatusManager: LanguageStatusManager | undefined;
 let activeSyncManager: SyncManager | undefined;
+let activeHydrationController: HydrationController | undefined;
 let initializationPromise: Promise<void> | undefined;
 
 type BootstrapReporter = (message: string) => void;
@@ -200,11 +203,6 @@ function isGatewayTimeout(error: unknown): boolean {
   return message.includes("timeout gateway");
 }
 
-function isGatewayConnectionRefused(error: unknown): boolean {
-  const message = getErrorMessage(error).toLowerCase();
-  return message.includes("connect econnrefused");
-}
-
 function isRootBrowseEntry(entry: any): boolean {
   if (!entry?.name || !entry?.type) {
     return false;
@@ -217,10 +215,6 @@ function isRootBrowseEntry(entry: any): boolean {
   const entryParent =
     typeof entry?.parent === "string" ? entry.parent.trim() : "";
   return entryParent.length === 0 || entryParent === ROOT_PARENT_NAME;
-}
-
-function containsReplacementCharacter(text: string | undefined): boolean {
-  return typeof text === "string" && text.includes("\uFFFD");
 }
 
 export async function readIndexStatus(provider: GxFileSystemProvider): Promise<any> {
@@ -729,6 +723,15 @@ export function activate(context: vscode.ExtensionContext) {
       pendingManualRestartPromise = restartTask;
       return restartTask;
     }),
+    vscode.commands.registerCommand(COMMAND_RETRY_HYDRATION, async (uri?: vscode.Uri) => {
+      if (!activeHydrationController && initializationPromise) {
+        await initializationPromise;
+      }
+      if (!activeHydrationController) {
+        return false;
+      }
+      return activeHydrationController.retryHydration(uri);
+    }),
     vscode.commands.registerCommand(COMMAND_SHOW_OUTPUT, () => {
       Logger.show();
     }),
@@ -1076,7 +1079,6 @@ function initializeExtension(
   diagnosticProvider.subscribeToEvents(context);
 
   let pendingBackendRecovery: Promise<boolean> | undefined;
-  const pendingMirrorHydrations = new Map<string, Promise<void>>();
   const recoverBackend = async (
     reason: string,
     report?: BootstrapReporter,
@@ -1173,116 +1175,26 @@ function initializeExtension(
 
   // Watch for Save event
 
-  const hydrateMirrorDocument = async (doc: vscode.TextDocument): Promise<void> => {
-    const hydrateKey = doc.uri.toString();
-    const existingHydration = pendingMirrorHydrations.get(hydrateKey);
-    if (existingHydration) {
-      await existingHydration;
-      return;
-    }
-
-    const runHydration = async (): Promise<void> => {
-      if (!GxUriParser.isGeneXusUri(doc.uri) || doc.uri.scheme !== "file") {
-        return;
-      }
-
-      const shouldHydrate =
-        doc.getText().startsWith("// GXMCP_PLACEHOLDER:") ||
-        shadowService.isPlaceholder(doc.uri.fsPath) ||
-        containsReplacementCharacter(doc.getText());
-
-      if (!shouldHydrate) {
-        return;
-      }
-
-      Logger.info(`[Nexus IDE] Hydrating mirror file: ${doc.uri.fsPath}`);
-      provider.beginInteractiveHydration();
-
-      let hydrated = false;
-      let hydrationError: unknown;
-      try {
-        hydrated = await shadowService.hydrateOpenedFile(
-          doc.uri,
-          provider,
-          doc.getText(),
-        );
-      } catch (error) {
-        hydrationError = error;
-        if (isGatewayConnectionRefused(error)) {
-          try {
-            const recovered = await recoverBackend("file hydration");
-            if (recovered) {
-              hydrated = await shadowService.hydrateOpenedFile(
-                doc.uri,
-                provider,
-                doc.getText(),
-              );
-            }
-          } catch (recoveryError) {
-            Logger.error(
-              `[Nexus IDE] Backend recovery failed for ${doc.uri.fsPath}: ${recoveryError}`,
-            );
-            return;
-          }
-        } else {
-          Logger.error(`[Nexus IDE] Hydration failed for ${doc.uri.fsPath}: ${error}`);
-          return;
-        }
-      } finally {
-        provider.endInteractiveHydration();
-      }
-      if (!hydrated && shadowService.isPlaceholder(doc.uri.fsPath)) {
-        Logger.error(
-          `[Nexus IDE] Hydration failed for ${doc.uri.fsPath}: ${hydrationError ?? "hydrate returned false"}`,
-        );
-      }
-      if (!hydrated || doc.isDirty) {
-        return;
-      }
-
-      let hydratedText: string;
-      try {
-        hydratedText = fs.readFileSync(doc.uri.fsPath, "utf8");
-      } catch (error) {
-        Logger.error(`[Nexus IDE] Failed to read hydrated mirror file: ${error}`);
-        return;
-      }
-
-      if (
-        !hydratedText ||
-        hydratedText.startsWith("// GXMCP_PLACEHOLDER:") ||
-        hydratedText === doc.getText()
-      ) {
-        return;
-      }
-
-      provider.fireFileChange(doc.uri);
-      const activeEditor = vscode.window.activeTextEditor;
-      if (activeEditor?.document.uri.toString() === doc.uri.toString()) {
-        try {
-          await vscode.commands.executeCommand("workbench.action.files.revert");
-        } catch (error) {
-          Logger.error(
-            `[Nexus IDE] Failed to revert hydrated mirror file ${doc.uri.fsPath}: ${error}`,
-          );
-        }
-      }
-
+  const hydrationController = new HydrationController({
+    provider,
+    shadowService,
+    languageStatusManager,
+    recoverBackend: (reason) => recoverBackend(reason),
+    scheduleDiagnosticRefresh: (uri) => {
       setTimeout(() => {
         const refreshedDoc = vscode.workspace.textDocuments.find(
-          (candidate) => candidate.uri.toString() === doc.uri.toString(),
+          (candidate) => candidate.uri.toString() === uri.toString(),
         );
         if (refreshedDoc) {
           void diagnosticProvider.refreshDiagnostics(refreshedDoc);
         }
       }, 2000);
-    };
+    },
+  });
+  activeHydrationController = hydrationController;
 
-    const hydrationPromise = runHydration().finally(() => {
-      pendingMirrorHydrations.delete(hydrateKey);
-    });
-    pendingMirrorHydrations.set(hydrateKey, hydrationPromise);
-    await hydrationPromise;
+  const hydrateMirrorDocument = async (doc: vscode.TextDocument): Promise<void> => {
+    await hydrationController.hydrateMirrorDocument(doc);
   };
 
   context.subscriptions.push(
@@ -1295,6 +1207,9 @@ function initializeExtension(
     }),
     vscode.workspace.onDidOpenTextDocument(async (doc: vscode.TextDocument) => {
       await hydrateMirrorDocument(doc);
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc: vscode.TextDocument) => {
+      hydrationController.clearFailureNotification(doc.uri);
     }),
     vscode.window.onDidChangeActiveTextEditor(async (editor) => {
       if (!editor) {
@@ -1338,6 +1253,7 @@ export async function deactivate(): Promise<void> {
   activeLanguageStatusManager = undefined;
   activeSyncManager?.dispose();
   activeSyncManager = undefined;
+  activeHydrationController = undefined;
   pendingManualRestartPromise = undefined;
   if (activeShadowService) {
     try {

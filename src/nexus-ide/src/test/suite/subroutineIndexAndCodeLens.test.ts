@@ -67,7 +67,8 @@ async function openShadowDoc(
   return {
     doc,
     cleanup: () => {
-      fs.rmSync(shadowRoot, { recursive: true, force: true });
+      // Windows releases VS Code's watcher on a just-closed editor asynchronously.
+      fs.rmSync(shadowRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     },
   };
 }

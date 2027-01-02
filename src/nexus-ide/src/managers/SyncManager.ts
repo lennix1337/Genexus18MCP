@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import * as path from "path";
 import { GX_SCHEME } from "../constants";
 import { GxFileSystemProvider } from "../gxFileSystem";
-import { GxShadowService } from "../gxShadowService";
+import { GxShadowService, HydrationResult } from "../gxShadowService";
 import {
   GxSubscriptionHttpError,
   GxSubscriptionStream,
@@ -290,15 +290,23 @@ export class SyncManager {
     }
 
     let hydrated = false;
+    let hydrationErrorMessage: string | undefined;
     try {
-      hydrated = await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+      const hydrationResult: HydrationResult | boolean =
+        await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+      if (typeof hydrationResult === "boolean") {
+        hydrated = hydrationResult;
+      } else {
+        hydrated = hydrationResult.status === "hydrated";
+        hydrationErrorMessage = hydrationResult.errorMessage;
+      }
     } catch (error) {
       Logger.error(`[SyncManager] Manual sync failed for ${doc.uri.fsPath}: ${error}`);
     }
 
     if (!hydrated) {
       void vscode.window.showErrorMessage(
-        "Failed to synchronize object with KB.",
+        hydrationErrorMessage || "Failed to synchronize object with KB.",
       );
       return false;
     }
@@ -626,7 +634,12 @@ export class SyncManager {
         }
 
         // Proactively hydrate to update .gx_mirror file on disk
-        const success = await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+        const hydrationResult: HydrationResult | boolean =
+          await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+        const success =
+          typeof hydrationResult === "boolean"
+            ? hydrationResult
+            : hydrationResult.status === "hydrated";
         if (success) {
           // Invalidate internal provider caches and tell VS Code to reload the file natively
           this.provider.fireFileChange(doc.uri);

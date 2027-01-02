@@ -648,6 +648,12 @@
         "icon": "$(debug-restart)"
       },
       {
+        "command": "nexus-ide.retryHydration",
+        "title": "Retry Loading Object from KB",
+        "category": "GeneXus",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "nexus-ide.showOutput",
         "title": "Show Output Log",
         "category": "GeneXus",
@@ -656,6 +662,10 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "nexus-ide.retryHydration",
+          "when": "false"
+        },
         {
           "command": "nexus-ide.switchPart.Structure",
           "when": "false"
