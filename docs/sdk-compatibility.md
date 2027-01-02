@@ -54,11 +54,21 @@ The build target runs `scripts/validate-gx-sdk.ps1` before resolving references.
 - `GXMCP_SDK_ASSEMBLY_MISSING`
 - `GXMCP_SDK_FINGERPRINT_DRIFT`
 
-`GXMCP_SDK_FINGERPRINT_DRIFT` means an installed assembly differs from the manifest. The line ends with the Authenticode result of that file:
+`GXMCP_SDK_FINGERPRINT_DRIFT` means an installed assembly differs from the manifest. The line carries the Authenticode result of that file:
 
 - `authenticode=unsigned`: the file has no Authenticode signature, but its strong name carries a GeneXus public key token and verifies. GeneXus ships its assemblies this way, so another build is a diagnostic only and the Worker starts.
 - `authenticode=verified`: a valid GeneXus/Artech signature. The Worker starts.
-- `authenticode=failed`: a signature is invalid or belongs to another publisher, or an unsigned file has no valid GeneXus strong name. The Worker refuses to start, and the Gateway and `genexus_doctor` report `GXMCP_SDK_FINGERPRINT_DRIFT` with the path.
+- `authenticode=failed`: a signature is invalid or belongs to another publisher, or an unsigned file has no valid GeneXus strong name. The Worker refuses to start, and the Gateway and `genexus_doctor` report `GXMCP_SDK_FINGERPRINT_DRIFT` with the path. The line also carries `publicKeyToken=<token>` (`none` when the file has no strong name).
+
+### Trusting a GeneXus key the Worker does not know
+
+GeneXus occasionally ships a hotfix, or a build delivered to a single customer, whose assemblies are signed with a strong-name key that is not in the Worker's built-in list. The Worker then refuses to start with `authenticode=failed publicKeyToken=<token>`. You do not have to wait for a release:
+
+1. Confirm the file is the one GeneXus delivered (installer or hotfix package from GeneXus, installation folder writable only by administrators).
+2. Set `GXMCP_TRUSTED_SDK_KEY_TOKENS` to the reported token in the environment of the MCP client that launches the Gateway, for example `GXMCP_TRUSTED_SDK_KEY_TOKENS=0123456789abcdef`. Several tokens are separated by comma or semicolon.
+3. Restart the client.
+
+The strong name of the file is still verified, so a tampered assembly is refused even when its token is listed. A file accepted this way is reported as `authenticode=unsigned publicKeyToken=<token> trust=operator`, so `genexus_whoami` shows which assemblies rely on your decision. The variable does not relax anything else: a file with an invalid or foreign Authenticode signature, or without a strong name, is still refused. A malformed entry refuses startup with `GXMCP_SDK_TRUST_CONFIG_INVALID` instead of being ignored. Listing a token trusts every assembly signed with that key, so list only keys you have confirmed with GeneXus.
 
 The Gateway also starts the Worker only on a configured installation root, and UNC paths are refused.
 

@@ -80,12 +80,12 @@ namespace GxMcp.Worker
 
         public static SdkCompatibilityResult Validate(string sdkPath, string manifestPath)
         {
-            return Validate(sdkPath, manifestPath, FileVersionInfoFor, VerifyGeneXusAuthenticodeSignature);
+            return Validate(sdkPath, manifestPath, FileVersionInfoFor, null);
         }
 
         public static SdkCompatibilityResult Validate(string sdkPath, string manifestPath, Func<string, string> versionReader)
         {
-            return Validate(sdkPath, manifestPath, versionReader, VerifyGeneXusAuthenticodeSignature);
+            return Validate(sdkPath, manifestPath, versionReader, null);
         }
 
         public static SdkCompatibilityResult Validate(
@@ -94,12 +94,27 @@ namespace GxMcp.Worker
             Func<string, string> versionReader,
             Func<string, SdkSignatureStatus> signatureVerifier)
         {
+            return Validate(sdkPath, manifestPath, versionReader, signatureVerifier, Environment.GetEnvironmentVariable(OperatorPublicKeyTokensVariable));
+        }
+
+        internal static SdkCompatibilityResult Validate(
+            string sdkPath,
+            string manifestPath,
+            Func<string, string> versionReader,
+            Func<string, SdkSignatureStatus> signatureVerifier,
+            string operatorPublicKeyTokens)
+        {
             if (IsUncPath(sdkPath))
                 return Fail("GXMCP_SDK_PATH_UNTRUSTED", "GXMCP_SDK_PATH_UNTRUSTED path=" + sdkPath);
             if (string.IsNullOrWhiteSpace(sdkPath) || !Directory.Exists(sdkPath))
                 return Fail("GXMCP_SDK_PATH_MISSING", "GXMCP_SDK_PATH_MISSING path=<missing>");
             if (string.IsNullOrWhiteSpace(manifestPath) || !File.Exists(manifestPath))
                 return Fail("GXMCP_SDK_MANIFEST_MISSING", "GXMCP_SDK_MANIFEST_MISSING manifest=" + (manifestPath ?? "<missing>"));
+
+            // A mistyped token must not silently fall back to the built-in list: the operator would
+            // believe the hotfix key is trusted and only see a refusal at the next start.
+            if (!TryParsePublicKeyTokens(operatorPublicKeyTokens, out string[] operatorTokens, out string invalidToken))
+                return Fail("GXMCP_SDK_TRUST_CONFIG_INVALID", "GXMCP_SDK_TRUST_CONFIG_INVALID variable=" + OperatorPublicKeyTokensVariable + " entry=" + invalidToken + " expected=16 hexadecimal characters per token, separated by comma or semicolon");
 
             JObject manifest;
             try { manifest = JObject.Parse(File.ReadAllText(manifestPath)); }
@@ -127,7 +142,7 @@ namespace GxMcp.Worker
             var assemblies = manifest["assemblies"] as JArray;
             if (assemblies == null || assemblies.Count == 0)
                 return Fail("GXMCP_SDK_MANIFEST_INVALID", "GXMCP_SDK_MANIFEST_INVALID manifest=" + manifestPath + " error=assemblies");
-            Func<string, SdkSignatureStatus> verifySignature = signatureVerifier ?? VerifyGeneXusAuthenticodeSignature;
+            Func<string, SdkSignatureStatus> verifySignature = signatureVerifier ?? (path => VerifyGeneXusAuthenticodeSignature(path, operatorTokens));
             var fingerprintDrift = new List<string>();
             var untrustedDrift = new List<string>();
             foreach (var token in assemblies)
@@ -154,9 +169,15 @@ namespace GxMcp.Worker
                     if (signature == SdkSignatureStatus.Verified)
                         fingerprintDrift.Add(drift + " authenticode=verified");
                     else if (signature == SdkSignatureStatus.Unsigned)
-                        fingerprintDrift.Add(drift + " authenticode=unsigned");
+                    {
+                        // Say so when the file only passed because the operator trusted its key.
+                        string acceptedToken = ReadPublicKeyToken(filePath);
+                        bool byOperator = Array.IndexOf(GeneXusPublicKeyTokens, acceptedToken) < 0 && Array.IndexOf(operatorTokens, acceptedToken) >= 0;
+                        fingerprintDrift.Add(drift + " authenticode=unsigned" + (byOperator ? " publicKeyToken=" + acceptedToken + " trust=operator" : string.Empty));
+                    }
                     else
-                        untrustedDrift.Add(drift + " authenticode=failed");
+                        // The token is what the operator needs to decide whether to trust this build.
+                        untrustedDrift.Add(drift + " authenticode=failed publicKeyToken=" + ReadPublicKeyToken(filePath));
                 }
             }
             if (untrustedDrift.Count > 0)
@@ -275,7 +296,7 @@ namespace GxMcp.Worker
             return info.ProductVersion ?? string.Empty;
         }
 
-        private static SdkSignatureStatus VerifyGeneXusAuthenticodeSignature(string filePath)
+        private static SdkSignatureStatus VerifyGeneXusAuthenticodeSignature(string filePath, string[] operatorTokens)
         {
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return SdkSignatureStatus.Untrusted;
 
@@ -319,7 +340,7 @@ namespace GxMcp.Worker
                 try
                 {
                     if (status == TrustENoSignature)
-                        return HasGeneXusStrongName(filePath) ? SdkSignatureStatus.Unsigned : SdkSignatureStatus.Untrusted;
+                        return HasTrustedStrongName(filePath, GeneXusPublicKeyTokens, operatorTokens) ? SdkSignatureStatus.Unsigned : SdkSignatureStatus.Untrusted;
                     if (status != 0) return SdkSignatureStatus.Untrusted;
                     using (var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(filePath)))
                     {
@@ -351,15 +372,57 @@ namespace GxMcp.Worker
         // 560b7a861f66753b signs GeneXus.TeamDevClient.Architecture.BL.dll in some GeneXus 18 builds.
         private static readonly string[] GeneXusPublicKeyTokens = { "6f5bf81c27b6b8aa", "345cfb9b3a335f14", "560b7a861f66753b" };
 
-        private static bool HasGeneXusStrongName(string filePath)
+        // GeneXus has shipped assemblies under a key that was not in the list above (a hotfix, or a
+        // build delivered to one customer). The operator of that installation lists its token here
+        // instead of waiting for a release; the strong name itself is still verified.
+        internal const string OperatorPublicKeyTokensVariable = "GXMCP_TRUSTED_SDK_KEY_TOKENS";
+
+        internal static bool TryParsePublicKeyTokens(string raw, out string[] tokens, out string invalidEntry)
         {
-            byte[] token = System.Reflection.AssemblyName.GetAssemblyName(filePath).GetPublicKeyToken();
-            if (token == null) return false;
-            string hex = BitConverter.ToString(token).Replace("-", "").ToLowerInvariant();
+            invalidEntry = null;
+            var parsed = new List<string>();
+            foreach (string part in (raw ?? string.Empty).Split(',', ';'))
+            {
+                string entry = part.Trim().Trim('"').ToLowerInvariant();
+                if (entry.Length == 0) continue;
+                bool hex = entry.Length == 16;
+                for (int i = 0; hex && i < entry.Length; i++)
+                    hex = (entry[i] >= '0' && entry[i] <= '9') || (entry[i] >= 'a' && entry[i] <= 'f');
+                if (!hex)
+                {
+                    tokens = new string[0];
+                    invalidEntry = part.Trim();
+                    return false;
+                }
+                if (!parsed.Contains(entry)) parsed.Add(entry);
+            }
+            tokens = parsed.ToArray();
+            return true;
+        }
+
+        // "none" for a file that is not an assembly or has no strong name.
+        internal static string ReadPublicKeyToken(string filePath)
+        {
+            try
+            {
+                byte[] token = System.Reflection.AssemblyName.GetAssemblyName(filePath).GetPublicKeyToken();
+                if (token == null || token.Length == 0) return "none";
+                return BitConverter.ToString(token).Replace("-", "").ToLowerInvariant();
+            }
+            catch
+            {
+                return "none";
+            }
+        }
+
+        internal static bool HasTrustedStrongName(string filePath, string[] builtInTokens, string[] operatorTokens)
+        {
+            string hex = ReadPublicKeyToken(filePath);
+            if (Array.IndexOf(builtInTokens ?? new string[0], hex) < 0 && Array.IndexOf(operatorTokens ?? new string[0], hex) < 0)
+                return false;
             bool wasVerified = false;
             // force: verify the signature even where the machine registers a verification skip.
-            return Array.IndexOf(GeneXusPublicKeyTokens, hex) >= 0
-                && StrongNameSignatureVerificationEx(filePath, true, ref wasVerified);
+            return StrongNameSignatureVerificationEx(filePath, true, ref wasVerified);
         }
 
         [DllImport("mscoree.dll", CharSet = CharSet.Unicode)]
