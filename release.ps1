@@ -1531,6 +1531,9 @@ if ($DryRun) { Warn "[DRY-RUN] publish/ artefacts are not checked by a dry run."
 $extDir = Join-Path $root 'src\nexus-ide'
 $vsixPath = Join-Path $root "nexus-ide-$Version.vsix"
 if (-not $SkipBuild) {
+    # The preflight's 'CLI lint' needs the root dev dependencies; a fresh checkout has none.
+    Step "Installing root dependencies"
+    Invoke-Cmd 'npm' @('--prefix', $root, 'ci')
     Step "Building Nexus IDE VSIX"
     Invoke-Cmd 'npm' @('--prefix', $extDir, 'ci')
     Invoke-Cmd 'npm' @('--prefix', $extDir, 'run', 'compile')

@@ -290,9 +290,12 @@ function New-PreflightPhaseState {
         $startInfo.CreateNoWindow = $true
         $startInfo.RedirectStandardOutput = $true
         $startInfo.RedirectStandardError = $true
+        # No phase may wait on a keyboard: give each one an already-closed stdin.
+        $startInfo.RedirectStandardInput = $true
         foreach ($argument in $Arguments) { [void]$startInfo.ArgumentList.Add([string]$argument) }
         $process.StartInfo = $startInfo
         if (-not $process.Start()) { throw "Could not start '$Executable'." }
+        $process.StandardInput.Close()
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
     } catch {
