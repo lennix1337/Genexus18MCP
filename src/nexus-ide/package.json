@@ -116,7 +116,7 @@
           {
             "id": "openKb",
             "title": "Open a Knowledge Base",
-            "description": "Trust your workspace and select your GeneXus Knowledge Base folder (containing a `.gxw` file) to start the local MCP backend and mount KB Explorer.\n[Open Knowledge Base](command:nexus-ide.openKb)",
+            "description": "Trust your workspace and run **GeneXus: Open KB** to start the local MCP backend and mount KB Explorer. It prompts for your KB folder (containing a `.gxw` file) when `genexus.kbPath` is unset, or opens the configured KB immediately.\n[Open Knowledge Base](command:nexus-ide.openKb)",
             "media": {
               "markdown": "resources/walkthroughs/open-kb.md"
             },
