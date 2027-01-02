@@ -8,6 +8,7 @@ using Artech.Architecture.Common.Objects;
 using Artech.Genexus.Common.Objects;
 using Artech.Genexus.Common.Parts;
 using GxMcp.Worker.Helpers;
+using GxMcp.Worker.Models;
 using GxMcp.Worker.Utils;
 
 namespace GxMcp.Worker.Services
@@ -58,19 +59,18 @@ namespace GxMcp.Worker.Services
                 string selfNode = obj.Name.Replace(":", "_");
                 md.AppendLine($"  {selfNode}[{obj.Name}]");
                 
-                var references = new List<string>();
-                foreach(var refLink in obj.GetReferences())
+                var index = _objectService.GetLoadedIndexOrNull();
+                var rawReferences = obj.GetReferences();
+                var references = rawReferences != null
+                    ? CollectInterestingDependencies(
+                        rawReferences.Select(refLink => refLink?.To),
+                        index,
+                        toKey => obj.Model.Objects.Get(toKey))
+                    : new List<string>();
+                foreach (var targetName in references)
                 {
-                    try {
-                        var targetObj = refLink.To != null ? obj.Model.Objects.Get(refLink.To) : null;
-                        if (targetObj != null && IsInteresting(targetObj))
-                        {
-                            string targetName = targetObj.Name;
-                            string targetNode = targetName.Replace(":", "_");
-                            md.AppendLine($"  {selfNode} --> {targetNode}[{targetName}]");
-                            references.Add(targetName);
-                        }
-                    } catch {}
+                    string targetNode = targetName.Replace(":", "_");
+                    md.AppendLine($"  {selfNode} --> {targetNode}[{targetName}]");
                 }
                 md.AppendLine("```");
                 md.AppendLine();
@@ -162,7 +162,56 @@ namespace GxMcp.Worker.Services
             return json["source"] != null ? json["source"].ToString() : "";
         }
 
-        private bool IsInteresting(KBObject obj)
+        internal static List<string> CollectInterestingDependencies<TKey>(
+            IEnumerable<TKey> targetKeys,
+            SearchIndex index,
+            Func<TKey, KBObject> sdkGet)
+        {
+            var references = new List<string>();
+            if (targetKeys == null) return references;
+
+            var seenRefKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var toKey in targetKeys)
+            {
+                try
+                {
+                    if (toKey == null) continue;
+                    string refKey = ReferenceEdgeResolver.SafeKeyText(toKey);
+                    if (!string.IsNullOrEmpty(refKey) && !seenRefKeys.Add(refKey)) continue;
+
+                    var edge = ReferenceEdgeResolver.Resolve(
+                        index,
+                        refKey,
+                        sdkGet != null ? (Func<KBObject>)(() => sdkGet(toKey)) : null);
+                    if (edge != null && !string.IsNullOrEmpty(edge.Name) && IsInterestingEdge(edge))
+                    {
+                        references.Add(edge.Name);
+                    }
+                }
+                catch { }
+            }
+
+            return references;
+        }
+
+        internal static bool IsInterestingType(string type)
+        {
+            return string.Equals(type, "Procedure", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "Transaction", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "WebPanel", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "Table", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "DataProvider", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsInterestingEdge(ResolvedReferenceEdge edge)
+        {
+            if (edge == null) return false;
+            if (!string.IsNullOrEmpty(edge.Type))
+                return IsInterestingType(edge.Type);
+            return edge.SdkObject != null && IsInteresting(edge.SdkObject);
+        }
+
+        private static bool IsInteresting(KBObject obj)
         {
             return obj is Procedure || obj is Transaction || obj is WebPanel || obj is Table || obj is DataProvider;
         }
