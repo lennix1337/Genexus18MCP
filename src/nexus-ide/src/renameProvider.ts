@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { GxUriParser } from './utils/GxUriParser';
 import { GxFileSystemProvider } from './gxFileSystem';
-import { GxShadowService } from './gxShadowService';
+import { GxShadowService, HydrationResult } from './gxShadowService';
 import { formatMcpErrorMessage, hasMcpError, throwIfMcpError } from './utils/McpErrorFormatter';
 import { unwrapMcpResponsePayload } from './utils/McpResponseEnvelope';
 import { isVariableToken, stripVariablePrefix } from './utils/GxVariableToken';
@@ -788,6 +788,7 @@ export class GxRenameProvider implements vscode.RenameProvider {
             return GxUriParser.getObjectName(doc.uri).toLowerCase() === objectName.toLowerCase();
         });
 
+        let refreshErrorMessage: string | undefined;
         for (const doc of docs) {
             if (doc.isDirty) {
                 vscode.window.showWarningMessage(
@@ -796,11 +797,31 @@ export class GxRenameProvider implements vscode.RenameProvider {
                 continue;
             }
 
+            let refreshed = true;
             if (doc.uri.scheme === 'file' && this.shadowService) {
-                await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+                const result: HydrationResult | boolean =
+                    await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+                if (typeof result === 'boolean') {
+                    refreshed = result;
+                    if (!refreshed && !refreshErrorMessage) {
+                        refreshErrorMessage = `Failed to refresh '${doc.uri.fsPath}' after rename.`;
+                    }
+                } else {
+                    refreshed = result.status === 'hydrated';
+                    if (!refreshed && !refreshErrorMessage) {
+                        refreshErrorMessage =
+                            result.errorMessage || `Failed to refresh '${doc.uri.fsPath}' after rename.`;
+                    }
+                }
             }
 
-            this.provider.fireFileChange(doc.uri);
+            if (refreshed) {
+                this.provider.fireFileChange(doc.uri);
+            }
+        }
+
+        if (refreshErrorMessage) {
+            vscode.window.showErrorMessage(refreshErrorMessage);
         }
     }
 }

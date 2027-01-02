@@ -234,6 +234,7 @@ export class GxShadowService {
   private _fileHashes = new Map<string, string>();
   private _fileContentCache = new Map<string, string>();
   private _hydrationStates = new Map<string, HydrationState>();
+  private _hydratingSaveWarnings = new Map<string, string>();
   private readonly MAX_HASHES = 500;
   private readonly _materializationConcurrency: number;
   private readonly _indexFlushDebounceMs: number;
@@ -461,6 +462,9 @@ export class GxShadowService {
   ): void {
     const key = this.normalizeHydrationKey(filePath);
     this._hydrationStates.set(key, state);
+    if (state !== "hydrating") {
+      this._hydratingSaveWarnings.delete(key);
+    }
 
     if (options?.persist === false || state === "hydrating") {
       return;
@@ -2258,6 +2262,24 @@ export class GxShadowService {
         Logger.debug(
           `[Shadow Service] Skipping KB sync while mirror file is hydrating: ${filePath}`,
         );
+        const warningKey = this.normalizeHydrationKey(filePath);
+        let contentHash: string | undefined;
+        try {
+          contentHash = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+        } catch (error) {
+          Logger.debug(`[Shadow Service] Failed to read hydrating file ${filePath}: ${error}`);
+        }
+        const saveKey = contentHash ?? "";
+        if (this._hydratingSaveWarnings.get(warningKey) !== saveKey) {
+          this._hydratingSaveWarnings.set(warningKey, saveKey);
+          const info = GxUriParser.parse(vscode.Uri.file(filePath));
+          const objectLabel = info?.name
+            ? `${info.name}${info.part && info.part !== "Source" ? ` (${info.part})` : ""}`
+            : path.basename(filePath);
+          void vscode.window.showWarningMessage(
+            `Blocked saving ${objectLabel} to GeneXus KB because this mirror file is still loading from the KB. The save did not reach the KB and the pending reload will overwrite the local file; wait for loading to finish, then reapply your changes and save again.`,
+          );
+        }
         return "blocked";
       }
 
