@@ -88,7 +88,7 @@ suite("GxRenameProvider - editor refresh on rename", () => {
     let hydrateCalledWith: vscode.Uri | undefined;
     (shadowService as any).hydrateOpenedFile = async (uri: vscode.Uri) => {
       hydrateCalledWith = uri;
-      return true;
+      return { status: "hydrated", ok: true };
     };
 
     let fireFileChangeCalledWith: vscode.Uri | undefined;
@@ -129,7 +129,7 @@ suite("GxRenameProvider - editor refresh on rename", () => {
     let hydrateCalled = false;
     (shadowService as any).hydrateOpenedFile = async () => {
       hydrateCalled = true;
-      return true;
+      return { status: "hydrated", ok: true };
     };
 
     let fireFileChangeCalled = false;
@@ -182,7 +182,7 @@ suite("GxRenameProvider - editor refresh on rename", () => {
     let hydrateCalled = false;
     (shadowService as any).hydrateOpenedFile = async () => {
       hydrateCalled = true;
-      return true;
+      return { status: "hydrated", ok: true };
     };
 
     let fireFileChangeCalled = false;
@@ -211,6 +211,75 @@ suite("GxRenameProvider - editor refresh on rename", () => {
     assert.strictEqual(fireFileChangeCalled, false, "fireFileChange must NOT be invoked for a dirty document");
     assert.ok(warnedAboutDirty, "expected the user to be warned that the dirty document was skipped");
   });
+
+  test("shows the KB read error once per rename when refresh fails and still fires file change", async () => {
+    const shadowRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-rename-refresh-err-"));
+    try {
+      const shadowService = new GxShadowService("http://127.0.0.1:1", shadowRoot);
+      const filePath = path.join(shadowRoot, "Total.gx");
+      const rulesPath = path.join(shadowRoot, "Total.Rules.gx");
+      fs.writeFileSync(filePath, "&Total = 1");
+      fs.writeFileSync(rulesPath, "Rules");
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+      const rulesDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(rulesPath));
+
+      const fsProvider = new GxFileSystemProvider();
+      (fsProvider as any).refactor = async (args: any) => {
+        if (args.dryRun) {
+          return {
+            status: "ok",
+            code: "DryRun",
+            result: { preview: { action: "RenameVariable", objectName: "Total", oldName: "Total", newName: "NewTotal" } },
+          };
+        }
+        return { message: "Renamed OK" };
+      };
+      const rulesName = path.basename(rulesPath).toLowerCase();
+      (shadowService as any).hydrateOpenedFile = async (uri: vscode.Uri) => {
+        if (path.basename(uri.fsPath).toLowerCase() === rulesName) {
+          return {
+            status: "failed",
+            ok: false,
+            errorMessage: "Failed to read Total Rules from KB: Object locked",
+          };
+        }
+        return { status: "failed", ok: false };
+      };
+
+      const firedUris: string[] = [];
+      (fsProvider as any).fireFileChange = (uri: vscode.Uri) => {
+        firedUris.push(uri.toString());
+      };
+
+      const shownErrors: string[] = [];
+      const origShowError = vscode.window.showErrorMessage;
+      (vscode.window as any).showErrorMessage = async (message: string) => {
+        shownErrors.push(message);
+        return undefined;
+      };
+
+      try {
+        const provider = new GxRenameProvider(fsProvider, shadowService);
+        const wordStart = doc.getText().indexOf("Total");
+        const position = new vscode.Position(0, wordStart + 1);
+        const edit = await withStubbedRenamePrompts(() =>
+          provider.provideRenameEdits(doc, position, "NewTotal", NO_TOKEN),
+        );
+
+        assert.ok(edit, "expected WorkspaceEdit on successful rename");
+        assert.deepStrictEqual(shownErrors, [
+          "Failed to read Total Rules from KB: Object locked",
+        ]);
+        assert.strictEqual(firedUris.length, 2);
+        assert.ok(firedUris.includes(doc.uri.toString()));
+        assert.ok(firedUris.includes(rulesDoc.uri.toString()));
+      } finally {
+        (vscode.window as any).showErrorMessage = origShowError;
+      }
+    } finally {
+      fs.rmSync(shadowRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 suite("GxRenameProvider - pre-rename dirty document guard", () => {
@@ -236,7 +305,7 @@ suite("GxRenameProvider - pre-rename dirty document guard", () => {
       return { message: "Renamed OK" };
     };
     (fsProvider as any).fireFileChange = () => {};
-    (shadowService as any).hydrateOpenedFile = async () => true;
+    (shadowService as any).hydrateOpenedFile = async () => ({ status: "hydrated", ok: true });
 
     let warningShown = false;
     const provider = new GxRenameProvider(fsProvider, shadowService);
@@ -276,7 +345,7 @@ suite("GxRenameProvider - pre-rename dirty document guard", () => {
       return { message: "Renamed OK" };
     };
     (fsProvider as any).fireFileChange = () => {};
-    (shadowService as any).hydrateOpenedFile = async () => true;
+    (shadowService as any).hydrateOpenedFile = async () => ({ status: "hydrated", ok: true });
 
     const provider = new GxRenameProvider(fsProvider, shadowService);
     const wordStart = doc.getText().indexOf("Total");
@@ -316,7 +385,7 @@ suite("GxRenameProvider - pre-rename dirty document guard", () => {
       return { message: "Renamed OK" };
     };
     (fsProvider as any).fireFileChange = () => {};
-    (shadowService as any).hydrateOpenedFile = async () => true;
+    (shadowService as any).hydrateOpenedFile = async () => ({ status: "hydrated", ok: true });
 
     const originalShowWarning = vscode.window.showWarningMessage;
     const originalShowInfo = vscode.window.showInformationMessage;
@@ -367,7 +436,7 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
 
     const fsProvider = new GxFileSystemProvider();
     (fsProvider as any).fireFileChange = () => {};
-    (shadowService as any).hydrateOpenedFile = async () => true;
+    (shadowService as any).hydrateOpenedFile = async () => ({ status: "hydrated", ok: true });
 
     const receivedCalls: any[] = [];
     (fsProvider as any).refactor = async (args: any) => {
@@ -408,7 +477,7 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
 
     const fsProvider = new GxFileSystemProvider();
     (fsProvider as any).fireFileChange = () => {};
-    (shadowService as any).hydrateOpenedFile = async () => true;
+    (shadowService as any).hydrateOpenedFile = async () => ({ status: "hydrated", ok: true });
     (fsProvider as any).queryObjects = async () => ({
       results: [{ name: "AttributeBlue", type: "Attribute" }],
     });
@@ -472,7 +541,7 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
 
         const fsProvider = new GxFileSystemProvider();
         (fsProvider as any).fireFileChange = () => {};
-        (shadowService as any).hydrateOpenedFile = async () => true;
+        (shadowService as any).hydrateOpenedFile = async () => ({ status: "hydrated", ok: true });
         (fsProvider as any).queryObjects = async () => ({
           status: "ok",
           result: {
@@ -563,7 +632,7 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
 
       const fsProvider = new GxFileSystemProvider();
       (fsProvider as any).fireFileChange = () => {};
-      (shadowService as any).hydrateOpenedFile = async () => true;
+      (shadowService as any).hydrateOpenedFile = async () => ({ status: "hydrated", ok: true });
       (fsProvider as any).queryObjects = async () => ({
         results: [
           { name: "Customer", type: "Transaction", description: "Customer Transaction" },
@@ -728,7 +797,7 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
       let hydrateCalled = false;
       (shadowService as any).hydrateOpenedFile = async () => {
         hydrateCalled = true;
-        return true;
+        return { status: "hydrated", ok: true };
       };
       let fireFileChangeCalled = false;
       (fsProvider as any).fireFileChange = () => {
@@ -785,7 +854,7 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
     let hydrateCalled = false;
     (shadowService as any).hydrateOpenedFile = async () => {
       hydrateCalled = true;
-      return true;
+      return { status: "hydrated", ok: true };
     };
 
     const shownErrors: string[] = [];
@@ -826,7 +895,7 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
 
       const fsProvider = new GxFileSystemProvider();
       (fsProvider as any).fireFileChange = () => {};
-      (shadowService as any).hydrateOpenedFile = async () => true;
+      (shadowService as any).hydrateOpenedFile = async () => ({ status: "hydrated", ok: true });
 
       const receivedCalls: any[] = [];
       (fsProvider as any).refactor = async (args: any) => {

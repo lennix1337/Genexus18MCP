@@ -2107,6 +2107,8 @@ export class CommandManager {
       docs.push(activeDoc);
     }
 
+    let refreshErrorMessage: string | undefined;
+    let refreshErrorFallback: string | undefined;
     for (const doc of docs) {
       if (doc.isDirty) {
         vscode.window.showWarningMessage(
@@ -2116,10 +2118,22 @@ export class CommandManager {
       }
 
       if (doc.uri.scheme === "file" && this.shadowService) {
-        await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+        const result = await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+        if (result.status !== "hydrated") {
+          if (result.errorMessage) {
+            refreshErrorMessage ??= result.errorMessage;
+          } else {
+            refreshErrorFallback ??= `Failed to refresh '${doc.uri.fsPath}' after extraction.`;
+          }
+        }
       }
 
       this.provider.fireFileChange(doc.uri);
+    }
+
+    const refreshMessage = refreshErrorMessage ?? refreshErrorFallback;
+    if (refreshMessage) {
+      vscode.window.showErrorMessage(refreshMessage);
     }
   }
 }

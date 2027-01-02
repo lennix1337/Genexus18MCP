@@ -788,6 +788,8 @@ export class GxRenameProvider implements vscode.RenameProvider {
             return GxUriParser.getObjectName(doc.uri).toLowerCase() === objectName.toLowerCase();
         });
 
+        let refreshErrorMessage: string | undefined;
+        let refreshErrorFallback: string | undefined;
         for (const doc of docs) {
             if (doc.isDirty) {
                 vscode.window.showWarningMessage(
@@ -797,10 +799,22 @@ export class GxRenameProvider implements vscode.RenameProvider {
             }
 
             if (doc.uri.scheme === 'file' && this.shadowService) {
-                await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+                const result = await this.shadowService.hydrateOpenedFile(doc.uri, this.provider);
+                if (result.status !== 'hydrated') {
+                    if (result.errorMessage) {
+                        refreshErrorMessage ??= result.errorMessage;
+                    } else {
+                        refreshErrorFallback ??= `Failed to refresh '${doc.uri.fsPath}' after rename.`;
+                    }
+                }
             }
 
             this.provider.fireFileChange(doc.uri);
+        }
+
+        const refreshMessage = refreshErrorMessage ?? refreshErrorFallback;
+        if (refreshMessage) {
+            vscode.window.showErrorMessage(refreshMessage);
         }
     }
 }

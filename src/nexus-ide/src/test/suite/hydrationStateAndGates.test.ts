@@ -605,6 +605,54 @@ suite("Hydration State Tracking, Progress UI, and Pre-Sync Safety Gates", () => 
     }
   });
 
+  test("syncToKB warns once per confirmed saved content while hydrating and never suppresses unreadable saves", async () => {
+    const tempRoot = makeTempDir("nexus-ide-sync-hydrating-");
+    try {
+      const filePath = path.join(tempRoot, "LoadingProc.gx");
+      fs.writeFileSync(filePath, "line one\n", "utf8");
+      const shadowService = new GxShadowService("http://127.0.0.1:1", tempRoot, {
+        indexFlushDebounceMs: 10,
+      });
+
+      let gatewayEditCalls = 0;
+      (shadowService as any)._gateway = {
+        callMcpTool: async () => {
+          gatewayEditCalls++;
+          return { status: "ok" };
+        },
+      };
+
+      const warnings: string[] = [];
+      const origShowWarning = vscode.window.showWarningMessage;
+      (vscode.window as any).showWarningMessage = async (message: string) => {
+        warnings.push(message);
+        return undefined;
+      };
+
+      try {
+        shadowService.setHydrationState(filePath, "hydrating");
+        assert.strictEqual(await shadowService.syncToKB(filePath), "blocked");
+        assert.strictEqual(await shadowService.syncToKB(filePath), "blocked");
+        assert.strictEqual(warnings.length, 1);
+        assert.ok(warnings[0].includes("a successful reload can overwrite"));
+
+        fs.writeFileSync(filePath, "line two\n", "utf8");
+        assert.strictEqual(await shadowService.syncToKB(filePath), "blocked");
+        assert.strictEqual(warnings.length, 2);
+
+        fs.rmSync(filePath);
+        assert.strictEqual(await shadowService.syncToKB(filePath), "blocked");
+        assert.strictEqual(await shadowService.syncToKB(filePath), "blocked");
+        assert.strictEqual(warnings.length, 4);
+        assert.strictEqual(gatewayEditCalls, 0, "genexus_edit must NOT be called while hydrating");
+      } finally {
+        (vscode.window as any).showWarningMessage = origShowWarning;
+      }
+    } finally {
+      cleanupTempDir(tempRoot);
+    }
+  });
+
   test("ShadowManager skips diagnostic refresh when syncToKB is blocked", async () => {
     const tempRoot = makeTempDir("nexus-ide-shadow-mgr-");
     try {
