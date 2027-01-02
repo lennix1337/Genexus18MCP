@@ -268,10 +268,8 @@ export class CommandManager {
       const targetInfo = GxUriParser.parse(targetUri);
       if (targetInfo) {
         const validParts = GxPartMapper.getValidPartsForType(targetInfo.type);
-        if (validParts.length === 0) {
-          return;
-        }
         if (
+          validParts.length > 0 &&
           GxPartMapper.isStandardPart(partName) &&
           !validParts.some((p) => p.toLowerCase() === partName.toLowerCase())
         ) {

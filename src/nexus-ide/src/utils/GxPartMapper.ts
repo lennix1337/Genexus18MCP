@@ -56,8 +56,8 @@ export class GxPartMapper {
     if (!objectType) {
       return [];
     }
-    const parts = VALID_PARTS_BY_TYPE[objectType.trim().toLowerCase()];
-    return parts ? [...parts] : [];
+    const type = objectType.trim().toLowerCase();
+    return Object.hasOwn(VALID_PARTS_BY_TYPE, type) ? [...VALID_PARTS_BY_TYPE[type]] : [];
   }
 
   static isStandardPart(partName: string): boolean {
