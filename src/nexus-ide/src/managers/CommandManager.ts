@@ -35,6 +35,7 @@ import {
   isValidExtractSelection,
   validateSubroutineName,
 } from "../utils/GxExtractRefactor";
+import { GxPartMapper } from "../utils/GxPartMapper";
 import { GxUriParser } from "../utils/GxUriParser";
 import { Logger } from "../utils/Logger";
 import { formatMcpErrorMessage } from "../utils/McpErrorFormatter";
@@ -169,6 +170,10 @@ type DiscoveryResourceItem = vscode.QuickPickItem & {
   value: string;
 };
 
+type SwitchPartItem = vscode.QuickPickItem & {
+  partName: string;
+};
+
 export class CommandManager {
   private readonly autoFixService: AiAutoFixService;
   private readonly autoFixPreviewProvider: AiAutoFixPreviewProvider;
@@ -246,11 +251,32 @@ export class CommandManager {
   }
 
   private registerSwitchPartCommands() {
+    const partIcons: Record<string, string> = {
+      Structure: "$(layout)",
+      Source: "$(file-code)",
+      Rules: "$(list-unordered)",
+      Events: "$(zap)",
+      Variables: "$(symbol-variable)",
+      Layout: "$(browser)",
+      Indexes: "$(list-tree)",
+    };
+
     const switchPart = async (partName: string, uri?: vscode.Uri) => {
       const targetUri = uri || GxUriParser.getActiveGxUri();
 
       if (!targetUri) return;
       const targetInfo = GxUriParser.parse(targetUri);
+      if (targetInfo) {
+        const validParts = GxPartMapper.getValidPartsForType(targetInfo.type);
+        if (
+          validParts.length > 0 &&
+          GxPartMapper.isStandardPart(partName) &&
+          !validParts.some((p) => p.toLowerCase() === partName.toLowerCase())
+        ) {
+          return;
+        }
+      }
+
       const isTransaction = targetInfo?.type === "Transaction";
       const isTable = targetInfo?.type === "Table";
 
@@ -280,12 +306,78 @@ export class CommandManager {
 
       await vscode.commands.executeCommand("vscode.open", editorUri, {
         preview: false,
-        preserveFocus: true,
+        preserveFocus: false,
       });
 
       this.contextManager.setStatusBarMessage(`Switched to ${partName}`, 2000);
       this.contextManager.updateActiveContext(editorUri);
     };
+
+    const cyclePart = async (step: 1 | -1, uri?: vscode.Uri) => {
+      const targetUri = uri || GxUriParser.getActiveGxUri();
+      if (!targetUri) return;
+
+      const targetInfo = GxUriParser.parse(targetUri);
+      const validParts = GxPartMapper.getValidPartsForType(targetInfo?.type);
+      if (validParts.length === 0) return;
+
+      const currentPart = this.provider.getPart(targetUri);
+      const currentIndex = validParts.findIndex(
+        (part) => part.toLowerCase() === currentPart.toLowerCase(),
+      );
+
+      let nextIndex: number;
+      if (currentIndex === -1) {
+        nextIndex = step === 1 ? 0 : validParts.length - 1;
+      } else {
+        nextIndex = (currentIndex + step + validParts.length) % validParts.length;
+      }
+
+      await switchPart(validParts[nextIndex], targetUri);
+    };
+
+    this.context.subscriptions.push(
+      vscode.commands.registerCommand(
+        "nexus-ide.switchPart",
+        async (uri?: vscode.Uri) => {
+          const targetUri = uri || GxUriParser.getActiveGxUri();
+          if (!targetUri) return;
+
+          const targetInfo = GxUriParser.parse(targetUri);
+          const validParts = GxPartMapper.getValidPartsForType(targetInfo?.type);
+          if (!targetInfo || validParts.length === 0) return;
+
+          const currentPart = this.provider.getPart(targetUri);
+          const items: SwitchPartItem[] = validParts.map((part) => {
+            const isActive = part.toLowerCase() === currentPart.toLowerCase();
+            const icon = isActive ? "$(check)" : partIcons[part] || "$(file)";
+            return {
+              label: `${icon} ${part}`,
+              description: isActive ? "Active" : undefined,
+              partName: part,
+            };
+          });
+
+          const selected = await vscode.window.showQuickPick<SwitchPartItem>(
+            items,
+            {
+              placeHolder: `Switch part for ${targetInfo.name} (${targetInfo.type})`,
+            },
+          );
+          if (!selected) return;
+
+          await switchPart(selected.partName, targetUri);
+        },
+      ),
+      vscode.commands.registerCommand(
+        "nexus-ide.switchPartNext",
+        (uri?: vscode.Uri) => cyclePart(1, uri),
+      ),
+      vscode.commands.registerCommand(
+        "nexus-ide.switchPartPrevious",
+        (uri?: vscode.Uri) => cyclePart(-1, uri),
+      ),
+    );
 
     const parts = [
       "Source",
@@ -333,6 +425,33 @@ export class CommandManager {
     );
   }
 
+  private resolveCommandObjectName(
+    target?: GxTreeItem | vscode.Uri,
+  ): string | undefined {
+    if (target instanceof vscode.Uri) {
+      if (!GxUriParser.isGeneXusUri(target)) {
+        return undefined;
+      }
+      const name = GxUriParser.getObjectName(target).trim();
+      return name || undefined;
+    }
+
+    if (target?.gxName) {
+      const name = target.gxName.trim();
+      if (name) {
+        return name;
+      }
+    }
+
+    const activeUri = GxUriParser.getActiveGxUri();
+    if (activeUri && GxUriParser.isGeneXusUri(activeUri)) {
+      const name = GxUriParser.getObjectName(activeUri).trim();
+      return name || undefined;
+    }
+
+    return undefined;
+  }
+
   private registerBuildCommands() {
     this.context.subscriptions.push(
       vscode.commands.registerCommand("nexus-ide.runReorg", async () => {
@@ -355,15 +474,8 @@ export class CommandManager {
 
       vscode.commands.registerCommand(
         "nexus-ide.buildObject",
-        async (item?: GxTreeItem) => {
-          let objName = item?.gxName;
-
-          if (!objName) {
-            const targetUri = GxUriParser.getActiveGxUri();
-            if (targetUri) {
-              objName = GxUriParser.getObjectName(targetUri);
-            }
-          }
+        async (target?: GxTreeItem | vscode.Uri) => {
+          const objName = this.resolveCommandObjectName(target);
 
           if (!objName) {
             vscode.window.showErrorMessage("Select an object to build.");
@@ -390,15 +502,8 @@ export class CommandManager {
 
       vscode.commands.registerCommand(
         "nexus-ide.getSQL",
-        async (item?: GxTreeItem) => {
-          let objName = item?.gxName;
-
-          if (!objName) {
-            const targetUri = GxUriParser.getActiveGxUri();
-            if (targetUri) {
-              objName = GxUriParser.getObjectName(targetUri);
-            }
-          }
+        async (target?: GxTreeItem | vscode.Uri) => {
+          const objName = this.resolveCommandObjectName(target);
 
           if (!objName) {
             vscode.window.showErrorMessage("Select a Transaction or Table.");

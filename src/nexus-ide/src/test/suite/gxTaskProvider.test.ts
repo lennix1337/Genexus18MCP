@@ -9,10 +9,12 @@ import {
 } from "../../diagnosticProvider";
 import { GxFileSystemProvider } from "../../gxFileSystem";
 import {
+  BUILD_POLL_WAIT_SECONDS,
   GX_TASK_TYPE,
   GxBuildTerminal,
   GxTaskDefinition,
   GxTaskProvider,
+  MIN_UNCHANGED_POLL_DELAY_MS,
   diffTailLines,
 } from "../../gxTaskProvider";
 import { ProviderManager } from "../../managers/ProviderManager";
@@ -222,6 +224,7 @@ suite("GxTaskProvider & GxBuildDiagnosticProvider", () => {
           action: "status",
           job_id: "job-100",
           until: "change",
+          wait_seconds: BUILD_POLL_WAIT_SECONDS,
           since: "snap-1",
         },
       });
@@ -231,6 +234,7 @@ suite("GxTaskProvider & GxBuildDiagnosticProvider", () => {
           action: "status",
           job_id: "job-100",
           until: "change",
+          wait_seconds: BUILD_POLL_WAIT_SECONDS,
           since: "snap-2",
         },
       });
@@ -306,6 +310,9 @@ suite("GxTaskProvider & GxBuildDiagnosticProvider", () => {
 
         const { output, exitCode } = await runPromise;
         assert.notStrictEqual(exitCode, 0, `${mode} must exit with non-zero code`);
+        const statusCall = calls.find((c) => c.args.action === "status");
+        assert.ok(statusCall, `${mode} must have an active status long-poll`);
+        assert.strictEqual(statusCall!.args.wait_seconds, 30);
         const cancelCall = calls.find((c) => c.args.action === "cancel");
         assert.ok(cancelCall, `${mode} must invoke genexus_lifecycle action=cancel`);
         assert.deepStrictEqual(cancelCall!.args, {
@@ -538,6 +545,167 @@ suite("GxTaskProvider & GxBuildDiagnosticProvider", () => {
       assert.strictEqual(m![matcher.pattern.severity], tc.severity);
       assert.strictEqual(m![matcher.pattern.code], tc.code);
       assert.strictEqual(m![matcher.pattern.message], tc.message);
+    }
+  });
+
+  test("GxBuildTerminal pauses at least 500ms before re-polling when an unchanged running snapshot returns immediately", async () => {
+    assert.strictEqual(BUILD_POLL_WAIT_SECONDS, 30);
+    assert.ok(
+      MIN_UNCHANGED_POLL_DELAY_MS >= 500,
+      "minimum unchanged poll delay must be at least 500ms",
+    );
+
+    const pollTimestamps: number[] = [];
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const replies = [
+      {
+        job_id: "job-200",
+        status: "running",
+        phase: "Compiling",
+        TailLines: ["Compiling objects..."],
+        _meta: { snapshot: "snap-same" },
+      },
+      {
+        job_id: "job-200",
+        status: "running",
+        phase: "Compiling",
+        TailLines: ["Compiling objects..."],
+        _meta: { snapshot: "snap-same" },
+      },
+      {
+        job_id: "job-200",
+        status: "succeeded",
+        phase: "Done",
+        summary: "Build succeeded: 0 errors, 0 warnings",
+      },
+    ];
+
+    const fakeProvider = {
+      callMcpTool: async (name: string, args: Record<string, unknown>) => {
+        calls.push({ name, args });
+        if (args.action === "status") {
+          pollTimestamps.push(Date.now());
+        }
+        return replies[calls.length - 1];
+      },
+    };
+
+    const buildDiagnostics = new GxBuildDiagnosticProvider();
+    try {
+      const terminal = new GxBuildTerminal(fakeProvider, buildDiagnostics, {
+        type: GX_TASK_TYPE,
+        action: "build_all",
+      });
+      const { exitCode } = await runTerminal(terminal);
+
+      assert.strictEqual(exitCode, 0);
+      assert.strictEqual(pollTimestamps.length, 2);
+      const gapMs = pollTimestamps[1] - pollTimestamps[0];
+      assert.ok(
+        gapMs >= 450,
+        `expected at least ~500ms retry delay between unchanged status polls, got ${gapMs}ms`,
+      );
+      assert.strictEqual(calls[1].args.wait_seconds, 30);
+      assert.strictEqual(calls[2].args.wait_seconds, 30);
+    } finally {
+      buildDiagnostics.dispose();
+    }
+  });
+
+  test("GxBuildTerminal handles ReorgRequired with reorganization message and Run Reorg notification action", async () => {
+    const origShowWarning = vscode.window.showWarningMessage;
+    const origExecuteCommand = vscode.commands.executeCommand;
+
+    for (const [userChoice, environment] of [
+      ["Run Reorg", undefined],
+      [undefined, undefined],
+      [undefined, "TestEnvironment"],
+    ] as const) {
+      const warnings: Array<{ message: string; items: string[] }> = [];
+      const executed: Array<{ command: string; args: unknown[] }> = [];
+      let resolveNotificationHandled!: () => void;
+      const notificationHandled = new Promise<void>((resolve) => {
+        resolveNotificationHandled = resolve;
+      });
+
+      (vscode.window as any).showWarningMessage = async (
+        message: string,
+        ...items: string[]
+      ) => {
+        warnings.push({ message, items });
+        setTimeout(() => resolveNotificationHandled(), 0);
+        return userChoice;
+      };
+      (vscode.commands as any).executeCommand = async (
+        command: string,
+        ...args: unknown[]
+      ) => {
+        executed.push({ command, args });
+        return undefined;
+      };
+
+      const fakeProvider = {
+        callMcpTool: async () => ({
+          job_id: "job-reorg-1",
+          status: "ReorgRequired",
+          success: false,
+          summary:
+            "Build All stopped because the KB requires reorganization; run action=reorg explicitly and retry.",
+        }),
+      };
+
+      const buildDiagnostics = new GxBuildDiagnosticProvider();
+      try {
+        const terminal = new GxBuildTerminal(fakeProvider, buildDiagnostics, {
+          type: GX_TASK_TYPE,
+          action: "build_all",
+          environment,
+        });
+        const { output, exitCode } = await runTerminal(terminal);
+        await notificationHandled;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        assert.notStrictEqual(exitCode, 0);
+        assert.ok(
+          output.includes("requires database reorganization"),
+          `expected reorganization guidance in terminal output, got: ${output}`,
+        );
+        assert.strictEqual(
+          output.includes("build_all failed"),
+          false,
+          "must not print generic build failure message for ReorgRequired",
+        );
+
+        const fallbackDiags = vscode.languages.getDiagnostics(
+          buildDiagnostics.getWorkspaceFallbackUri(),
+        );
+        assert.strictEqual(
+          fallbackDiags.length,
+          0,
+          "must not publish generic fallback error diagnostic for ReorgRequired",
+        );
+
+        assert.strictEqual(warnings.length, 1);
+        assert.strictEqual(warnings[0].items.includes("Run Reorg"), !environment);
+        if (environment) assert.ok(warnings[0].message.includes(environment));
+
+        if (userChoice === "Run Reorg") {
+          assert.ok(
+            executed.some((entry) => entry.command === "nexus-ide.runReorg"),
+            "selecting Run Reorg must execute nexus-ide.runReorg",
+          );
+        } else {
+          assert.strictEqual(
+            executed.some((entry) => entry.command === "nexus-ide.runReorg"),
+            false,
+            "dismissing notification must not execute nexus-ide.runReorg",
+          );
+        }
+      } finally {
+        (vscode.window as any).showWarningMessage = origShowWarning;
+        (vscode.commands as any).executeCommand = origExecuteCommand;
+        buildDiagnostics.dispose();
+      }
     }
   });
 

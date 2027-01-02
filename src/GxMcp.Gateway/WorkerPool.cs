@@ -1254,9 +1254,6 @@ namespace GxMcp.Gateway
         internal bool IsDrainingForTest(string alias) =>
             FindEntry(alias)?.Draining == true;
 
-        internal bool IsReloadingForTest(string alias) =>
-            FindEntry(alias)?.Reloading == true;
-
         internal WorkerPoolEntryState? GetEntryStateForTest(string alias) =>
             FindEntry(alias)?.State;
     }

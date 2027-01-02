@@ -208,10 +208,313 @@ namespace GxMcp.Worker.Tests
         [InlineData("DbOptimizeService.cs")]
         [InlineData("ExplainService.cs")]
         [InlineData("SummarizeService.cs")]
+        [InlineData("InjectionService.cs")]
+        [InlineData("DataInsightService.cs")]
+        [InlineData("WikiService.cs")]
         public void Migrated_services_route_reference_edges_through_ReferenceEdgeResolver(string serviceFile)
         {
             string code = RepoSource.WithoutComments("src", "GxMcp.Worker", "Services", serviceFile);
             Assert.Contains("ReferenceEdgeResolver.", code, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void WikiService_CollectInterestingDependencies_makes_zero_sdk_calls_for_100_noise_plus_5_matched_indexed_edges()
+        {
+            var entries = new List<SearchIndex.IndexEntry>();
+            var edgeKeys = new List<string>();
+
+            for (int i = 0; i < 100; i++)
+            {
+                string ek = "84a12160-f59b-4ad7-a683-ea4481ac23e9-" + (1000 + i);
+                entries.Add(new SearchIndex.IndexEntry
+                {
+                    Name = i % 2 == 0 ? "Attr_" + i : "Dom_" + i,
+                    Type = i % 2 == 0 ? "Attribute" : "Domain",
+                    Guid = Guid.NewGuid().ToString(),
+                    EntityKey = ek
+                });
+                edgeKeys.Add(ek);
+            }
+
+            string[] matchedTypes = { "Procedure", "Transaction", "WebPanel", "Table", "DataProvider" };
+            for (int i = 0; i < matchedTypes.Length; i++)
+            {
+                string ek = "84a12160-f59b-4ad7-a683-ea4481ac23e9-" + (2000 + i);
+                entries.Add(new SearchIndex.IndexEntry
+                {
+                    Name = "Matched_" + matchedTypes[i],
+                    Type = matchedTypes[i],
+                    Guid = Guid.NewGuid().ToString(),
+                    EntityKey = ek
+                });
+                edgeKeys.Add(ek);
+                // Add a duplicate key to confirm deduplication before resolution.
+                edgeKeys.Add(ek);
+            }
+
+            var cache = BuildCache(entries.ToArray());
+            try
+            {
+                int sdkCalls = 0;
+                var deps = WikiService.CollectInterestingDependencies(
+                    edgeKeys,
+                    cache.GetIndex(),
+                    _ =>
+                    {
+                        sdkCalls++;
+                        return null;
+                    });
+
+                Assert.Equal(0, sdkCalls);
+                Assert.Equal(5, deps.Count);
+                Assert.Equal(
+                    new[] { "Matched_Procedure", "Matched_Transaction", "Matched_WebPanel", "Matched_Table", "Matched_DataProvider" },
+                    deps);
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
+        }
+
+        [Fact]
+        public void DataInsightService_CollectFallbackTables_skips_noise_and_hydrates_each_matched_table_at_most_once()
+        {
+            var entries = new List<SearchIndex.IndexEntry>();
+            var edgeKeys = new List<string>();
+
+            for (int i = 0; i < 100; i++)
+            {
+                string ek = "84a12160-f59b-4ad7-a683-ea4481ac23e9-" + (3000 + i);
+                entries.Add(new SearchIndex.IndexEntry
+                {
+                    Name = i % 2 == 0 ? "Attr_" + i : "Dom_" + i,
+                    Type = i % 2 == 0 ? "Attribute" : "Domain",
+                    Guid = Guid.NewGuid().ToString(),
+                    EntityKey = ek
+                });
+                edgeKeys.Add(ek);
+            }
+
+            for (int i = 0; i < 5; i++)
+            {
+                string ek = "84a12160-f59b-4ad7-a683-ea4481ac23e9-" + (4000 + i);
+                entries.Add(new SearchIndex.IndexEntry
+                {
+                    Name = "Tbl_" + i,
+                    Type = "Table",
+                    Guid = Guid.NewGuid().ToString(),
+                    EntityKey = ek
+                });
+                edgeKeys.Add(ek);
+                edgeKeys.Add(ek);
+            }
+
+            var cache = BuildCache(entries.ToArray());
+            try
+            {
+                var index = cache.GetIndex();
+                int metadataSdkCalls = 0;
+                var tableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var resolvedTables = new Dictionary<string, Artech.Genexus.Common.Objects.Table>(StringComparer.OrdinalIgnoreCase);
+                var tableRefKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+                DataInsightService.CollectFallbackTables(
+                    edgeKeys,
+                    (rawKey, keyText) => ReferenceEdgeResolver.Resolve(
+                        index,
+                        keyText,
+                        () =>
+                        {
+                            metadataSdkCalls++;
+                            return null;
+                        }),
+                    tableNames,
+                    resolvedTables,
+                    tableRefKeys);
+
+                Assert.Equal(0, metadataSdkCalls);
+                Assert.Equal(5, tableNames.Count);
+                Assert.Equal(5, tableRefKeys.Count);
+
+                // Hydrating each unique matched table from tableRefKeys loads at most once per matched table.
+                int tableHydrationLoads = 0;
+                foreach (var tblName in tableNames)
+                {
+                    if (!resolvedTables.TryGetValue(tblName, out var tbl) || tbl == null)
+                    {
+                        Assert.True(tableRefKeys.ContainsKey(tblName));
+                        tableHydrationLoads++;
+                    }
+                }
+
+                Assert.Equal(5, tableHydrationLoads);
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
+        }
+
+        [Fact]
+        public void InjectionService_EnumerateUsefulDependencyEdges_skips_100_noise_edges_with_zero_sdk_loads()
+        {
+            var entries = new List<SearchIndex.IndexEntry>();
+            var edgeKeys = new List<string>();
+
+            for (int i = 0; i < 100; i++)
+            {
+                string ek = "84a12160-f59b-4ad7-a683-ea4481ac23e9-" + (5000 + i);
+                entries.Add(new SearchIndex.IndexEntry
+                {
+                    Name = i % 2 == 0 ? "Attr_" + i : "Dom_" + i,
+                    Type = i % 2 == 0 ? "Attribute" : "Domain",
+                    Guid = Guid.NewGuid().ToString(),
+                    EntityKey = ek
+                });
+                edgeKeys.Add(ek);
+            }
+
+            var matchedSpecs = new (string Name, string Type, int Complexity, string Snippet)[]
+            {
+                ("OrderSdt", "SDT", 0, "SDT OrderSdt { Id : Numeric(8) }"),
+                ("CalcTotals", "Procedure", 45, null),
+                ("Invoice", "Transaction", 0, null),
+                ("GetCustomerDP", "DataProvider", 30, null),
+                ("PostLedger", "Procedure", 250, null)
+            };
+
+            for (int i = 0; i < matchedSpecs.Length; i++)
+            {
+                string ek = "84a12160-f59b-4ad7-a683-ea4481ac23e9-" + (6000 + i);
+                entries.Add(new SearchIndex.IndexEntry
+                {
+                    Name = matchedSpecs[i].Name,
+                    Type = matchedSpecs[i].Type,
+                    Guid = Guid.NewGuid().ToString(),
+                    EntityKey = ek,
+                    Complexity = matchedSpecs[i].Complexity,
+                    SourceSnippet = matchedSpecs[i].Snippet
+                });
+                edgeKeys.Add(ek);
+                edgeKeys.Add(ek);
+            }
+
+            var cache = BuildCache(entries.ToArray());
+            try
+            {
+                var index = cache.GetIndex();
+                int sdkCalls = 0;
+                var processed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var seenRefKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                var candidates = new List<InjectionService.DependencyEdgeCandidate<string>>(
+                    InjectionService.EnumerateUsefulDependencyEdges(
+                        edgeKeys,
+                        (rawKey, keyText) => ReferenceEdgeResolver.Resolve(
+                            index,
+                            keyText,
+                            () =>
+                            {
+                                sdkCalls++;
+                                return null;
+                            }),
+                        processed,
+                        seenRefKeys));
+
+                Assert.Equal(0, sdkCalls);
+                Assert.Equal(5, candidates.Count);
+                Assert.Equal("SDT OrderSdt { Id : Numeric(8) }", candidates[0].Edge.IndexEntry.SourceSnippet);
+                Assert.Equal(45, candidates[1].Edge.IndexEntry.Complexity);
+                Assert.Equal(30, candidates[3].Edge.IndexEntry.Complexity);
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
+        }
+
+        [Fact]
+        public void Migrated_services_reduce_200_edge_sdk_calls_from_O_of_E_to_zero_or_O_of_matched()
+        {
+            const int totalEdges = 200;
+            const int noiseEdges = 190; // 95% Attribute / Domain
+            const int matchedEdges = totalEdges - noiseEdges; // 5% matched
+
+            var entries = new List<SearchIndex.IndexEntry>(totalEdges);
+            var edgeKeys = new List<string>(totalEdges);
+
+            for (int i = 0; i < noiseEdges; i++)
+            {
+                string ek = "84a12160-f59b-4ad7-a683-ea4481ac23e9-" + (7000 + i);
+                entries.Add(new SearchIndex.IndexEntry
+                {
+                    Name = i % 2 == 0 ? "NoiseAttr_" + i : "NoiseDom_" + i,
+                    Type = i % 2 == 0 ? "Attribute" : "Domain",
+                    Guid = Guid.NewGuid().ToString(),
+                    EntityKey = ek
+                });
+                edgeKeys.Add(ek);
+            }
+
+            for (int i = 0; i < matchedEdges; i++)
+            {
+                string ek = "84a12160-f59b-4ad7-a683-ea4481ac23e9-" + (8000 + i);
+                entries.Add(new SearchIndex.IndexEntry
+                {
+                    Name = "MatchedObj_" + i,
+                    Type = i < 5 ? "Table" : "Procedure",
+                    Guid = Guid.NewGuid().ToString(),
+                    EntityKey = ek
+                });
+                edgeKeys.Add(ek);
+            }
+
+            var cache = BuildCache(entries.ToArray());
+            try
+            {
+                var index = cache.GetIndex();
+
+                // Baseline (legacy unindexed O(E) loop): invokes Objects.Get once per edge.
+                int legacySdkCalls = 0;
+                foreach (var _ in edgeKeys)
+                {
+                    legacySdkCalls++;
+                }
+                Assert.Equal(totalEdges, legacySdkCalls);
+
+                // WikiService after migration: 0 Objects.Get calls for all 200 indexed edges.
+                int wikiSdkCalls = 0;
+                var wikiDeps = WikiService.CollectInterestingDependencies(
+                    edgeKeys,
+                    index,
+                    _ =>
+                    {
+                        wikiSdkCalls++;
+                        return null;
+                    });
+                Assert.Equal(0, wikiSdkCalls);
+                Assert.Equal(matchedEdges, wikiDeps.Count);
+
+                // DataInsightService after migration: 0 calls during edge filtering, at most 1 load per matched Table (5).
+                int dataInsightFilterSdkCalls = 0;
+                var tableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var resolvedTables = new Dictionary<string, Artech.Genexus.Common.Objects.Table>(StringComparer.OrdinalIgnoreCase);
+                var tableRefKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                DataInsightService.CollectFallbackTables(
+                    edgeKeys,
+                    (rawKey, keyText) => ReferenceEdgeResolver.Resolve(index, keyText, () => { dataInsightFilterSdkCalls++; return null; }),
+                    tableNames,
+                    resolvedTables,
+                    tableRefKeys);
+                Assert.Equal(0, dataInsightFilterSdkCalls);
+                Assert.Equal(5, tableNames.Count);
+                Assert.True(tableNames.Count < legacySdkCalls);
+
+                // InjectionService after migration: 0 calls during edge filtering, only the 5 Procedure edges match.
+                int injectionFilterSdkCalls = 0;
+                var injectionCandidates = new List<InjectionService.DependencyEdgeCandidate<string>>(
+                    InjectionService.EnumerateUsefulDependencyEdges(
+                        edgeKeys,
+                        (rawKey, keyText) => ReferenceEdgeResolver.Resolve(index, keyText, () => { injectionFilterSdkCalls++; return null; }),
+                        new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                        new HashSet<string>(StringComparer.OrdinalIgnoreCase)));
+                Assert.Equal(0, injectionFilterSdkCalls);
+                Assert.Equal(5, injectionCandidates.Count);
+                Assert.True(injectionCandidates.Count < legacySdkCalls);
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
         }
     }
 }
