@@ -281,6 +281,13 @@ namespace GxMcp.Worker.Tests
         [InlineData("CN=GeneXus S.A., O=GeneXus S.A., L=Montevideo, C=UY", true)]
         [InlineData("CN=ARTech Consultores S.R.L., O=ARTech Consultores S.R.L., C=UY", true)]
         [InlineData("CN=Untrusted Publisher, O=Example Corp, C=US", false)]
+        [InlineData("CN=\"GeneXus, S.A.\", O=Example Corp, C=UY", true)]
+        [InlineData("O=GENEXUS S.A., C=UY", true)]
+        [InlineData("CN=Smartech Solutions Ltd, O=Smartech Solutions Ltd, C=US", false)]
+        [InlineData("CN=Megenexus Corp, O=Megenexus Corp, C=US", false)]
+        [InlineData("CN=Example Corp, OU=\"Unit, O=GeneXus\", O=Example Corp, C=US", false)]
+        [InlineData("CN=Example Corp, OU=GeneXus, O=Example Corp, C=US", false)]
+        [InlineData("not a distinguished name", false)]
         [InlineData("", false)]
         [InlineData(null, false)]
         public void IsTrustedGeneXusPublisher_ValidatesSubject(string subject, bool expected)

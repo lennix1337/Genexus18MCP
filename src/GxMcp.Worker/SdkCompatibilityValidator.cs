@@ -60,19 +60,52 @@ namespace GxMcp.Worker
         public static bool IsTrustedGeneXusPublisher(string subject)
         {
             if (string.IsNullOrWhiteSpace(subject)) return false;
-            foreach (string part in subject.Split(','))
+
+            // The distinguished-name parser, not a comma split: a quoted value may carry a comma, and
+            // splitting it would turn the tail of an unrelated attribute into a fake "O=" component.
+            string decoded;
+            try
             {
-                string trimmed = part.Trim();
+                decoded = new X500DistinguishedName(subject).Decode(X500DistinguishedNameFlags.UseNewLines);
+            }
+            catch
+            {
+                return false;
+            }
+
+            foreach (string line in decoded.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string trimmed = line.Trim();
                 if (trimmed.StartsWith("CN=", StringComparison.OrdinalIgnoreCase)
                     || trimmed.StartsWith("O=", StringComparison.OrdinalIgnoreCase))
                 {
-                    int eq = trimmed.IndexOf('=');
-                    string value = eq >= 0 ? trimmed.Substring(eq + 1).Trim().Trim('"') : string.Empty;
-                    if (value.IndexOf("GeneXus", StringComparison.OrdinalIgnoreCase) >= 0
-                        || value.IndexOf("Artech", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        return true;
-                    }
+                    string value = trimmed.Substring(trimmed.IndexOf('=') + 1);
+                    if (ContainsPublisherWord(value)) return true;
+                }
+            }
+            return false;
+        }
+
+        // Whole word only: "Smartech" or "Megenexus" is another publisher, not Artech or GeneXus.
+        private static bool ContainsPublisherWord(string value)
+        {
+            int start = -1;
+            for (int i = 0; i <= value.Length; i++)
+            {
+                bool inWord = i < value.Length && char.IsLetterOrDigit(value[i]);
+                if (inWord)
+                {
+                    if (start < 0) start = i;
+                    continue;
+                }
+                if (start < 0) continue;
+
+                string word = value.Substring(start, i - start);
+                start = -1;
+                if (string.Equals(word, "GeneXus", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(word, "Artech", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
                 }
             }
             return false;
