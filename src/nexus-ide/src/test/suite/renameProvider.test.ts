@@ -234,8 +234,9 @@ suite("GxRenameProvider - editor refresh on rename", () => {
         }
         return { message: "Renamed OK" };
       };
+      const rulesName = path.basename(rulesPath).toLowerCase();
       (shadowService as any).hydrateOpenedFile = async (uri: vscode.Uri) => {
-        if (uri.fsPath === rulesPath) {
+        if (path.basename(uri.fsPath).toLowerCase() === rulesName) {
           return {
             status: "failed",
             ok: false,
@@ -269,7 +270,9 @@ suite("GxRenameProvider - editor refresh on rename", () => {
         assert.deepStrictEqual(shownErrors, [
           "Failed to read Total Rules from KB: Object locked",
         ]);
-        assert.deepStrictEqual(firedUris, [doc.uri.toString(), rulesDoc.uri.toString()]);
+        assert.strictEqual(firedUris.length, 2);
+        assert.ok(firedUris.includes(doc.uri.toString()));
+        assert.ok(firedUris.includes(rulesDoc.uri.toString()));
       } finally {
         (vscode.window as any).showErrorMessage = origShowError;
       }

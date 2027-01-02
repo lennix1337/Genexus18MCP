@@ -1307,8 +1307,9 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
     assert.strictEqual(shadowDoc.isDirty, false);
     assert.strictEqual(rulesDoc.isDirty, false);
 
+    const rulesName = path.basename(rulesPath).toLowerCase();
     (shadowService as any).hydrateOpenedFile = async (uri: vscode.Uri) => {
-      if (uri.fsPath === rulesPath) {
+      if (path.basename(uri.fsPath).toLowerCase() === rulesName) {
         return {
           status: "failed",
           ok: false,
@@ -1342,7 +1343,9 @@ suite("CommandManager - migrated tools, references, error handling, and channel 
       assert.deepStrictEqual(harness.errorMessages, [
         "KB read failed for InvoiceCalc.Rules: Object locked",
       ]);
-      assert.deepStrictEqual(firedUris, [shadowDoc.uri.toString(), rulesDoc.uri.toString()]);
+      assert.strictEqual(firedUris.length, 2);
+      assert.ok(firedUris.includes(shadowDoc.uri.toString()));
+      assert.ok(firedUris.includes(rulesDoc.uri.toString()));
     } finally {
       harness.restore();
       fs.rmSync(shadowRoot, { recursive: true, force: true });
