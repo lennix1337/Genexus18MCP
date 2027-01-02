@@ -3581,6 +3581,17 @@ fn single_object_procedure_reads_use_entity_scoped_flag_queries_and_reuse_popula
         }
     }
 
+    let cap_disabled = Arc::new(Mutex::new(Vec::new()));
+    let reader = UdmReader::new(Arc::new(make_client(Arc::clone(&cap_disabled))));
+    let disabled = reader
+        .read_object_by_name("POther")
+        .expect("disabled procedure must not read its parts")
+        .expect("found");
+    assert!(disabled.not_generated.is_some());
+    assert!(!cap_disabled.lock().unwrap().iter().any(|query| {
+        query.contains("FROM EntityVersionComposition") || query.contains("EntityVersionData")
+    }));
+
     // Regression: read_all_objects loads Procedure flags once per model (no EntityId filter),
     // and a subsequent single-object read on the same UdmReader reuses the populated OnceLock caches.
     let cap_all = Arc::new(Mutex::new(Vec::new()));
