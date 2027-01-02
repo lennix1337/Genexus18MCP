@@ -721,3 +721,111 @@ fn targeted_reads_do_not_poison_subsequent_get_active_objects_full_model_cache()
         queries[3]
     );
 }
+
+#[test]
+fn entity_scoped_generate_and_main_flags_filter_by_entity_id_and_preserve_errors() {
+    use crate::udm::connection::{AuthMode, KbConnectionInfo};
+    use std::sync::{Arc, Mutex};
+
+    // In-memory client checks store.generate_flags before returning Ok(None).
+    let mem = UdmClient::new_in_memory();
+    mem.set_generate_flag(1, 38, 10, "False").unwrap();
+    assert_eq!(
+        mem.generate_flag_for_entity(1, 38, 10).unwrap().as_deref(),
+        Some("False")
+    );
+    assert_eq!(mem.generate_flag_for_entity(1, 38, 11).unwrap(), None);
+    assert_eq!(mem.main_flag_for_entity(1, 38, 10).unwrap(), None);
+
+    // Live client filters by m.EntityId and preserves duplicate/invalid error checks.
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_hook = Arc::clone(&captured);
+    let info = KbConnectionInfo {
+        server_instance: "(LocalDB)\\GxEngineEntityFlagTest".to_string(),
+        db_name: "gx_engine_entity_flag_test".to_string(),
+        auth_mode: AuthMode::Integrated,
+        create_db_in_kb_folder: None,
+        directory: None,
+        data_file: None,
+        log_file: None,
+        host_name: None,
+        detach_on_close: None,
+    };
+    let client = UdmClient::from_connection_info(info).with_live_sql_hook(move |sql| {
+        captured_hook.lock().expect("lock").push(sql.to_string());
+        if sql.contains("Property: GenerateObject") {
+            if sql.contains("AND m.EntityId = 10") {
+                return Ok("10\tFalse\r\n".to_string());
+            }
+            if sql.contains("AND m.EntityId = 11") {
+                // Duplicate identical rows are accepted.
+                return Ok("11\tTrue\r\n11\tTrue\r\n".to_string());
+            }
+            if sql.contains("AND m.EntityId = 12") {
+                // Conflicting duplicate rows are refused.
+                return Ok("12\tTrue\r\n12\tFalse\r\n".to_string());
+            }
+            return Ok(String::new());
+        }
+        if sql.contains("Property: IsMain") {
+            if sql.contains("AND m.EntityId = 10") {
+                return Ok("10\tTrue\r\n".to_string());
+            }
+            if sql.contains("AND m.EntityId = 11") {
+                return Ok("11\tFalse\r\n11\tFalse\r\n".to_string());
+            }
+            if sql.contains("AND m.EntityId = 12") {
+                return Ok("12\tTrue\r\n12\tFalse\r\n".to_string());
+            }
+            if sql.contains("AND m.EntityId = 13") {
+                return Ok("13\tMaybe\r\n".to_string());
+            }
+            return Ok(String::new());
+        }
+        Err(format!("unexpected SQL: {sql}"))
+    });
+
+    assert_eq!(
+        client
+            .generate_flag_for_entity(1, 38, 10)
+            .unwrap()
+            .as_deref(),
+        Some("False")
+    );
+    assert_eq!(
+        client
+            .generate_flag_for_entity(1, 38, 11)
+            .unwrap()
+            .as_deref(),
+        Some("True")
+    );
+    assert_eq!(client.generate_flag_for_entity(1, 38, 99).unwrap(), None);
+    let gen_conflict = client.generate_flag_for_entity(1, 38, 12).unwrap_err();
+    assert!(
+        gen_conflict.contains("GenerateObject of entity 12 is stored twice"),
+        "{gen_conflict}"
+    );
+
+    assert_eq!(client.main_flag_for_entity(1, 38, 10).unwrap(), Some(true));
+    assert_eq!(client.main_flag_for_entity(1, 38, 11).unwrap(), Some(false));
+    assert_eq!(client.main_flag_for_entity(1, 38, 99).unwrap(), None);
+    let main_conflict = client.main_flag_for_entity(1, 38, 12).unwrap_err();
+    assert!(
+        main_conflict.contains("IsMain of entity 12 is stored twice"),
+        "{main_conflict}"
+    );
+    let main_invalid = client.main_flag_for_entity(1, 38, 13).unwrap_err();
+    assert!(
+        main_invalid.contains("IsMain of entity 13 is stored as 'Maybe'"),
+        "{main_invalid}"
+    );
+
+    let queries = captured.lock().unwrap();
+    assert_eq!(queries.len(), 9);
+    for query in queries.iter() {
+        assert!(
+            query.contains("AND m.EntityId = "),
+            "expected entity-scoped WHERE clause: {query}"
+        );
+    }
+}

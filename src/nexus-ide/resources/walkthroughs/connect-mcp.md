@@ -10,4 +10,4 @@ With your Knowledge Base open and indexed, you can connect AI coding assistants 
 ## Build from VS Code
 
 - Run **GeneXus: Build KB** for an incremental build, or **GeneXus: Build with this only** on the active object.
-- Build diagnostics stream directly into the **Problems** panel and **GeneXus Build** output channel.
+- Build progress and diagnostics appear directly in the **VS Code Task terminal** and the **Problems** panel.

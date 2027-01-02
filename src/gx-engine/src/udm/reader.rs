@@ -110,6 +110,17 @@ pub struct UdmReader {
 pub const GENERATE_OBJECT_FALSE: &str =
     "GenerateObject is False in the Knowledge Base, so the SDK does not generate this procedure";
 
+/// Whether Procedure flag reads (`GenerateObject`, `IsMain`) should populate and reuse the
+/// reader's model-wide `OnceLock` maps or fall back to entity-scoped queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProcedureFlagScope {
+    /// Multi-object reads (`read_all_objects`, `read_closure_by_name`): populate the model-wide maps once.
+    ModelWide,
+    /// Single-object reads (`load_object_by_name`, `read_object`, `read_object_by_name`): check
+    /// already-populated maps first, then query only the target entity without scanning the model.
+    EntityScoped,
+}
+
 impl UdmReader {
     /// Creates a reader of the client's Design model (`UdmClient::design_model_id`; ModelId 1 by default).
     pub fn new(client: Arc<UdmClient>) -> Self {
@@ -185,26 +196,66 @@ impl UdmReader {
     }
 
     /// The stored `GenerateObject` value of Procedure `entity_id` in this model, or `None` when the
-    /// Knowledge Base holds no value for it. Read once per reader; a read error fails every caller.
-    fn generate_flag(&self, entity_id: i32) -> Result<Option<String>, String> {
-        match self
-            .procedure_flags
-            .get_or_init(|| self.read_procedure_flags())
-        {
-            Ok(flags) => Ok(flags.get(&entity_id).cloned()),
-            Err(error) => Err(error.clone()),
+    /// Knowledge Base holds no value for it.
+    ///
+    /// Checks an already-populated `procedure_flags` map first; under `ProcedureFlagScope::ModelWide`
+    /// populates the map once per reader, and under `ProcedureFlagScope::EntityScoped` queries only
+    /// `entity_id` without scanning the model.
+    fn generate_flag(
+        &self,
+        entity_id: i32,
+        scope: ProcedureFlagScope,
+    ) -> Result<Option<String>, String> {
+        if let Some(cached) = self.procedure_flags.get() {
+            return match cached {
+                Ok(flags) => Ok(flags.get(&entity_id).cloned()),
+                Err(error) => Err(error.clone()),
+            };
+        }
+        match scope {
+            ProcedureFlagScope::ModelWide => match self
+                .procedure_flags
+                .get_or_init(|| self.read_procedure_flags())
+            {
+                Ok(flags) => Ok(flags.get(&entity_id).cloned()),
+                Err(error) => Err(error.clone()),
+            },
+            ProcedureFlagScope::EntityScoped => {
+                let resolver = self.client.entity_type_resolver()?;
+                let procedure = resolver.object_type_id(ObjectKind::Procedure)?;
+                self.client
+                    .generate_flag_for_entity(self.model_id, procedure, entity_id)
+            }
         }
     }
 
-    /// The stored `IsMain` of a Procedure, read once for the model.
-    fn main_flag(&self, entity_id: i32) -> Result<Option<bool>, String> {
-        match self.main_flags.get_or_init(|| {
-            let resolver = self.client.entity_type_resolver()?;
-            let procedure = resolver.object_type_id(ObjectKind::Procedure)?;
-            self.client.main_flags(self.model_id, procedure)
-        }) {
-            Ok(flags) => Ok(flags.get(&entity_id).copied()),
-            Err(error) => Err(error.clone()),
+    /// The stored `IsMain` of a Procedure.
+    ///
+    /// Checks an already-populated `main_flags` map first; under `ProcedureFlagScope::ModelWide`
+    /// populates the map once per reader, and under `ProcedureFlagScope::EntityScoped` queries only
+    /// `entity_id` without scanning the model.
+    fn main_flag(&self, entity_id: i32, scope: ProcedureFlagScope) -> Result<Option<bool>, String> {
+        if let Some(cached) = self.main_flags.get() {
+            return match cached {
+                Ok(flags) => Ok(flags.get(&entity_id).copied()),
+                Err(error) => Err(error.clone()),
+            };
+        }
+        match scope {
+            ProcedureFlagScope::ModelWide => match self.main_flags.get_or_init(|| {
+                let resolver = self.client.entity_type_resolver()?;
+                let procedure = resolver.object_type_id(ObjectKind::Procedure)?;
+                self.client.main_flags(self.model_id, procedure)
+            }) {
+                Ok(flags) => Ok(flags.get(&entity_id).copied()),
+                Err(error) => Err(error.clone()),
+            },
+            ProcedureFlagScope::EntityScoped => {
+                let resolver = self.client.entity_type_resolver()?;
+                let procedure = resolver.object_type_id(ObjectKind::Procedure)?;
+                self.client
+                    .main_flag_for_entity(self.model_id, procedure, entity_id)
+            }
         }
     }
 
@@ -257,7 +308,14 @@ impl UdmReader {
                 continue;
             };
             let is_root = is_system_root(record, system_root);
-            let mut object = self.hydrate_object(record, kind, is_root, &resolver, &targets)?;
+            let mut object = self.hydrate_object(
+                record,
+                kind,
+                is_root,
+                &resolver,
+                &targets,
+                ProcedureFlagScope::ModelWide,
+            )?;
             object.library = library.contains(&(record.entity_type_id, record.entity_id));
             object.module_path = crate::udm::library::module_path(
                 (record.entity_type_id, record.entity_id),
@@ -340,8 +398,11 @@ impl UdmReader {
         )?;
 
         if kind == ObjectKind::Procedure {
-            object.main = self.main_flag(record.entity_id)?;
-            match self.generate_flag(record.entity_id)?.as_deref() {
+            object.main = self.main_flag(record.entity_id, ProcedureFlagScope::EntityScoped)?;
+            match self
+                .generate_flag(record.entity_id, ProcedureFlagScope::EntityScoped)?
+                .as_deref()
+            {
                 None | Some("True") => {}
                 Some("False") => object.not_generated = Some(GENERATE_OBJECT_FALSE.into()),
                 Some(other) => {
@@ -357,6 +418,24 @@ impl UdmReader {
             compositions.len(),
             has_source_part(&compositions, &resolver),
         );
+        let wanted_keys: Vec<(i32, i32, i32)> = compositions
+            .iter()
+            .filter_map(|comp| {
+                let part_kind = resolver.part_kind(comp.component_entity_type_id)?;
+                let wanted = match &requested_upper {
+                    None => true,
+                    Some(requested) => requested.iter().any(|want| want == part_kind.name()),
+                };
+                wanted.then_some((
+                    comp.component_entity_type_id,
+                    comp.component_entity_id,
+                    comp.component_entity_version_id,
+                ))
+            })
+            .collect();
+        if !wanted_keys.is_empty() {
+            self.client.prefetch_keys(&[], &wanted_keys)?;
+        }
         let sdt_type = resolver.object_type_id(ObjectKind::StructuredDataType).ok();
         let mut stored_parts = Vec::with_capacity(compositions.len());
         let domain_type_id = resolver.object_type_id(ObjectKind::Domain).ok();
@@ -460,7 +539,14 @@ impl UdmReader {
         let system_root = self.system_root(&resolver)?;
         let targets = object_targets(&active_records, &resolver, system_root);
         let is_root = is_system_root(&record, system_root);
-        self.hydrate_object(&record, kind, is_root, &resolver, &targets)
+        self.hydrate_object(
+            &record,
+            kind,
+            is_root,
+            &resolver,
+            &targets,
+            ProcedureFlagScope::EntityScoped,
+        )
     }
 
     /// Reads an active object by its name (case-insensitive). Names that resolve
@@ -481,8 +567,15 @@ impl UdmReader {
         let system_root = self.system_root(&resolver)?;
         let targets = object_targets(&active_records, &resolver, system_root);
         let is_root = is_system_root(record, system_root);
-        self.hydrate_object(record, kind, is_root, &resolver, &targets)
-            .map(Some)
+        self.hydrate_object(
+            record,
+            kind,
+            is_root,
+            &resolver,
+            &targets,
+            ProcedureFlagScope::EntityScoped,
+        )
+        .map(Some)
     }
 
     /// Reads one object and every object its references reach, for a single-object closure. The walk
@@ -542,7 +635,14 @@ impl UdmReader {
                     )
                 })?;
                 let is_root = is_system_root(row, system_root);
-                let object = self.hydrate_object(row, kind, is_root, &resolver, &targets)?;
+                let object = self.hydrate_object(
+                    row,
+                    kind,
+                    is_root,
+                    &resolver,
+                    &targets,
+                    ProcedureFlagScope::ModelWide,
+                )?;
                 if kind != ObjectKind::Module && !is_root {
                     for reference in &object.references {
                         if seen.insert(reference.target.clone()) {

@@ -44,14 +44,15 @@ impl UdmReader {
         is_root: bool,
         resolver: &EntityTypeResolver,
         targets: &BTreeMap<(i32, i32), Target>,
+        flag_scope: ProcedureFlagScope,
     ) -> Result<KbObject, String> {
         let mut object = object_for(record, kind, target_of(targets, record)?, is_root);
 
         // A Procedure the Knowledge Base stores as not generated is not read part by part: its parts
         // cannot make it an error, and the SDK builds nothing for it.
         if kind == ObjectKind::Procedure {
-            object.main = self.main_flag(record.entity_id)?;
-            match self.generate_flag(record.entity_id)?.as_deref() {
+            object.main = self.main_flag(record.entity_id, flag_scope)?;
+            match self.generate_flag(record.entity_id, flag_scope)?.as_deref() {
                 None | Some("True") => {}
                 Some("False") => {
                     object.not_generated = Some(GENERATE_OBJECT_FALSE.into());
@@ -64,6 +65,43 @@ impl UdmReader {
                     return Ok(object);
                 }
             }
+        }
+
+        // Hydrate every served component part. A part outside the served space is
+        // skipped, never emitted under a placeholder name: two skipped parts used
+        // to become two `UNKNOWN` parts, and the catalog rejected the duplicate.
+        let compositions = self.client.get_compositions(
+            record.entity_type_id,
+            record.entity_id,
+            record.entity_version_id,
+        )?;
+        if flag_scope == ProcedureFlagScope::EntityScoped {
+            let mut keys: Vec<_> = compositions
+                .iter()
+                .filter(|part| resolver.part_kind(part.component_entity_type_id).is_some())
+                .map(|part| {
+                    (
+                        part.component_entity_type_id,
+                        part.component_entity_id,
+                        part.component_entity_version_id,
+                    )
+                })
+                .collect();
+            if matches!(
+                kind,
+                ObjectKind::Domain
+                    | ObjectKind::DataProvider
+                    | ObjectKind::StructuredDataType
+                    | ObjectKind::Transaction
+                    | ObjectKind::WebPanel
+            ) {
+                keys.push((
+                    record.entity_type_id,
+                    record.entity_id,
+                    record.entity_version_id,
+                ));
+            }
+            self.client.prefetch_keys(&[], &keys)?;
         }
 
         // An enumerated Domain of the model (not a library interface) has a values class the SDK
@@ -108,14 +146,6 @@ impl UdmReader {
             }
         }
 
-        // Hydrate every served component part. A part outside the served space is
-        // skipped, never emitted under a placeholder name: two skipped parts used
-        // to become two `UNKNOWN` parts, and the catalog rejected the duplicate.
-        let compositions = self.client.get_compositions(
-            record.entity_type_id,
-            record.entity_id,
-            record.entity_version_id,
-        )?;
         refuse_without_parts(
             &mut object,
             kind,
