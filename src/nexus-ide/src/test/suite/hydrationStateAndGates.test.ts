@@ -245,6 +245,7 @@ suite("Hydration State Tracking, Progress UI, and Pre-Sync Safety Gates", () => 
       assert.strictEqual(unreachableResult.status, "failed");
       assert.strictEqual(unreachableResult.isBackendUnreachable, true);
       assert.ok(unreachableResult.errorMessage?.includes("ECONNREFUSED"));
+      await shadowService.flushMirrorIndex();
     } finally {
       cleanupTempDir(tempRoot);
     }
@@ -398,6 +399,7 @@ suite("Hydration State Tracking, Progress UI, and Pre-Sync Safety Gates", () => 
         );
       } finally {
         languageStatusManager.dispose();
+        await shadowService.flushMirrorIndex();
       }
     } finally {
       cleanupTempDir(tempRoot);
