@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using GxMcp.TestSupport;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -142,14 +143,16 @@ namespace GxMcp.Gateway.Tests
 
             string source = Path.Combine(Path.GetDirectoryName(FindUp("Genexus18MCP.sln"))!, "src");
             var unknown = new HashSet<string>(named, StringComparer.Ordinal);
-            foreach (string file in new[] { "GxMcp.Gateway", "GxMcp.Worker", "GxMcp.Shared", "gxwire" }
+            string[] files = new[] { "GxMcp.Gateway", "GxMcp.Worker", "GxMcp.Shared", "gxwire" }
                 .SelectMany(project => Directory.EnumerateFiles(Path.Combine(source, project), "*.*", SearchOption.AllDirectories))
                 .Where(file => (file.EndsWith(".cs", StringComparison.Ordinal) || file.EndsWith(".rs", StringComparison.Ordinal))
                     && Path.GetFileName(file) != "ToolHelpCatalog.cs"
-                    && !file.Split(Path.DirectorySeparatorChar).Any(part => part is "obj" or "bin" or "target")))
+                    && !file.Split(Path.DirectorySeparatorChar).Any(part => part is "obj" or "bin" or "target"))
+                .ToArray();
+            // Read concurrently: opening the tree one file at a time is most of this test's time.
+            foreach (string text in RepoSource.ReadAll(files))
             {
                 if (unknown.Count == 0) break;
-                string text = File.ReadAllText(file);
                 // The code itself is a string literal or an enum member; a message that mentions it does not count.
                 unknown.RemoveWhere(code => text.Contains("\"" + code + "\"", StringComparison.Ordinal)
                     || (text.Contains(code, StringComparison.Ordinal)
