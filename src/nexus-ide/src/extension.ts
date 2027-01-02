@@ -1,8 +1,9 @@
 import * as vscode from "vscode";
 import * as fs from "fs";
 import * as path from "path";
-import { GxFileSystemProvider } from "./gxFileSystem";
+import { GxFileSystemProvider, GxSourceSearchHit } from "./gxFileSystem";
 import { GxTreeItem, GxTreeProvider } from "./gxTreeProvider";
+import { GxSourceSearchProvider } from "./gxSourceSearchProvider";
 import { GxActionsProvider } from "./gxActionsProvider";
 import {
   GxBuildDiagnosticProvider,
@@ -36,11 +37,21 @@ import { throwIfMcpError } from "./utils/McpErrorFormatter";
 import { Logger } from "./utils/Logger";
 import { 
   COMMAND_RESTART_BACKEND,
+  COMMAND_SEARCH_KB_SOURCE,
+  COMMAND_SEARCH_KB_SOURCE_CANCEL,
+  COMMAND_SEARCH_KB_SOURCE_CLEAR,
+  COMMAND_SEARCH_KB_SOURCE_LOAD_MORE,
+  COMMAND_SEARCH_KB_SOURCE_OPEN_HIT,
+  COMMAND_SEARCH_KB_SOURCE_SELECT_SCOPE,
+  COMMAND_SEARCH_KB_SOURCE_SELECT_TYPE,
+  COMMAND_SEARCH_KB_SOURCE_TOGGLE_CASE,
   COMMAND_SHOW_OUTPUT,
   CONTEXT_KB_READY,
+  CONTEXT_SOURCE_SEARCH_RUNNING,
   GX_SCHEME, 
   STATE_KEY_FOLDER_ADDED, 
   VIEW_EXPLORER, 
+  VIEW_SOURCE_SEARCH,
   VIEW_ACTIONS,
   CONFIG_SECTION,
   CONFIG_EXPLORER_AUTO_REVEAL,
@@ -943,6 +954,59 @@ function initializeExtension(
     treeDataProvider: actionsProvider,
     showCollapseAll: false,
   });
+
+  void vscode.commands.executeCommand(
+    "setContext",
+    CONTEXT_SOURCE_SEARCH_RUNNING,
+    false,
+  );
+  const sourceSearchProvider = new GxSourceSearchProvider(provider, shadowService);
+  const sourceSearchView = vscode.window.createTreeView(VIEW_SOURCE_SEARCH, {
+    treeDataProvider: sourceSearchProvider,
+    showCollapseAll: true,
+  });
+  sourceSearchProvider.bindTreeView(sourceSearchView);
+  context.subscriptions.push(
+    sourceSearchProvider,
+    sourceSearchView,
+    vscode.commands.registerCommand(
+      COMMAND_SEARCH_KB_SOURCE,
+      (initialQuery?: string) => sourceSearchProvider.promptAndSearch(initialQuery),
+    ),
+    vscode.commands.registerCommand(
+      COMMAND_SEARCH_KB_SOURCE_TOGGLE_CASE,
+      () => sourceSearchProvider.toggleCaseSensitive(),
+    ),
+    vscode.commands.registerCommand(
+      COMMAND_SEARCH_KB_SOURCE_SELECT_SCOPE,
+      () => sourceSearchProvider.selectScope(),
+    ),
+    vscode.commands.registerCommand(
+      COMMAND_SEARCH_KB_SOURCE_SELECT_TYPE,
+      () => sourceSearchProvider.selectTypeFilter(),
+    ),
+    vscode.commands.registerCommand(
+      COMMAND_SEARCH_KB_SOURCE_CANCEL,
+      () => sourceSearchProvider.cancelSearch(),
+    ),
+    vscode.commands.registerCommand(
+      COMMAND_SEARCH_KB_SOURCE_CLEAR,
+      () => sourceSearchProvider.clearResults(),
+    ),
+    vscode.commands.registerCommand(
+      COMMAND_SEARCH_KB_SOURCE_LOAD_MORE,
+      () => sourceSearchProvider.loadMore(),
+    ),
+    vscode.commands.registerCommand(
+      COMMAND_SEARCH_KB_SOURCE_OPEN_HIT,
+      (hit?: GxSourceSearchHit) => {
+        if (hit) {
+          return sourceSearchProvider.openHit(hit);
+        }
+        return undefined;
+      },
+    ),
+  );
 
   const providerManager = new ProviderManager(
     context,
