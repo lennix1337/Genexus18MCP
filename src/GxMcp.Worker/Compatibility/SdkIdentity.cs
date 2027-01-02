@@ -71,20 +71,6 @@ namespace GxMcp.Worker.Compatibility
             return Create(path, null, "path-name", pathMajor, catalog);
         }
 
-        internal static SdkIdentity FromVersion(
-            string version,
-            string detectionSource,
-            string installationPath = null,
-            IReadOnlyList<string> supportedMajors = null)
-        {
-            var catalog = new CatalogInfo
-            {
-                SupportedMajors = supportedMajors ?? new[] { "16", "17", "18" },
-                Source = "test"
-            };
-            return Create(installationPath, version, detectionSource, null, catalog);
-        }
-
         internal JObject ToJson()
         {
             return new JObject
