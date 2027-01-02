@@ -425,6 +425,33 @@ export class CommandManager {
     );
   }
 
+  private resolveCommandObjectName(
+    target?: GxTreeItem | vscode.Uri,
+  ): string | undefined {
+    if (target instanceof vscode.Uri) {
+      if (!GxUriParser.isGeneXusUri(target)) {
+        return undefined;
+      }
+      const name = GxUriParser.getObjectName(target).trim();
+      return name || undefined;
+    }
+
+    if (target?.gxName) {
+      const name = target.gxName.trim();
+      if (name) {
+        return name;
+      }
+    }
+
+    const activeUri = GxUriParser.getActiveGxUri();
+    if (activeUri && GxUriParser.isGeneXusUri(activeUri)) {
+      const name = GxUriParser.getObjectName(activeUri).trim();
+      return name || undefined;
+    }
+
+    return undefined;
+  }
+
   private registerBuildCommands() {
     this.context.subscriptions.push(
       vscode.commands.registerCommand("nexus-ide.runReorg", async () => {
@@ -447,15 +474,8 @@ export class CommandManager {
 
       vscode.commands.registerCommand(
         "nexus-ide.buildObject",
-        async (item?: GxTreeItem) => {
-          let objName = item?.gxName;
-
-          if (!objName) {
-            const targetUri = GxUriParser.getActiveGxUri();
-            if (targetUri) {
-              objName = GxUriParser.getObjectName(targetUri);
-            }
-          }
+        async (target?: GxTreeItem | vscode.Uri) => {
+          const objName = this.resolveCommandObjectName(target);
 
           if (!objName) {
             vscode.window.showErrorMessage("Select an object to build.");
@@ -482,15 +502,8 @@ export class CommandManager {
 
       vscode.commands.registerCommand(
         "nexus-ide.getSQL",
-        async (item?: GxTreeItem) => {
-          let objName = item?.gxName;
-
-          if (!objName) {
-            const targetUri = GxUriParser.getActiveGxUri();
-            if (targetUri) {
-              objName = GxUriParser.getObjectName(targetUri);
-            }
-          }
+        async (target?: GxTreeItem | vscode.Uri) => {
+          const objName = this.resolveCommandObjectName(target);
 
           if (!objName) {
             vscode.window.showErrorMessage("Select a Transaction or Table.");

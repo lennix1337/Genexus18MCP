@@ -390,6 +390,12 @@
         "icon": "$(zap)"
       },
       {
+        "command": "nexus-ide.runReorg",
+        "title": "Run Reorg",
+        "category": "GeneXus",
+        "icon": "$(database)"
+      },
+      {
         "command": "nexus-ide.generateDiagram",
         "title": "Generate Diagram (Mermaid)",
         "category": "GeneXus",
