@@ -421,23 +421,31 @@ export class GxBuildTerminal implements vscode.Pseudoterminal {
         if (summaryText) {
           this.writeLine(`[GeneXus] ${summaryText}`);
         }
+        const environment = this.definition.environment?.trim();
+        const nextStep = environment
+          ? `Reorganization applies to the active environment. Select '${environment}' before running "GeneXus: Run Reorg".`
+          : 'Run "GeneXus: Run Reorg" and retry the build.';
         this.writeLine(
-          `[GeneXus] ${this.definition.action}${targetSuffix} requires database reorganization. Run "GeneXus: Run Reorg" and retry the build.`,
+          `[GeneXus] ${this.definition.action}${targetSuffix} requires database reorganization. ${nextStep}`,
         );
         const notificationMessage =
           summaryText ||
           "GeneXus Knowledge Base requires database reorganization before continuing.";
-        void Promise.resolve(
-          vscode.window.showWarningMessage(notificationMessage, "Run Reorg"),
-        )
-          .then(async (selection) => {
-            if (selection === "Run Reorg") {
-              await vscode.commands.executeCommand("nexus-ide.runReorg");
-            }
-          })
-          .catch((error) => {
-            Logger.error(`[Nexus IDE] Failed to handle Reorg prompt: ${error}`);
-          });
+        if (environment) {
+          void vscode.window.showWarningMessage(`${notificationMessage} ${nextStep}`);
+        } else {
+          void Promise.resolve(
+            vscode.window.showWarningMessage(notificationMessage, "Run Reorg"),
+          )
+            .then(async (selection) => {
+              if (selection === "Run Reorg") {
+                await vscode.commands.executeCommand("nexus-ide.runReorg");
+              }
+            })
+            .catch((error) => {
+              Logger.error(`[Nexus IDE] Failed to handle Reorg prompt: ${error}`);
+            });
+        }
 
         const rawExitCode = payload?.ExitCode ?? payload?.exitCode;
         const exitCode =

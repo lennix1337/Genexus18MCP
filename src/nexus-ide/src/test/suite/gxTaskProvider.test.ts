@@ -616,7 +616,11 @@ suite("GxTaskProvider & GxBuildDiagnosticProvider", () => {
     const origShowWarning = vscode.window.showWarningMessage;
     const origExecuteCommand = vscode.commands.executeCommand;
 
-    for (const userChoice of ["Run Reorg", undefined] as const) {
+    for (const [userChoice, environment] of [
+      ["Run Reorg", undefined],
+      [undefined, undefined],
+      [undefined, "TestEnvironment"],
+    ] as const) {
       const warnings: Array<{ message: string; items: string[] }> = [];
       const executed: Array<{ command: string; args: unknown[] }> = [];
       let resolveNotificationHandled!: () => void;
@@ -655,6 +659,7 @@ suite("GxTaskProvider & GxBuildDiagnosticProvider", () => {
         const terminal = new GxBuildTerminal(fakeProvider, buildDiagnostics, {
           type: GX_TASK_TYPE,
           action: "build_all",
+          environment,
         });
         const { output, exitCode } = await runTerminal(terminal);
         await notificationHandled;
@@ -681,7 +686,8 @@ suite("GxTaskProvider & GxBuildDiagnosticProvider", () => {
         );
 
         assert.strictEqual(warnings.length, 1);
-        assert.ok(warnings[0].items.includes("Run Reorg"));
+        assert.strictEqual(warnings[0].items.includes("Run Reorg"), !environment);
+        if (environment) assert.ok(warnings[0].message.includes(environment));
 
         if (userChoice === "Run Reorg") {
           assert.ok(
