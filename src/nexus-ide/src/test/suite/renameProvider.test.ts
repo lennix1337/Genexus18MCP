@@ -654,7 +654,7 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
     }
   });
 
-  test("an incomplete target lookup does not fall back to renaming an attribute", async () => {
+  test("incomplete or ambiguous target lookups do not reach the refactor tool", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-rename-target-"));
     try {
       const filePath = path.join(directory, "Caller.gx");
@@ -662,16 +662,29 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
       const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
       assert.strictEqual(doc.isDirty, false);
       const fsProvider = new GxFileSystemProvider();
-      fsProvider.queryObjects = async () => ({ results: [], _meta: { partial: true } });
       let refactorCalls = 0;
+      let exactLookups = 0;
       fsProvider.refactor = async () => { refactorCalls++; };
       const provider = new GxRenameProvider(fsProvider);
-
-      const edit = await provider.provideRenameEdits(
-        doc, new vscode.Position(0, 2), "FindOrders", NO_TOKEN,
-      );
-
-      assert.strictEqual(edit, undefined);
+      const targets = [
+        { name: "GetOrders", type: "Procedure", path: "Sales" },
+        { name: "GetOrders", type: "Procedure", path: "Support" },
+      ];
+      for (const response of [
+        { results: [], _meta: { partial: true } },
+        { results: targets.slice(0, 1), hasMore: true },
+        { results: targets },
+      ]) {
+        fsProvider.queryObjects = async (_query, _limit, _timeout, filters) => {
+          if (filters?.exactMatch) exactLookups++;
+          return response;
+        };
+        const edit = await provider.provideRenameEdits(
+          doc, new vscode.Position(0, 2), "FindOrders", NO_TOKEN,
+        );
+        assert.strictEqual(edit, undefined);
+      }
+      assert.strictEqual(exactLookups, 3);
       assert.strictEqual(refactorCalls, 0);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });

@@ -181,7 +181,6 @@ export function extractExactKbMatches(
     }
 
     const targetLower = symbolName.toLowerCase();
-    const seenTypes = new Set<string>();
     const matches: KbObjectCandidate[] = [];
 
     for (const item of rawResults) {
@@ -194,12 +193,6 @@ export function extractExactKbMatches(
         if (!name || !type || name.toLowerCase() !== targetLower) {
             continue;
         }
-
-        const typeKey = type.toLowerCase();
-        if (seenTypes.has(typeKey)) {
-            continue;
-        }
-        seenTypes.add(typeKey);
 
         matches.push({
             name,
@@ -685,16 +678,21 @@ export class GxRenameProvider implements vscode.RenameProvider {
             };
         }
 
-        const queryResult = await this.provider.queryObjects(oldName, 20, 15000);
+        const queryResult = await this.provider.queryObjects(oldName, 20, 15000, { exactMatch: true });
         if (token?.isCancellationRequested) {
             return undefined;
         }
         throwIfMcpError(queryResult, 'Could not look up the rename target');
         const payload = unwrapMcpResponsePayload(queryResult);
-        if (!Array.isArray(payload?.results) || (payload._meta as { partial?: boolean } | undefined)?.partial === true) {
+        if (!Array.isArray(payload?.results) || payload.hasMore === true
+            || (payload._meta as { partial?: boolean } | undefined)?.partial === true) {
             throw new Error('The Knowledge Base returned incomplete results for the rename target.');
         }
         const exactMatches = extractExactKbMatches(payload, oldName);
+        const types = new Set(exactMatches.map(({ type }) => type.toLowerCase()));
+        if (types.size !== exactMatches.length) {
+            throw new Error(`Multiple Knowledge Base objects share the name and type of '${oldName}'. Rename it from GeneXus instead.`);
+        }
 
         if (exactMatches.length === 0) {
             return {
