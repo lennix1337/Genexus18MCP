@@ -1126,12 +1126,12 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
     query: string,
     limit?: number,
     customTimeout?: number,
-    filters?: { typeFilter?: string; domainFilter?: string },
+    filters?: { typeFilter?: string; domainFilter?: string; exactMatch?: boolean },
     signal?: AbortSignal,
   ): Promise<any> {
     throwIfCancelled(signal);
 
-    const requestKey = `${query}::${limit ?? ""}::${customTimeout ?? ""}::${filters?.typeFilter ?? ""}::${filters?.domainFilter ?? ""}`;
+    const requestKey = `${query}::${limit ?? ""}::${customTimeout ?? ""}::${filters?.typeFilter ?? ""}::${filters?.domainFilter ?? ""}::${filters?.exactMatch === true}`;
     if (!signal) {
       const pending = this._pendingQueryRequests.get(requestKey);
       if (pending) {
@@ -1146,6 +1146,7 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
         limit,
         ...(filters?.typeFilter ? { typeFilter: filters.typeFilter } : {}),
         ...(filters?.domainFilter ? { domainFilter: filters.domainFilter } : {}),
+        ...(filters?.exactMatch ? { exactMatch: true } : {}),
       },
       customTimeout,
       signal,
@@ -1667,6 +1668,8 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
       target?: string;
       newName?: string;
       objectName?: string;
+      type?: string;
+      dryRun?: boolean;
       code?: string;
       procedureName?: string;
     },
