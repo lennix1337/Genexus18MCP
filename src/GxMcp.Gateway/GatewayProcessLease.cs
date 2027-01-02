@@ -144,11 +144,6 @@ namespace GxMcp.Gateway
             }
         }
 
-        internal static GatewayLeaseRecord? TryReadLease(Configuration config)
-        {
-            return TryReadLeaseFile(GetLeasePath(BuildInstanceKey(config)));
-        }
-
         internal static bool IsLeaseActive(GatewayLeaseRecord lease)
         {
             if ((DateTime.UtcNow - lease.UpdatedUtc) > LeaseStaleAfter)

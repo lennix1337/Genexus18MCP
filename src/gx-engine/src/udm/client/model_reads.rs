@@ -36,21 +36,38 @@ impl UdmClient {
             "SET NOCOUNT ON; SELECT m.EntityId, m.ModelEntityPropertyValue FROM ModelEntityProperty m JOIN EntityVersion p ON p.EntityId = m.ModelEntityPropertyId AND p.EntityVersionName = 'Property: GenerateObject' JOIN EntityType t ON t.EntityTypeId = p.EntityTypeId AND t.EntityTypeName = 'Udm.Types.Property' WHERE m.ModelId = {model_id} AND m.EntityTypeId = {entity_type_id}"
         );
         let raw = self.execute_live_sql(&sql)?;
-        let mut flags: BTreeMap<i32, String> = BTreeMap::new();
-        for row in parse_live_rows(&raw, 2)? {
-            let id = parse_live_int(row[0], "EntityId")?;
-            let value = row[1].trim().to_string();
-            // The same object under two property rows with different values is refused, never resolved.
-            if let Some(previous) = flags.get(&id) {
-                if *previous != value {
-                    return Err(format!(
-                        "GenerateObject of entity {id} is stored twice with values '{previous}' and '{value}'"
-                    ));
-                }
+        parse_generate_flags_rows(&raw)
+    }
+
+    /// The stored `GenerateObject` value of one entity `(model_id, entity_type_id, entity_id)`,
+    /// or `None` when the Knowledge Base holds no row for it.
+    pub fn generate_flag_for_entity(
+        &self,
+        model_id: i32,
+        entity_type_id: i32,
+        entity_id: i32,
+    ) -> Result<Option<String>, String> {
+        {
+            let store = self
+                .storage
+                .read()
+                .map_err(|e| format!("Storage lock poisoned: {e}"))?;
+            if let Some(value) = store
+                .generate_flags
+                .get(&(model_id, entity_type_id, entity_id))
+            {
+                return Ok(Some(value.clone()));
             }
-            flags.insert(id, value);
         }
-        Ok(flags)
+        if self.connection_info.is_none() {
+            return Ok(None);
+        }
+        let sql = format!(
+            "SET NOCOUNT ON; SELECT m.EntityId, m.ModelEntityPropertyValue FROM ModelEntityProperty m JOIN EntityVersion p ON p.EntityId = m.ModelEntityPropertyId AND p.EntityVersionName = 'Property: GenerateObject' JOIN EntityType t ON t.EntityTypeId = p.EntityTypeId AND t.EntityTypeName = 'Udm.Types.Property' WHERE m.ModelId = {model_id} AND m.EntityTypeId = {entity_type_id} AND m.EntityId = {entity_id}"
+        );
+        let raw = self.execute_live_sql(&sql)?;
+        let flags = parse_generate_flags_rows(&raw)?;
+        Ok(flags.get(&entity_id).cloned())
     }
 
     /// The stored `IsMain` ("Main program") property of each object of `entity_type_id`, by entity id. The SDK
@@ -68,24 +85,26 @@ impl UdmClient {
             "SET NOCOUNT ON; SELECT m.EntityId, m.ModelEntityPropertyValue FROM ModelEntityProperty m JOIN EntityVersion p ON p.EntityId = m.ModelEntityPropertyId AND p.EntityVersionName = 'Property: IsMain' JOIN EntityType t ON t.EntityTypeId = p.EntityTypeId AND t.EntityTypeName = 'Udm.Types.Property' WHERE m.ModelId = {model_id} AND m.EntityTypeId = {entity_type_id}"
         );
         let raw = self.execute_live_sql(&sql)?;
-        let mut flags = BTreeMap::new();
-        for row in parse_live_rows(&raw, 2)? {
-            let id = parse_live_int(row[0], "EntityId")?;
-            let value = match row[1].trim() {
-                "True" => true,
-                "False" => false,
-                other => return Err(format!("IsMain of entity {id} is stored as '{other}'")),
-            };
-            if flags
-                .insert(id, value)
-                .is_some_and(|previous| previous != value)
-            {
-                return Err(format!(
-                    "IsMain of entity {id} is stored twice with different values"
-                ));
-            }
+        parse_main_flags_rows(&raw)
+    }
+
+    /// The stored `IsMain` ("Main program") property of one entity `(model_id, entity_type_id, entity_id)`,
+    /// or `None` when the Knowledge Base holds no row for it.
+    pub fn main_flag_for_entity(
+        &self,
+        model_id: i32,
+        entity_type_id: i32,
+        entity_id: i32,
+    ) -> Result<Option<bool>, String> {
+        if self.connection_info.is_none() {
+            return Ok(None);
         }
-        Ok(flags)
+        let sql = format!(
+            "SET NOCOUNT ON; SELECT m.EntityId, m.ModelEntityPropertyValue FROM ModelEntityProperty m JOIN EntityVersion p ON p.EntityId = m.ModelEntityPropertyId AND p.EntityVersionName = 'Property: IsMain' JOIN EntityType t ON t.EntityTypeId = p.EntityTypeId AND t.EntityTypeName = 'Udm.Types.Property' WHERE m.ModelId = {model_id} AND m.EntityTypeId = {entity_type_id} AND m.EntityId = {entity_id}"
+        );
+        let raw = self.execute_live_sql(&sql)?;
+        let flags = parse_main_flags_rows(&raw)?;
+        Ok(flags.get(&entity_id).copied())
     }
 
     pub fn get_active_objects(
@@ -1136,6 +1155,45 @@ fn objects_lifecycle_ticks_from_rows(
         }
     }
     Ok(ticks_by_entity)
+}
+
+fn parse_generate_flags_rows(raw: &str) -> Result<BTreeMap<i32, String>, String> {
+    let mut flags: BTreeMap<i32, String> = BTreeMap::new();
+    for row in parse_live_rows(raw, 2)? {
+        let id = parse_live_int(row[0], "EntityId")?;
+        let value = row[1].trim().to_string();
+        // The same object under two property rows with different values is refused, never resolved.
+        if let Some(previous) = flags.get(&id) {
+            if *previous != value {
+                return Err(format!(
+                    "GenerateObject of entity {id} is stored twice with values '{previous}' and '{value}'"
+                ));
+            }
+        }
+        flags.insert(id, value);
+    }
+    Ok(flags)
+}
+
+fn parse_main_flags_rows(raw: &str) -> Result<BTreeMap<i32, bool>, String> {
+    let mut flags = BTreeMap::new();
+    for row in parse_live_rows(raw, 2)? {
+        let id = parse_live_int(row[0], "EntityId")?;
+        let value = match row[1].trim() {
+            "True" => true,
+            "False" => false,
+            other => return Err(format!("IsMain of entity {id} is stored as '{other}'")),
+        };
+        if flags
+            .insert(id, value)
+            .is_some_and(|previous| previous != value)
+        {
+            return Err(format!(
+                "IsMain of entity {id} is stored twice with different values"
+            ));
+        }
+    }
+    Ok(flags)
 }
 
 mod ticks;

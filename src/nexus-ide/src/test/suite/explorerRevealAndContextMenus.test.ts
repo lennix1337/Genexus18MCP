@@ -601,4 +601,172 @@ suite("KB Explorer - getParent, URI Lookup, Auto-Reveal, and Context Menus", () 
       cleanupTempDir(tempRoot);
     }
   });
+
+  test("CommandManager buildObject and getSQL resolve clicked vscode.Uri even when another editor tab is active", async () => {
+    const tempRoot = makeTempDir("nexus-ide-tab-uri-");
+    const commands = new Map<string, (...args: any[]) => any>();
+    const origRegisterCommand = vscode.commands.registerCommand;
+    const origExecuteTask = vscode.tasks.executeTask;
+    const origWithProgress = vscode.window.withProgress;
+    const origCreateOutputChannel = vscode.window.createOutputChannel;
+    const origShowError = vscode.window.showErrorMessage;
+    const origOpenTextDocument = vscode.workspace.openTextDocument;
+    const origShowTextDocument = vscode.window.showTextDocument;
+    const origActiveEditorDesc = Object.getOwnPropertyDescriptor(
+      vscode.window,
+      "activeTextEditor",
+    );
+
+    try {
+      const activePath = path.join(tempRoot, "ActiveProc.gx");
+      const bgProcPath = path.join(tempRoot, "BackgroundProc.gx");
+      const bgTrnPath = path.join(tempRoot, "Customer.trn.gx");
+      fs.writeFileSync(activePath, "// active");
+      fs.writeFileSync(bgProcPath, "// background proc");
+      fs.writeFileSync(bgTrnPath, "// background trn");
+      fs.writeFileSync(
+        path.join(tempRoot, ".gx_index.json"),
+        JSON.stringify([
+          { type: "Procedure", name: "ActiveProc", part: "Source", path: "ActiveProc.gx" },
+          { type: "Procedure", name: "BackgroundProc", part: "Source", path: "BackgroundProc.gx" },
+          { type: "Transaction", name: "Customer", part: "Structure", path: "Customer.trn.gx" },
+        ]),
+      );
+      GxUriParser.configureShadowRoot(tempRoot);
+      GxUriParser.loadMirrorIndex(tempRoot);
+
+      Object.defineProperty(vscode.window, "activeTextEditor", {
+        configurable: true,
+        get: () => ({ document: { uri: vscode.Uri.file(activePath) } }),
+      });
+
+      const executedTasks: vscode.Task[] = [];
+      const sqlCalls: Array<{ tool: string; args: any }> = [];
+      const errorMessages: string[] = [];
+
+      (vscode.commands as any).registerCommand = (
+        id: string,
+        cb: (...args: any[]) => any,
+      ) => {
+        commands.set(id, cb);
+        return { dispose: () => {} };
+      };
+      (vscode.tasks as any).executeTask = async (task: vscode.Task) => {
+        executedTasks.push(task);
+        return undefined;
+      };
+      (vscode.window as any).withProgress = async (
+        _opts: any,
+        task: (progress: any, token: any) => Promise<any>,
+      ) => task({ report: () => {} }, { isCancellationRequested: false });
+      (vscode.window as any).createOutputChannel = () => ({
+        show: () => {},
+        appendLine: () => {},
+        append: () => {},
+        clear: () => {},
+        dispose: () => {},
+      });
+      (vscode.window as any).showErrorMessage = async (msg: string) => {
+        errorMessages.push(msg);
+        return undefined;
+      };
+      (vscode.workspace as any).openTextDocument = async () => ({});
+      (vscode.window as any).showTextDocument = async () => ({});
+
+      const fsProvider = new GxFileSystemProvider();
+      (fsProvider as any).callMcpTool = async (tool: string, args: any) => {
+        sqlCalls.push({ tool, args });
+        return { status: "ok", result: { ddl: `CREATE TABLE ${args.name} (Id INT);` } };
+      };
+
+      const treeProvider = new GxTreeProvider(
+        tempRoot,
+        vscode.Uri.file(path.join(tempRoot, "extension")),
+      );
+      const fakeContext = {
+        subscriptions: [] as vscode.Disposable[],
+        extensionPath: "",
+        extensionUri: vscode.Uri.file(path.join(tempRoot, "extension")),
+        globalState: { get: () => undefined, update: async () => {} },
+      } as unknown as vscode.ExtensionContext;
+
+      const manager = new CommandManager(
+        fakeContext,
+        fsProvider,
+        treeProvider,
+        { refreshAll: async () => {}, lintObject: async () => 0 } as any,
+        { setStatusBarMessage: () => {}, updateActiveContext: () => {} } as any,
+        {} as any,
+        undefined,
+        new GxReferenceProvider(fsProvider),
+      );
+      manager.register();
+
+      // 1. buildObject with background shadow file URI targets BackgroundProc instead of ActiveProc
+      await commands.get("nexus-ide.buildObject")!(vscode.Uri.file(bgProcPath));
+      assert.strictEqual(executedTasks.length, 1);
+      assert.strictEqual(executedTasks[0].definition.action, "build");
+      assert.strictEqual(executedTasks[0].definition.target, "BackgroundProc");
+
+      // 2. buildObject with virtual gxkb18 URI targets VirtualBgProc instead of ActiveProc
+      await commands.get("nexus-ide.buildObject")!(
+        vscode.Uri.parse("gxkb18:/Procedure/VirtualBgProc.gx"),
+      );
+      assert.strictEqual(executedTasks.length, 2);
+      assert.strictEqual(executedTasks[1].definition.target, "VirtualBgProc");
+
+      // 3. buildObject with GxTreeItem targets tree item gxName
+      const bgItem = new GxTreeItem(
+        vscode.Uri.file(bgProcPath),
+        vscode.TreeItemCollapsibleState.None,
+        vscode.Uri.file(path.join(tempRoot, "extension")),
+      );
+      await commands.get("nexus-ide.buildObject")!(bgItem);
+      assert.strictEqual(executedTasks.length, 3);
+      assert.strictEqual(executedTasks[2].definition.target, "BackgroundProc");
+
+      // 4. buildObject with no args (Command Palette) falls back to active editor ActiveProc
+      await commands.get("nexus-ide.buildObject")!();
+      assert.strictEqual(executedTasks.length, 4);
+      assert.strictEqual(executedTasks[3].definition.target, "ActiveProc");
+
+      // 5. buildObject with non-GeneXus URI does not fall back to active editor
+      await commands.get("nexus-ide.buildObject")!(
+        vscode.Uri.file(path.join(os.tmpdir(), "unrelated.ts")),
+      );
+      assert.strictEqual(executedTasks.length, 4);
+      assert.ok(errorMessages.includes("Select an object to build."));
+
+      // 6. getSQL with background shadow Transaction URI targets Customer instead of ActiveProc
+      await commands.get("nexus-ide.getSQL")!(vscode.Uri.file(bgTrnPath));
+      assert.strictEqual(sqlCalls.length, 1);
+      assert.strictEqual(sqlCalls[0].tool, "genexus_db");
+      assert.strictEqual(sqlCalls[0].args.action, "sql_ddl");
+      assert.strictEqual(sqlCalls[0].args.name, "Customer");
+
+      // 7. getSQL with virtual gxkb18 URI targets Invoice instead of ActiveProc
+      await commands.get("nexus-ide.getSQL")!(
+        vscode.Uri.parse("gxkb18:/Transaction/Invoice.gx"),
+      );
+      assert.strictEqual(sqlCalls.length, 2);
+      assert.strictEqual(sqlCalls[1].args.name, "Invoice");
+
+      // 8. getSQL with no args falls back to active editor ActiveProc
+      await commands.get("nexus-ide.getSQL")!();
+      assert.strictEqual(sqlCalls.length, 3);
+      assert.strictEqual(sqlCalls[2].args.name, "ActiveProc");
+    } finally {
+      (vscode.commands as any).registerCommand = origRegisterCommand;
+      (vscode.tasks as any).executeTask = origExecuteTask;
+      (vscode.window as any).withProgress = origWithProgress;
+      (vscode.window as any).createOutputChannel = origCreateOutputChannel;
+      (vscode.window as any).showErrorMessage = origShowError;
+      (vscode.workspace as any).openTextDocument = origOpenTextDocument;
+      (vscode.window as any).showTextDocument = origShowTextDocument;
+      if (origActiveEditorDesc) {
+        Object.defineProperty(vscode.window, "activeTextEditor", origActiveEditorDesc);
+      }
+      cleanupTempDir(tempRoot);
+    }
+  });
 });

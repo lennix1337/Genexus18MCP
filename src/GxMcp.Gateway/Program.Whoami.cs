@@ -753,9 +753,6 @@ namespace GxMcp.Gateway
             };
         }
 
-        internal static bool IsIndexStateProvisionalForTest(string? kbAlias)
-            => GetLastKnownIndexState(kbAlias).Provisional;
-
         internal static bool IsIndexUsableForReadsForTest(string? kbAlias)
             => IsIndexUsableForReads(GetLastKnownIndexState(kbAlias));
 

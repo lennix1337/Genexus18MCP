@@ -83,6 +83,11 @@
           "icon": "$(file-submodule)"
         },
         {
+          "id": "genexusSourceSearch",
+          "name": "KB Source Search",
+          "icon": "$(search)"
+        },
+        {
           "id": "genexusActions",
           "name": "Action Center",
           "icon": "$(rocket)"
@@ -93,6 +98,10 @@
       {
         "view": "genexusExplorer",
         "contents": "Welcome to Nexus IDE for GeneXus. To start, please open your Knowledge Base.\n[Open KB](command:nexus-ide.openKb)\nNew to Nexus IDE? Follow the [Getting Started Walkthrough](command:workbench.action.openWalkthrough?%22lennix1337.nexus-ide%23nexus-ide.gettingStarted%22)."
+      },
+      {
+        "view": "genexusSourceSearch",
+        "contents": "Search across all Knowledge Base source code (including unopened objects) via MCP.\n[Search KB Source](command:nexus-ide.searchKbSource)"
       }
     ],
     "walkthroughs": [
@@ -116,7 +125,7 @@
           {
             "id": "openKb",
             "title": "Open a Knowledge Base",
-            "description": "Trust your workspace and select your GeneXus Knowledge Base folder (containing a `.gxw` file) to start the local MCP backend and mount KB Explorer.\n[Open Knowledge Base](command:nexus-ide.openKb)",
+            "description": "Trust your workspace and run **GeneXus: Open KB** to start the local MCP backend and mount KB Explorer. It prompts for your KB folder (containing a `.gxw` file) when `genexus.kbPath` is unset, or opens the configured KB immediately.\n[Open Knowledge Base](command:nexus-ide.openKb)",
             "media": {
               "markdown": "resources/walkthroughs/open-kb.md"
             },
@@ -354,6 +363,42 @@
         "category": "GeneXus"
       },
       {
+        "command": "nexus-ide.searchKbSource",
+        "title": "Search KB Source",
+        "category": "GeneXus",
+        "icon": "$(search)"
+      },
+      {
+        "command": "nexus-ide.searchKbSource.toggleCaseSensitive",
+        "title": "Toggle Match Case (KB Source Search)",
+        "category": "GeneXus",
+        "icon": "$(case-sensitive)"
+      },
+      {
+        "command": "nexus-ide.searchKbSource.selectScope",
+        "title": "Filter Part Scope (KB Source Search)",
+        "category": "GeneXus",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "nexus-ide.searchKbSource.selectTypeFilter",
+        "title": "Filter Object Type (KB Source Search)",
+        "category": "GeneXus",
+        "icon": "$(symbol-class)"
+      },
+      {
+        "command": "nexus-ide.searchKbSource.cancel",
+        "title": "Cancel KB Source Search",
+        "category": "GeneXus",
+        "icon": "$(stop-circle)"
+      },
+      {
+        "command": "nexus-ide.searchKbSource.clear",
+        "title": "Clear KB Source Search Results",
+        "category": "GeneXus",
+        "icon": "$(clear-all)"
+      },
+      {
         "command": "nexus-ide.newObject",
         "title": "New Object",
         "category": "GeneXus",
@@ -388,6 +433,12 @@
         "title": "Rebuild All",
         "category": "GeneXus",
         "icon": "$(zap)"
+      },
+      {
+        "command": "nexus-ide.runReorg",
+        "title": "Run Reorg",
+        "category": "GeneXus",
+        "icon": "$(database)"
       },
       {
         "command": "nexus-ide.generateDiagram",
@@ -464,6 +515,21 @@
         "title": "Reveal in KB Explorer",
         "category": "GeneXus",
         "icon": "$(target)"
+      },
+      {
+        "command": "nexus-ide.switchPart",
+        "title": "Switch Object Part...",
+        "category": "GeneXus"
+      },
+      {
+        "command": "nexus-ide.switchPartNext",
+        "title": "Switch to Next Part",
+        "category": "GeneXus"
+      },
+      {
+        "command": "nexus-ide.switchPartPrevious",
+        "title": "Switch to Previous Part",
+        "category": "GeneXus"
       },
       {
         "command": "nexus-ide.switchPart.Structure",
@@ -657,6 +723,18 @@
         {
           "command": "nexus-ide.revealInExplorer",
           "when": "resourceLangId == genexus"
+        },
+        {
+          "command": "nexus-ide.switchPart",
+          "when": "resourceLangId == genexus"
+        },
+        {
+          "command": "nexus-ide.switchPartNext",
+          "when": "resourceLangId == genexus"
+        },
+        {
+          "command": "nexus-ide.switchPartPrevious",
+          "when": "resourceLangId == genexus"
         }
       ],
       "view/item/context": [
@@ -742,14 +820,49 @@
       ],
       "view/title": [
         {
+          "command": "nexus-ide.searchKbSource",
+          "when": "view == genexusExplorer",
+          "group": "navigation@1"
+        },
+        {
           "command": "nexus-ide.openKb",
           "when": "view == genexusExplorer",
-          "group": "navigation"
+          "group": "navigation@2"
         },
         {
           "command": "nexus-ide.refreshTree",
           "when": "view == genexusExplorer",
-          "group": "navigation"
+          "group": "navigation@3"
+        },
+        {
+          "command": "nexus-ide.searchKbSource",
+          "when": "view == genexusSourceSearch",
+          "group": "navigation@1"
+        },
+        {
+          "command": "nexus-ide.searchKbSource.toggleCaseSensitive",
+          "when": "view == genexusSourceSearch",
+          "group": "navigation@2"
+        },
+        {
+          "command": "nexus-ide.searchKbSource.selectScope",
+          "when": "view == genexusSourceSearch",
+          "group": "navigation@3"
+        },
+        {
+          "command": "nexus-ide.searchKbSource.selectTypeFilter",
+          "when": "view == genexusSourceSearch",
+          "group": "navigation@4"
+        },
+        {
+          "command": "nexus-ide.searchKbSource.cancel",
+          "when": "view == genexusSourceSearch && genexus.sourceSearchRunning",
+          "group": "navigation@5"
+        },
+        {
+          "command": "nexus-ide.searchKbSource.clear",
+          "when": "view == genexusSourceSearch",
+          "group": "navigation@6"
         }
       ],
       "editor/title": [
@@ -835,6 +948,68 @@
         }
       ]
     },
+    "keybindings": [
+      {
+        "command": "nexus-ide.switchPart",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPartNext",
+        "key": "ctrl+alt+pagedown",
+        "mac": "cmd+alt+pagedown",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPartPrevious",
+        "key": "ctrl+alt+pageup",
+        "mac": "cmd+alt+pageup",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Source",
+        "key": "ctrl+alt+g s",
+        "mac": "cmd+alt+g s",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Rules",
+        "key": "ctrl+alt+g r",
+        "mac": "cmd+alt+g r",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Events",
+        "key": "ctrl+alt+g e",
+        "mac": "cmd+alt+g e",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Variables",
+        "key": "ctrl+alt+g v",
+        "mac": "cmd+alt+g v",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Structure",
+        "key": "ctrl+alt+g t",
+        "mac": "cmd+alt+g t",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Layout",
+        "key": "ctrl+alt+g l",
+        "mac": "cmd+alt+g l",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      },
+      {
+        "command": "nexus-ide.switchPart.Indexes",
+        "key": "ctrl+alt+g i",
+        "mac": "cmd+alt+g i",
+        "when": "editorTextFocus && resourceLangId == genexus"
+      }
+    ],
     "configuration": {
       "title": "GeneXus Nexus IDE",
       "properties": {

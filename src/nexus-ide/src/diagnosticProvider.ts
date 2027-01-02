@@ -156,10 +156,13 @@ function cleanBuildMessage(text: string): string {
 }
 
 function isFailedBuildStatus(payload: Record<string, unknown>): boolean {
+    const status = readStringField(payload, 'Status', 'status')?.toLowerCase() ?? '';
+    if (status === 'reorgrequired') {
+        return false;
+    }
     if (hasMcpFailureFlag(payload)) {
         return true;
     }
-    const status = readStringField(payload, 'Status', 'status')?.toLowerCase() ?? '';
     return (
         status === 'failed' ||
         status === 'failure' ||

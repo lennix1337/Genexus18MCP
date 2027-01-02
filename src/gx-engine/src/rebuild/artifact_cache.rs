@@ -30,12 +30,12 @@
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{ErrorKind, Read, Write},
+    fs::{self, File},
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -43,8 +43,6 @@ const LAYOUT: &str = "v1";
 const MAGIC: &str = "gx-artifact-1";
 /// The largest entry read. A larger file is not an entry this cache wrote for a single object.
 const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
-
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// An open cache directory, with what this run read from it and wrote to it.
 pub(super) struct ArtifactCache {
@@ -163,17 +161,9 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or("the entry has no directory")?;
     fs::create_dir_all(parent).map_err(|error| format!("cannot create the directory: {error}"))?;
     let name = path.file_name().ok_or("the entry has no file name")?;
-    let (temp_path, mut temp_file) = create_temp(parent, name)?;
-    let staged = temp_file
-        .write_all(bytes)
-        .and_then(|()| temp_file.sync_all());
-    drop(temp_file);
-    if let Err(error) = staged {
-        let _ = fs::remove_file(&temp_path);
-        return Err(format!("cannot write the entry: {error}"));
-    }
-    if let Err(error) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
+    let staged = crate::atomic_file::stage_bytes(path, bytes)
+        .map_err(|error| format!("cannot write the entry: {error}"))?;
+    if let Err(error) = staged.publish() {
         // Another writer published the same key first and a reader holds it open: its entry stands.
         if read_verified(path, &name.to_string_lossy()).is_some() {
             return Ok(());
@@ -183,30 +173,18 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn create_temp(parent: &Path, name: &std::ffi::OsStr) -> Result<(PathBuf, File), String> {
-    for _ in 0..32 {
-        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let mut temp_name = name.to_os_string();
-        temp_name.push(format!(".tmp.{}.{}", std::process::id(), sequence));
-        let path = parent.join(temp_name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(format!("cannot create a temporary entry: {error}")),
-        }
-    }
-    Err("cannot find a free temporary entry name".to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
     fn temp_cache(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "gx_artifact_cache_{label}_{}_{}",
             std::process::id(),
-            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = fs::remove_dir_all(&dir);
         dir

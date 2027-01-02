@@ -16,6 +16,13 @@ interface ManifestMenuItem {
   group?: string;
 }
 
+interface ManifestKeybinding {
+  command: string;
+  key: string;
+  mac?: string;
+  when?: string;
+}
+
 interface ManifestWalkthroughStep {
   id: string;
   title: string;
@@ -44,6 +51,7 @@ interface ManifestViewWelcome {
 
 interface PackageManifest {
   contributes: {
+    views?: Record<string, Array<{ id: string; name: string; icon?: string }>>;
     commands: ManifestCommand[];
     viewsWelcome?: ManifestViewWelcome[];
     walkthroughs?: ManifestWalkthrough[];
@@ -82,7 +90,9 @@ interface PackageManifest {
       "editor/context"?: ManifestMenuItem[];
       "editor/title/context"?: ManifestMenuItem[];
       "view/item/context"?: ManifestMenuItem[];
+      "view/title"?: ManifestMenuItem[];
     };
+    keybindings?: ManifestKeybinding[];
   };
 }
 
@@ -130,6 +140,21 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
       undefined,
       "nexus-ide.syncWithKb must remain discoverable in the Command Palette",
     );
+
+    const runReorg = manifest.contributes.commands.find(
+      (entry) => entry.command === "nexus-ide.runReorg",
+    );
+    assert.ok(runReorg, "expected nexus-ide.runReorg in contributes.commands");
+    assert.strictEqual(runReorg!.category, "GeneXus");
+    assert.strictEqual(runReorg!.title, "Run Reorg");
+    const runReorgHiddenRule = (manifest.contributes.menus.commandPalette ?? []).find(
+      (rule) => rule.command === "nexus-ide.runReorg" && rule.when === "false",
+    );
+    assert.strictEqual(
+      runReorgHiddenRule,
+      undefined,
+      "nexus-ide.runReorg must remain discoverable in the Command Palette",
+    );
   });
 
   test("all switchPart commands are hidden from Command Palette while preserved in editor/title", () => {
@@ -168,6 +193,87 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
         editorRule,
         `expected editor/title rule to remain for '${entry.command}'`,
       );
+    }
+  });
+
+  test("switchPart QuickPick, cycling commands, palette guards, and keybindings are properly contributed", () => {
+    const manifest = loadPackageManifest();
+    const declaredById = new Map(
+      manifest.contributes.commands.map((entry) => [entry.command, entry]),
+    );
+    const paletteRules = manifest.contributes.menus.commandPalette ?? [];
+    const keybindings = manifest.contributes.keybindings ?? [];
+
+    const palettePartCommands = [
+      "nexus-ide.switchPart",
+      "nexus-ide.switchPartNext",
+      "nexus-ide.switchPartPrevious",
+    ];
+
+    for (const commandId of palettePartCommands) {
+      const decl = declaredById.get(commandId);
+      assert.ok(decl, `expected '${commandId}' in contributes.commands`);
+      assert.strictEqual(
+        decl!.category,
+        "GeneXus",
+        `'${commandId}' must use category 'GeneXus'`,
+      );
+
+      const paletteRule = paletteRules.find((rule) => rule.command === commandId);
+      assert.ok(paletteRule, `expected commandPalette rule for '${commandId}'`);
+      assert.strictEqual(
+        paletteRule!.when,
+        "resourceLangId == genexus",
+        `commandPalette rule for '${commandId}' must be scoped to resourceLangId == genexus`,
+      );
+    }
+
+    const expectedKeyboundCommands = [
+      ...palettePartCommands,
+      "nexus-ide.switchPart.Source",
+      "nexus-ide.switchPart.Rules",
+      "nexus-ide.switchPart.Events",
+      "nexus-ide.switchPart.Variables",
+      "nexus-ide.switchPart.Structure",
+      "nexus-ide.switchPart.Layout",
+      "nexus-ide.switchPart.Indexes",
+    ];
+
+    const seenKeys = new Set<string>();
+    const seenMacKeys = new Set<string>();
+    const reservedAltDigit = /^alt\+[1-9]$/i;
+
+    for (const commandId of expectedKeyboundCommands) {
+      const binding = keybindings.find((entry) => entry.command === commandId);
+      assert.ok(binding, `expected keybinding for '${commandId}'`);
+      assert.strictEqual(
+        binding!.when,
+        "editorTextFocus && resourceLangId == genexus",
+        `keybinding for '${commandId}' must be scoped to editorTextFocus && resourceLangId == genexus`,
+      );
+      assert.ok(binding!.key.trim().length > 0, `keybinding for '${commandId}' must define key`);
+      assert.strictEqual(
+        reservedAltDigit.test(binding!.key.trim()),
+        false,
+        `keybinding '${binding!.key}' for '${commandId}' must avoid built-in Alt+1..9 shortcuts`,
+      );
+      const normalizedKey = binding!.key.trim().toLowerCase();
+      assert.strictEqual(
+        seenKeys.has(normalizedKey),
+        false,
+        `duplicate keybinding '${binding!.key}' on '${commandId}'`,
+      );
+      seenKeys.add(normalizedKey);
+
+      if (binding!.mac) {
+        const normalizedMac = binding!.mac.trim().toLowerCase();
+        assert.strictEqual(
+          seenMacKeys.has(normalizedMac),
+          false,
+          `duplicate mac keybinding '${binding!.mac}' on '${commandId}'`,
+        );
+        seenMacKeys.add(normalizedMac);
+      }
     }
   });
 
@@ -214,6 +320,7 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
 
     for (const requiredId of [
       "nexus-ide.buildKb",
+      "nexus-ide.searchKbSource",
       "nexus-ide.runTest",
       "nexus-ide.runLinter",
       "nexus-ide.extractProcedure",
@@ -454,6 +561,41 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
       explorerWelcome!.contents.includes("nexus-ide.gettingStarted"),
       "viewsWelcome must link to the Getting Started walkthrough",
     );
+
+    const connectMcpMd = fs.readFileSync(
+      path.resolve(extensionRoot, "resources", "walkthroughs", "connect-mcp.md"),
+      "utf8",
+    );
+    assert.strictEqual(
+      /\*\*GeneXus Build\*\*|output channel/i.test(connectMcpMd),
+      false,
+      "connect-mcp.md must not reference the removed 'GeneXus Build' output channel",
+    );
+    assert.ok(
+      connectMcpMd.includes("VS Code Task terminal"),
+      "connect-mcp.md must mention the VS Code Task terminal",
+    );
+    assert.ok(
+      connectMcpMd.includes("Problems"),
+      "connect-mcp.md must mention the Problems panel",
+    );
+
+    const openKbMd = fs.readFileSync(
+      path.resolve(extensionRoot, "resources", "walkthroughs", "open-kb.md"),
+      "utf8",
+    );
+    assert.ok(
+      openKbMd.includes("genexus.kbPath") &&
+        /unset/i.test(openKbMd) &&
+        /already configured/i.test(openKbMd),
+      "open-kb.md must explain Open KB behavior for both unset and configured genexus.kbPath",
+    );
+    assert.ok(
+      step2.description.includes("genexus.kbPath") &&
+        /unset/i.test(step2.description) &&
+        /configured/i.test(step2.description),
+      "openKb walkthrough step description must clarify unset vs configured genexus.kbPath behavior",
+    );
   });
 
   test("CommandManager, extension, and SyncManager contain no mixed Portuguese UI copy", () => {
@@ -500,5 +642,64 @@ suite("Command Manifest, Palette Guards, and Action Center Parity", () => {
         );
       }
     }
+  });
+
+  test("KB Source Search view, welcome content, commands, and view/title actions are properly contributed", () => {
+    const manifest = loadPackageManifest();
+    const genexusViews = manifest.contributes.views?.genexus ?? [];
+    const searchView = genexusViews.find((v) => v.id === "genexusSourceSearch");
+    assert.ok(searchView, "expected genexusSourceSearch view under contributes.views.genexus");
+    assert.strictEqual(searchView!.name, "KB Source Search");
+
+    const searchWelcome = manifest.contributes.viewsWelcome?.find(
+      (w) => w.view === "genexusSourceSearch",
+    );
+    assert.ok(searchWelcome, "expected viewsWelcome entry for genexusSourceSearch");
+    assert.ok(
+      searchWelcome!.contents.includes("command:nexus-ide.searchKbSource"),
+      "genexusSourceSearch viewsWelcome must link to nexus-ide.searchKbSource",
+    );
+
+    const declaredById = new Map(
+      manifest.contributes.commands.map((entry) => [entry.command, entry]),
+    );
+    for (const cmdId of [
+      "nexus-ide.searchKbSource",
+      "nexus-ide.searchKbSource.toggleCaseSensitive",
+      "nexus-ide.searchKbSource.selectScope",
+      "nexus-ide.searchKbSource.selectTypeFilter",
+      "nexus-ide.searchKbSource.cancel",
+      "nexus-ide.searchKbSource.clear",
+    ]) {
+      const decl = declaredById.get(cmdId);
+      assert.ok(decl, `expected '${cmdId}' in contributes.commands`);
+      assert.strictEqual(decl!.category, "GeneXus");
+    }
+
+    const viewTitleMenus = manifest.contributes.menus["view/title"] ?? [];
+    assert.ok(
+      viewTitleMenus.some(
+        (rule) =>
+          rule.command === "nexus-ide.searchKbSource" &&
+          rule.when === "view == genexusExplorer",
+      ),
+      "expected nexus-ide.searchKbSource in KB Explorer view/title",
+    );
+    assert.ok(
+      viewTitleMenus.some(
+        (rule) =>
+          rule.command === "nexus-ide.searchKbSource" &&
+          rule.when === "view == genexusSourceSearch",
+      ),
+      "expected nexus-ide.searchKbSource in KB Source Search view/title",
+    );
+    assert.ok(
+      viewTitleMenus.some(
+        (rule) =>
+          rule.command === "nexus-ide.searchKbSource.cancel" &&
+          rule.when === "view == genexusSourceSearch && genexus.sourceSearchRunning",
+      ),
+      "expected cancel button gated on genexus.sourceSearchRunning",
+    );
   });
 });

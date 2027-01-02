@@ -99,6 +99,7 @@ const SAFE_RETRY_TOOL_NAMES = new Set([
   "genexus_object_context",
   "genexus_query",
   "genexus_read",
+  "genexus_search_source",
   "genexus_whoami",
 ]);
 

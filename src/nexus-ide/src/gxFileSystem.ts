@@ -36,6 +36,210 @@ import { runBoundedTasks } from "./utils/boundedConcurrency";
 export { TYPE_SUFFIX };
 
 export const DEFAULT_TYPED_QUERY_CONCURRENCY = 4;
+export const DEFAULT_SOURCE_SEARCH_MAX_RESULTS = 50;
+export const DEFAULT_SOURCE_SEARCH_TIMEOUT_MS = 25000;
+
+export type GxSourceSearchScope =
+  | "source"
+  | "rules"
+  | "conditions"
+  | "events"
+  | "webForm"
+  | "layout";
+
+export interface GxSourceSearchOptions {
+  pattern: string;
+  caseSensitive?: boolean;
+  includeComments?: boolean;
+  typeFilter?: string;
+  scope?: readonly GxSourceSearchScope[];
+  maxResults?: number;
+  cursor?: string;
+  timeoutMs?: number;
+}
+
+export interface GxSourceSearchHit {
+  objectName: string;
+  type: string;
+  part: string;
+  lineNumber: number;
+  lineText: string;
+  guid?: string;
+  entityKey?: string;
+  path?: string;
+  contextBefore?: string[];
+  contextAfter?: string[];
+}
+
+export interface GxSourceSearchResult {
+  status: "ok" | "partial";
+  code?: string;
+  hits: GxSourceSearchHit[];
+  count: number;
+  partial: boolean;
+  truncated: boolean;
+  hasMore: boolean;
+  nextCursor?: string;
+  scannedObjects?: number;
+  totalObjects?: number;
+  indexStatus?: string;
+  incompleteReason?: string;
+  incompleteHint?: string;
+  partialHint?: string;
+  hint?: string;
+  retryAfterMs?: number;
+  recoverable?: boolean;
+  progress?: number;
+}
+
+function asOptionalNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function asOptionalNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  return undefined;
+}
+
+function normalizeSourceSearchHit(entry: unknown): GxSourceSearchHit | undefined {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    return undefined;
+  }
+
+  const candidate = entry as Record<string, unknown>;
+  const objectName = asOptionalNonEmptyString(candidate.objectName);
+  if (!objectName) {
+    return undefined;
+  }
+
+  const type = asOptionalNonEmptyString(candidate.type) ?? "Object";
+  const part = asOptionalNonEmptyString(candidate.part) ?? "source";
+  const rawLine = Number(candidate.lineNumber);
+  const lineNumber = Number.isFinite(rawLine) && rawLine >= 1 ? Math.floor(rawLine) : 1;
+  const lineText = typeof candidate.lineText === "string" ? candidate.lineText : "";
+  const contextBefore = Array.isArray(candidate.contextBefore)
+    ? candidate.contextBefore.filter((item): item is string => typeof item === "string")
+    : undefined;
+  const contextAfter = Array.isArray(candidate.contextAfter)
+    ? candidate.contextAfter.filter((item): item is string => typeof item === "string")
+    : undefined;
+
+  return {
+    objectName,
+    type,
+    part,
+    lineNumber,
+    lineText,
+    ...(asOptionalNonEmptyString(candidate.guid) ? { guid: asOptionalNonEmptyString(candidate.guid) } : {}),
+    ...(asOptionalNonEmptyString(candidate.entityKey) ? { entityKey: asOptionalNonEmptyString(candidate.entityKey) } : {}),
+    ...(asOptionalNonEmptyString(candidate.path) ? { path: asOptionalNonEmptyString(candidate.path) } : {}),
+    ...(contextBefore && contextBefore.length > 0 ? { contextBefore } : {}),
+    ...(contextAfter && contextAfter.length > 0 ? { contextAfter } : {}),
+  };
+}
+
+export function normalizeSourceSearchResult(raw: unknown): GxSourceSearchResult {
+  throwIfMcpError(raw, "KB source search failed");
+
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {
+      status: "ok",
+      hits: [],
+      count: 0,
+      partial: false,
+      truncated: false,
+      hasMore: false,
+    };
+  }
+
+  const envelope = raw as Record<string, unknown>;
+  const rawStatus =
+    typeof envelope.status === "string" ? envelope.status.trim().toLowerCase() : "ok";
+  const code = asOptionalNonEmptyString(envelope.code);
+  const payload =
+    envelope.result && typeof envelope.result === "object" && !Array.isArray(envelope.result)
+      ? (envelope.result as Record<string, unknown>)
+      : envelope;
+
+  const rawHits = Array.isArray(payload.hits)
+    ? payload.hits
+    : Array.isArray(payload.partialHits)
+      ? payload.partialHits
+      : [];
+  const hits: GxSourceSearchHit[] = [];
+  for (const item of rawHits) {
+    const normalized = normalizeSourceSearchHit(item);
+    if (normalized) {
+      hits.push(normalized);
+    }
+  }
+
+  const nextCursor = asOptionalNonEmptyString(payload.nextCursor);
+  const pagination =
+    payload.pagination &&
+    typeof payload.pagination === "object" &&
+    !Array.isArray(payload.pagination)
+      ? (payload.pagination as Record<string, unknown>)
+      : undefined;
+
+  const partial =
+    rawStatus === "partial" ||
+    payload.partial === true ||
+    payload.complete === false ||
+    code === "PartialIndexNoMatch" ||
+    code === "Timeout" ||
+    code === "Cancelled";
+  const truncated = payload.truncated === true;
+  const hasMore = Boolean(nextCursor) || pagination?.hasMore === true;
+  const count = asOptionalNumber(payload.count) ?? hits.length;
+
+  return {
+    status: rawStatus === "partial" || partial ? "partial" : "ok",
+    ...(code ? { code } : {}),
+    hits,
+    count,
+    partial,
+    truncated,
+    hasMore,
+    ...(nextCursor ? { nextCursor } : {}),
+    ...(asOptionalNumber(payload.scannedObjects) !== undefined
+      ? { scannedObjects: asOptionalNumber(payload.scannedObjects) }
+      : {}),
+    ...(asOptionalNumber(payload.totalObjects) !== undefined
+      ? { totalObjects: asOptionalNumber(payload.totalObjects) }
+      : {}),
+    ...(asOptionalNonEmptyString(payload.indexStatus)
+      ? { indexStatus: asOptionalNonEmptyString(payload.indexStatus) }
+      : {}),
+    ...(asOptionalNonEmptyString(payload.incompleteReason)
+      ? { incompleteReason: asOptionalNonEmptyString(payload.incompleteReason) }
+      : {}),
+    ...(asOptionalNonEmptyString(payload.incompleteHint)
+      ? { incompleteHint: asOptionalNonEmptyString(payload.incompleteHint) }
+      : {}),
+    ...(asOptionalNonEmptyString(payload.partialHint)
+      ? { partialHint: asOptionalNonEmptyString(payload.partialHint) }
+      : {}),
+    ...(asOptionalNonEmptyString(payload.hint)
+      ? { hint: asOptionalNonEmptyString(payload.hint) }
+      : {}),
+    ...(asOptionalNumber(payload.retryAfterMs) !== undefined
+      ? { retryAfterMs: asOptionalNumber(payload.retryAfterMs) }
+      : {}),
+    ...(typeof payload.recoverable === "boolean"
+      ? { recoverable: payload.recoverable }
+      : {}),
+    ...(asOptionalNumber(payload.progress) !== undefined
+      ? { progress: asOptionalNumber(payload.progress) }
+      : {}),
+  };
+}
 
 export interface ListObjectsPageMeta {
   hasMore?: boolean;
@@ -955,6 +1159,57 @@ export class GxFileSystemProvider implements vscode.FileSystemProvider {
       this._pendingQueryRequests.set(requestKey, request);
     }
     return request;
+  }
+
+  public async searchSource(
+    options: GxSourceSearchOptions,
+    customTimeout?: number,
+    signal?: AbortSignal,
+  ): Promise<GxSourceSearchResult> {
+    throwIfCancelled(signal);
+
+    const pattern = typeof options.pattern === "string" ? options.pattern : "";
+    const maxResults =
+      typeof options.maxResults === "number" && Number.isFinite(options.maxResults) && options.maxResults > 0
+        ? Math.floor(options.maxResults)
+        : DEFAULT_SOURCE_SEARCH_MAX_RESULTS;
+    const timeoutMs =
+      typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? Math.floor(options.timeoutMs)
+        : DEFAULT_SOURCE_SEARCH_TIMEOUT_MS;
+    const effectiveHttpTimeout =
+      customTimeout !== undefined ? customTimeout : Math.max(timeoutMs + 10000, 35000);
+
+    const args: Record<string, unknown> = {
+      pattern,
+      caseSensitive: options.caseSensitive === true,
+      includeComments: options.includeComments === true,
+      maxResults,
+      timeoutMs,
+    };
+
+    const trimmedTypeFilter = options.typeFilter?.trim();
+    if (trimmedTypeFilter) {
+      args.typeFilter = trimmedTypeFilter;
+    }
+
+    if (Array.isArray(options.scope) && options.scope.length > 0) {
+      args.scope = [...options.scope];
+    }
+
+    const trimmedCursor = options.cursor?.trim();
+    if (trimmedCursor) {
+      args.cursor = trimmedCursor;
+    }
+
+    const raw = await this.callMcpTool(
+      "genexus_search_source",
+      args,
+      effectiveHttpTimeout,
+      signal,
+    );
+    throwIfCancelled(signal);
+    return normalizeSourceSearchResult(raw);
   }
 
   public async listObjects(

@@ -214,18 +214,6 @@ namespace GxMcp.Worker.Helpers
             catch { return null; }
         }
 
-        /// <summary>Reads a field, public or not. Never throws.</summary>
-        internal static object GetFieldValue(object target, string name)
-        {
-            if (target == null || string.IsNullOrEmpty(name)) return null;
-            try
-            {
-                return target.GetType().GetField(name,
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(target);
-            }
-            catch { return null; }
-        }
-
         /// <summary>Invokes a no-argument instance method, unwrapping the reflection wrapper.</summary>
         internal static object InvokeNoArgs(object target, string name)
         {

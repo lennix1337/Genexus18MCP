@@ -206,31 +206,6 @@ namespace GxMcp.Worker.Helpers
             return TrySetBool(target, "Dirty", true) || TrySetBool(target, "IsDirty", true);
         }
 
-        // ------------------------------------------------------------- identity
-
-        /// <summary>
-        /// An object's <c>EntityKey</c>, <c>EntityTypeGuid</c> and <c>EntityId</c>,
-        /// read once. These three travel together and every caller re-derived them
-        /// with the same three-property chain.
-        /// </summary>
-        internal static bool TryGetEntityIdentity(object obj, out string entityKey, out string entityTypeGuid, out int? entityId)
-        {
-            entityKey = null;
-            entityTypeGuid = null;
-            entityId = null;
-            if (obj == null) return false;
-            try
-            {
-                entityKey = ReadString(obj, "EntityKey");
-                entityTypeGuid = ReadString(obj, "EntityTypeGuid");
-                var id = Read(obj, "EntityId");
-                if (id is int intId) entityId = intId;
-                else if (id != null) { int parsed; if (int.TryParse(id.ToString(), out parsed)) entityId = parsed; }
-                return !string.IsNullOrEmpty(entityKey);
-            }
-            catch { return false; }
-        }
-
         // ------------------------------------------------------------------ text
 
         /// <summary>
