@@ -516,5 +516,132 @@ namespace GxMcp.Worker.Tests
             }
             finally { cache.DeleteOnDiskSnapshot(); }
         }
+
+        private sealed class SyntheticReference
+        {
+            private readonly string _target;
+            private readonly bool _throws;
+
+            public SyntheticReference(string target, bool throws = false)
+            {
+                _target = target;
+                _throws = throws;
+            }
+
+            public string To => _throws ? throw new InvalidOperationException("synthetic inconsistent reference") : _target;
+        }
+
+        [Fact]
+        public void SelectTargetKeys_skips_a_reference_whose_key_getter_throws_and_keeps_the_others()
+        {
+            var references = new[]
+            {
+                new SyntheticReference("key-1"),
+                new SyntheticReference("key-2", throws: true),
+                null,
+                new SyntheticReference("key-3")
+            };
+
+            var keys = new List<string>(ReferenceEdgeResolver.SelectTargetKeys(references, r => r?.To));
+
+            Assert.Equal(new[] { "key-1", null, "key-3" }, keys);
+            Assert.Empty(ReferenceEdgeResolver.SelectTargetKeys<SyntheticReference, string>(null, r => r.To));
+            Assert.Empty(ReferenceEdgeResolver.SelectTargetKeys<SyntheticReference, string>(references, null));
+        }
+
+        [Theory]
+        [InlineData("InjectionService.cs")]
+        [InlineData("DataInsightService.cs")]
+        [InlineData("WikiService.cs")]
+        public void Reference_collectors_read_the_target_key_inside_the_per_item_guard(string serviceFile)
+        {
+            string code = RepoSource.WithoutComments("src", "GxMcp.Worker", "Services", serviceFile);
+            Assert.Contains("ReferenceEdgeResolver.SelectTargetKeys(rawReferences,", code, StringComparison.Ordinal);
+            Assert.DoesNotContain("rawReferences.Select(", code, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void InjectionService_EnumerateUsefulDependencyEdges_retries_an_entity_whose_first_resolution_failed()
+        {
+            var edgeKeys = new[] { "entity-a", "entity-a", "entity-a", "entity-b", "entity-b" };
+            var calls = new Dictionary<string, int>(StringComparer.Ordinal);
+
+            var candidates = new List<InjectionService.DependencyEdgeCandidate<string>>(
+                InjectionService.EnumerateUsefulDependencyEdges(
+                    edgeKeys,
+                    (rawKey, keyText) =>
+                    {
+                        calls[keyText] = calls.TryGetValue(keyText, out int seen) ? seen + 1 : 1;
+                        // The production resolvers turn a failed SDK lookup into null.
+                        if (keyText == "entity-a" && calls[keyText] == 1) return null;
+                        return new ResolvedReferenceEdge
+                        {
+                            EntityKey = keyText,
+                            Name = keyText == "entity-a" ? "CalcTotals" : "OrderSdt",
+                            Type = keyText == "entity-a" ? "Procedure" : "SDT"
+                        };
+                    },
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase)));
+
+            Assert.Equal(new[] { "CalcTotals", "OrderSdt" }, candidates.ConvertAll(c => c.Edge.Name));
+            // The failed lookup is retried once; a resolved one is never repeated.
+            Assert.Equal(2, calls["entity-a"]);
+            Assert.Equal(1, calls["entity-b"]);
+        }
+
+        [Fact]
+        public void DataInsightService_CollectFallbackTables_retries_an_entity_whose_first_resolution_failed()
+        {
+            var edgeKeys = new[] { "table-a", "table-a", "table-a", "table-b", "table-b" };
+            var calls = new Dictionary<string, int>(StringComparer.Ordinal);
+            var tableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var tableRefKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            DataInsightService.CollectFallbackTables(
+                edgeKeys,
+                (rawKey, keyText) =>
+                {
+                    calls[keyText] = calls.TryGetValue(keyText, out int seen) ? seen + 1 : 1;
+                    if (keyText == "table-a" && calls[keyText] == 1) return null;
+                    return new ResolvedReferenceEdge
+                    {
+                        EntityKey = keyText,
+                        Name = keyText == "table-a" ? "Orders" : "Customers",
+                        Type = "Table"
+                    };
+                },
+                tableNames,
+                null,
+                tableRefKeys);
+
+            Assert.True(tableNames.SetEquals(new[] { "Orders", "Customers" }));
+            Assert.Equal("table-a", tableRefKeys["Orders"]);
+            Assert.Equal(2, calls["table-a"]);
+            Assert.Equal(1, calls["table-b"]);
+        }
+
+        [Fact]
+        public void WikiService_CollectInterestingDependencies_does_not_remember_an_unresolved_entity()
+        {
+            var cache = BuildCache();
+            try
+            {
+                int sdkCalls = 0;
+                var deps = WikiService.CollectInterestingDependencies(
+                    new[] { "entity-a", "entity-a", "entity-a" },
+                    cache.GetIndex(),
+                    _ =>
+                    {
+                        sdkCalls++;
+                        throw new InvalidOperationException("synthetic transient failure");
+                    });
+
+                Assert.Empty(deps);
+                // Each reference gets its own attempt: a failed lookup never hides the later ones.
+                Assert.Equal(3, sdkCalls);
+            }
+            finally { cache.DeleteOnDiskSnapshot(); }
+        }
     }
 }

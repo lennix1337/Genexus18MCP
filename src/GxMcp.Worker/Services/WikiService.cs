@@ -63,7 +63,7 @@ namespace GxMcp.Worker.Services
                 var rawReferences = obj.GetReferences();
                 var references = rawReferences != null
                     ? CollectInterestingDependencies(
-                        rawReferences.Select(refLink => refLink?.To),
+                        ReferenceEdgeResolver.SelectTargetKeys(rawReferences, refLink => refLink?.To),
                         index,
                         toKey => obj.Model.Objects.Get(toKey))
                     : new List<string>();
@@ -177,12 +177,14 @@ namespace GxMcp.Worker.Services
                 {
                     if (toKey == null) continue;
                     string refKey = ReferenceEdgeResolver.SafeKeyText(toKey);
-                    if (!string.IsNullOrEmpty(refKey) && !seenRefKeys.Add(refKey)) continue;
+                    if (!string.IsNullOrEmpty(refKey) && seenRefKeys.Contains(refKey)) continue;
 
                     var edge = ReferenceEdgeResolver.Resolve(
                         index,
                         refKey,
                         sdkGet != null ? (Func<KBObject>)(() => sdkGet(toKey)) : null);
+                    // Marked only once the entity resolved, so a failed lookup (null) is retried.
+                    if (edge != null && !string.IsNullOrEmpty(refKey)) seenRefKeys.Add(refKey);
                     if (edge != null && !string.IsNullOrEmpty(edge.Name) && IsInterestingEdge(edge))
                     {
                         references.Add(edge.Name);

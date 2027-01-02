@@ -148,10 +148,13 @@ namespace GxMcp.Worker.Services
                 {
                     if (rawKey == null) continue;
                     string refKey = ReferenceEdgeResolver.SafeKeyText(rawKey);
-                    if (!string.IsNullOrEmpty(refKey) && seenRefKeys != null && !seenRefKeys.Add(refKey))
+                    if (!string.IsNullOrEmpty(refKey) && seenRefKeys != null && seenRefKeys.Contains(refKey))
                         continue;
 
                     edge = resolveMetadata(rawKey, refKey);
+                    // Marked only once the entity resolved: the resolvers turn a failed SDK lookup into null, so
+                    // an unresolved key is retried by the next reference instead of dropping the dependency.
+                    if (edge != null && !string.IsNullOrEmpty(refKey)) seenRefKeys?.Add(refKey);
                 }
                 catch
                 {
@@ -193,7 +196,7 @@ namespace GxMcp.Worker.Services
             if (rawReferences == null) return;
 
             foreach (var candidate in EnumerateUsefulDependencyEdges(
-                rawReferences.Select(r => (object)r?.To),
+                ReferenceEdgeResolver.SelectTargetKeys(rawReferences, r => (object)r?.To),
                 (rawKey, keyText) => ReferenceEdgeResolver.ResolveMetadata(index, kb, rawKey, keyText),
                 processed,
                 seenRefKeys))

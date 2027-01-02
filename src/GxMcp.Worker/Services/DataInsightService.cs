@@ -333,7 +333,7 @@ namespace GxMcp.Worker.Services
                     if (rawReferences != null)
                     {
                         CollectFallbackTables(
-                            rawReferences.Select(r => (object)r?.To),
+                            ReferenceEdgeResolver.SelectTargetKeys(rawReferences, r => (object)r?.To),
                             (rawKey, keyText) => ReferenceEdgeResolver.ResolveMetadata(index, kb, rawKey, keyText),
                             tableNames,
                             resolvedTables,
@@ -387,9 +387,11 @@ namespace GxMcp.Worker.Services
                 {
                     if (rawKey == null) continue;
                     string refKey = ReferenceEdgeResolver.SafeKeyText(rawKey);
-                    if (!string.IsNullOrEmpty(refKey) && !seenRefKeys.Add(refKey)) continue;
+                    if (!string.IsNullOrEmpty(refKey) && seenRefKeys.Contains(refKey)) continue;
 
                     var edge = resolveMetadata(rawKey, refKey);
+                    // Marked only once the entity resolved, so a failed lookup (null) is retried.
+                    if (edge != null && !string.IsNullOrEmpty(refKey)) seenRefKeys.Add(refKey);
                     if (edge == null || string.IsNullOrEmpty(edge.Name)) continue;
 
                     bool isTable = string.Equals(edge.Type, "Table", StringComparison.OrdinalIgnoreCase)
