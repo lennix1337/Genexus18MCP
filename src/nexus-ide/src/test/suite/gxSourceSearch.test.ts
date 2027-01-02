@@ -386,6 +386,17 @@ suite("KB Source Search (genexus_search_source)", () => {
     assert.strictEqual(coldNode.command?.command, COMMAND_INDEX_KB);
 
     response = {
+      ...response,
+      status: "partial",
+      code: undefined,
+      partial: true,
+      hasMore: true,
+      nextCursor: "before-reindexing",
+    };
+    await provider.search("OrderTotal");
+    assert.strictEqual(provider.nextCursor, "before-reindexing");
+
+    response = {
       status: "ok",
       code: "Reindexing",
       count: 0,
@@ -396,8 +407,9 @@ suite("KB Source Search (genexus_search_source)", () => {
       hint: "Wait for indexing to finish.",
       hits: [],
     };
-    await provider.search("OrderTotal");
+    await provider.loadMore();
     assert.strictEqual(provider.status, "reindexing");
+    assert.strictEqual(provider.nextCursor, undefined);
     const reindexRoots = provider.getChildren();
     assert.strictEqual(reindexRoots.length, 1);
     const reindexNode = reindexRoots[0] as GxSourceSearchStatusItem;

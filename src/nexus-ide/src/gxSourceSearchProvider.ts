@@ -597,7 +597,7 @@ export class GxSourceSearchProvider
   }
 
   public async loadMore(): Promise<void> {
-    if (!this._query || !this._nextCursor) {
+    if (this.isRunning || !this._query || !this._nextCursor) {
       return;
     }
 
@@ -907,14 +907,14 @@ export class GxSourceSearchProvider
 
   private applySearchResult(result: GxSourceSearchResult, append: boolean): void {
     const codeLower = result.code?.toLowerCase();
-    if (!append && codeLower === "indexcold") {
+    if (codeLower === "indexcold") {
       this._status = "indexCold";
       this._statusHint = result.hint;
       this._nextCursor = undefined;
       return;
     }
 
-    if (!append && codeLower === "reindexing") {
+    if (codeLower === "reindexing") {
       this._status = "reindexing";
       this._statusHint = result.hint;
       this._progress = result.progress;
