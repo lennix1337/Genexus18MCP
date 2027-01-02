@@ -67,6 +67,43 @@ impl UdmReader {
             }
         }
 
+        // Hydrate every served component part. A part outside the served space is
+        // skipped, never emitted under a placeholder name: two skipped parts used
+        // to become two `UNKNOWN` parts, and the catalog rejected the duplicate.
+        let compositions = self.client.get_compositions(
+            record.entity_type_id,
+            record.entity_id,
+            record.entity_version_id,
+        )?;
+        if flag_scope == ProcedureFlagScope::EntityScoped {
+            let mut keys: Vec<_> = compositions
+                .iter()
+                .filter(|part| resolver.part_kind(part.component_entity_type_id).is_some())
+                .map(|part| {
+                    (
+                        part.component_entity_type_id,
+                        part.component_entity_id,
+                        part.component_entity_version_id,
+                    )
+                })
+                .collect();
+            if matches!(
+                kind,
+                ObjectKind::Domain
+                    | ObjectKind::DataProvider
+                    | ObjectKind::StructuredDataType
+                    | ObjectKind::Transaction
+                    | ObjectKind::WebPanel
+            ) {
+                keys.push((
+                    record.entity_type_id,
+                    record.entity_id,
+                    record.entity_version_id,
+                ));
+            }
+            self.client.prefetch_keys(&[], &keys)?;
+        }
+
         // An enumerated Domain of the model (not a library interface) has a values class the SDK
         // writes (`gxdomain<name>.cs`). Its stored row is held as a synthetic part for that emitter.
         if kind == ObjectKind::Domain {
@@ -109,14 +146,6 @@ impl UdmReader {
             }
         }
 
-        // Hydrate every served component part. A part outside the served space is
-        // skipped, never emitted under a placeholder name: two skipped parts used
-        // to become two `UNKNOWN` parts, and the catalog rejected the duplicate.
-        let compositions = self.client.get_compositions(
-            record.entity_type_id,
-            record.entity_id,
-            record.entity_version_id,
-        )?;
         refuse_without_parts(
             &mut object,
             kind,

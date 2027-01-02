@@ -532,12 +532,6 @@ impl UdmReader {
             .client
             .get_active_objects_by_types(self.model_id, &resolver.served_object_type_ids())?;
 
-        let key = (
-            record.entity_type_id,
-            record.entity_id,
-            record.entity_version_id,
-        );
-        self.client.prefetch_keys(&[key], &[key])?;
         self.client.prefetch_cross_references_for_entities(
             self.model_id,
             &[(record.entity_type_id, record.entity_id)],
@@ -566,12 +560,6 @@ impl UdmReader {
         let Some((record, kind)) = find_object(&active_records, &resolver, name)? else {
             return Ok(None);
         };
-        let key = (
-            record.entity_type_id,
-            record.entity_id,
-            record.entity_version_id,
-        );
-        self.client.prefetch_keys(&[key], &[key])?;
         self.client.prefetch_cross_references_for_entities(
             self.model_id,
             &[(record.entity_type_id, record.entity_id)],

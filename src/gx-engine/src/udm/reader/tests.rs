@@ -3356,11 +3356,8 @@ fn read_object_and_read_object_by_name_batch_compositions_and_versions_in_two_qu
                 if sql.contains("FROM ModelEntityVersion WHERE ModelId = 1 AND EntityTypeId IN (") {
                     return Ok("47\t20\t1\tWpHome".to_string());
                 }
-                if sql.contains("FROM EntityVersionComposition") && sql.contains("JOIN (VALUES ") {
-                    return Ok(
-                        "47\t20\t1\t107\t201\t1\n47\t20\t1\t97\t202\t1\n47\t20\t1\t105\t203\t1"
-                            .to_string(),
-                    );
+                if sql.contains("FROM EntityVersionComposition") {
+                    return Ok("107\t201\t1\n97\t202\t1\n105\t203\t1\n95\t204\t1".to_string());
                 }
                 if sql.contains("FROM EntityVersion") && sql.contains("JOIN (VALUES ") {
                     let mut out = String::new();
@@ -3435,7 +3432,7 @@ fn read_object_and_read_object_by_name_batch_compositions_and_versions_in_two_qu
         assert_eq!(
             comp_queries.len(),
             1,
-            "{label}: expected 1 batched composition query: {comp_queries:#?}"
+            "{label}: expected 1 composition query: {comp_queries:#?}"
         );
         assert_eq!(
             ev_queries.len(),
