@@ -170,12 +170,14 @@ namespace GxMcp.Gateway.Tests
         {
             var names = new HashSet<string>(StringComparer.Ordinal);
 
-            foreach (string file in SourceFiles())
+            // Read concurrently: opening the whole tree one file at a time is what
+            // put this scan over the per-test time budget (see RepoSource.ReadAll).
+            foreach (string text in RepoSource.ReadAll(SourceFiles()))
             {
                 // Comments and string literals can both contain the pattern, and
                 // a commented-out example is not a read. Blank the comments first
                 // - RepoSource is deliberate about why that step exists.
-                string source = RepoSource.WithoutComments(File.ReadAllText(file));
+                string source = RepoSource.WithoutComments(text);
 
                 foreach (Regex pattern in new[] { LiteralRead, ConstBoundName })
                 {
