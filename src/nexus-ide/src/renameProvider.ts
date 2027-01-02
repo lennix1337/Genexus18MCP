@@ -16,7 +16,7 @@ import {
     isIdentStart,
 } from './utils/GxLexicalHelpers';
 import { nativeFunctions } from './gxNativeFunctions';
-import { Logger } from './utils/Logger';
+import { validateSubroutineName } from './utils/GxExtractRefactor';
 
 const NATIVE_FUNCTION_NAMES = new Set<string>(
     nativeFunctions.map((fn) => fn.name.toLowerCase()),
@@ -101,17 +101,13 @@ function formatSubroutineReplacement(
     newName: string,
 ): string {
     const lineText = document.lineAt(range.start.line).text;
-    const beforeChar = range.start.character > 0 ? lineText[range.start.character - 1] : '';
-    const afterChar = range.end.character < lineText.length ? lineText[range.end.character] : '';
-
-    if ((beforeChar === "'" && afterChar === "'") || (beforeChar === '"' && afterChar === '"')) {
-        const quote = beforeChar;
-        return newName.replace(new RegExp(`(?<!\\\\)\\${quote}`, 'g'), `\\${quote}`);
+    const quote = lineText[range.start.character - 1];
+    if ((quote === "'" || quote === '"') && lineText[range.end.character] === quote) {
+        return newName;
     }
 
-    if (/\s/.test(newName)) {
-        const escaped = newName.replace(/(?<!\\)'/g, "\\'");
-        return `'${escaped}'`;
+    if (!IDENTIFIER_REGEX.test(newName)) {
+        return `'${newName}'`;
     }
 
     return newName;
@@ -530,6 +526,17 @@ export class GxRenameProvider implements vscode.RenameProvider {
             if (normalizedSubName === target.name) {
                 return undefined;
             }
+            const index = getSubroutineIndex(document, token);
+            if (!index) {
+                return undefined;
+            }
+            const existingNames = new Set(index.declarationsByName.keys());
+            existingNames.delete(target.name.toLowerCase());
+            const nameError = validateSubroutineName(normalizedSubName, existingNames);
+            if (nameError) {
+                void vscode.window.showErrorMessage(nameError);
+                return undefined;
+            }
             return buildSubroutineRenameEdit(document, target.name, normalizedSubName, token);
         }
 
@@ -678,16 +685,16 @@ export class GxRenameProvider implements vscode.RenameProvider {
             };
         }
 
-        let exactMatches: KbObjectCandidate[] = [];
-        try {
-            const queryResult = await this.provider.queryObjects(oldName, 20, 15000);
-            if (token?.isCancellationRequested) {
-                return undefined;
-            }
-            exactMatches = extractExactKbMatches(queryResult, oldName);
-        } catch (err) {
-            Logger.warn(`[Nexus IDE] KB symbol lookup failed during rename for '${oldName}': ${err}`);
+        const queryResult = await this.provider.queryObjects(oldName, 20, 15000);
+        if (token?.isCancellationRequested) {
+            return undefined;
         }
+        throwIfMcpError(queryResult, 'Could not look up the rename target');
+        const payload = unwrapMcpResponsePayload(queryResult);
+        if (!Array.isArray(payload?.results) || (payload._meta as { partial?: boolean } | undefined)?.partial === true) {
+            throw new Error('The Knowledge Base returned incomplete results for the rename target.');
+        }
+        const exactMatches = extractExactKbMatches(payload, oldName);
 
         if (exactMatches.length === 0) {
             return {

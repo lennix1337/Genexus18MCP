@@ -654,6 +654,25 @@ suite("GxRenameProvider - routes to the correct server action based on token kin
     }
   });
 
+  test("an incomplete target lookup does not fall back to renaming an attribute", async () => {
+    const doc = await vscode.workspace.openTextDocument({
+      language: "genexus",
+      content: "GetOrders()",
+    });
+    const fsProvider = new GxFileSystemProvider();
+    fsProvider.queryObjects = async () => ({ results: [], _meta: { partial: true } });
+    let refactorCalls = 0;
+    fsProvider.refactor = async () => { refactorCalls++; };
+    const provider = new GxRenameProvider(fsProvider);
+
+    const edit = await provider.provideRenameEdits(
+      doc, new vscode.Position(0, 2), "FindOrders", NO_TOKEN,
+    );
+
+    assert.strictEqual(edit, undefined);
+    assert.strictEqual(refactorCalls, 0);
+  });
+
   test("dismissing dry-run preview cancels with zero live mutations and zero editor refreshes", async () => {
     const shadowRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-ide-rename-dryrun-cancel-"));
     try {
