@@ -59,7 +59,7 @@ namespace GxMcp.Worker.Services
                 string selfNode = obj.Name.Replace(":", "_");
                 md.AppendLine($"  {selfNode}[{obj.Name}]");
                 
-                var index = _objectService.GetIndex();
+                var index = _objectService.GetLoadedIndexOrNull();
                 var rawReferences = obj.GetReferences();
                 var references = rawReferences != null
                     ? CollectInterestingDependencies(

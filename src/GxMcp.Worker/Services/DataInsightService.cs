@@ -328,7 +328,7 @@ namespace GxMcp.Worker.Services
                 if (tableNames.Count == 0)
                 {
                     kb = _kbService.GetKB();
-                    var index = _objectService.GetIndex();
+                    var index = _objectService.GetLoadedIndexOrNull();
                     var rawReferences = obj.GetReferences();
                     if (rawReferences != null)
                     {

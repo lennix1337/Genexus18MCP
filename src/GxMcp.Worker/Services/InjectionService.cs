@@ -86,7 +86,7 @@ namespace GxMcp.Worker.Services
                 }
 
                 // Collect dependencies
-                var index = _objectService.GetIndex();
+                var index = _objectService.GetLoadedIndexOrNull();
                 var seenRefKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 CollectDependencies(obj, kb, index, processed, seenRefKeys, depsList, recursive ? 2 : 1);
 
